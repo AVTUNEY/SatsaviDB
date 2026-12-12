@@ -60,6 +60,8 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
 - Partial unique indexes are probed and maintained as full indexes. UPSERT DO UPDATE does not run NOT NULL,
   CHECK or UPDATE triggers on the updated row.
 - `INT PRIMARY KEY` is treated as a rowid alias (SQLite aliases only `INTEGER PRIMARY KEY`); reads use the same rule.
+  Changing it would misread existing files, because UPDATE of the alias column rewrites the record but keeps the
+  old rowid (the row is not moved, also for `INTEGER PRIMARY KEY`); see ADR-0022.
 
 ## Tests
 
