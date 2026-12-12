@@ -472,18 +472,15 @@ internal static partial class PhysicalPlanCompiler
     {
         int keyCols = IndexSeekKeyColumnCount(accessPath);
         int keyReg = ctx.AllocTemp(keyCols);
-        if (accessPath.Type == QueryPlan.PlanType.IndexIsNull)
-        {
-            CompileIndexEqualityKey(accessPath, keyReg, ctx);
+        int comparedKeyCols = accessPath.Type == QueryPlan.PlanType.IndexIsNull ? keyCols - 1 : keyCols;
+        CompileIndexEqualityKey(accessPath, keyReg, ctx);
+        for (int i = 0; i < comparedKeyCols; i++)
+            b.AddOp2(Opcode.IsNull, keyReg + i, endLabel);
+        if (accessPath.Type == QueryPlan.PlanType.IndexIsNull && !reverseEqualityPrefixScan &&
+            IndexScanBounds.StartsWithNulls(accessPath, ctx.Schema.FindIndex(accessPath.IndexName!)))
             b.AddOp2(Opcode.Rewind, indexCursor, endLabel);
-        }
         else
-        {
-            CompileIndexEqualityKey(accessPath, keyReg, ctx);
-            for (int i = 0; i < keyCols; i++)
-                b.AddOp2(Opcode.IsNull, keyReg + i, endLabel);
             b.AddOp4Int(reverseEqualityPrefixScan ? Opcode.SeekLE : Opcode.SeekGE, indexCursor, endLabel, keyReg, keyCols);
-        }
 
         int loopTop = b.Vdbe.NOp;
         b.AddOp4Int(reverseEqualityPrefixScan ? Opcode.IdxLT : Opcode.IdxGT, indexCursor, endLabel, keyReg, keyCols);

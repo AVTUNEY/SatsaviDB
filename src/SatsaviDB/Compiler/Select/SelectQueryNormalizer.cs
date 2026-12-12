@@ -10,10 +10,12 @@ internal static class SelectNormalizer
         DatabaseSchema schema,
         bool caseSensitiveLike)
     {
+        AggregateShapes.CheckGroupOrdinals(select);
         ResolveOrdinalsOverStar(select, schema);
         WindowSourceIsolation.Apply(select, schema);
         PhysicalSelectCompiler.SplitWindowSpecs(select, schema);
         select = QueryOptimizer.Optimize(select, caseSensitiveLike, schema);
+        AggregateShapes.Simplify(select, schema);
         PhysicalJoinReorderRules.Apply(select, schema);
         ComparisonLiteralAffinity.Apply(select, schema);
         return select;

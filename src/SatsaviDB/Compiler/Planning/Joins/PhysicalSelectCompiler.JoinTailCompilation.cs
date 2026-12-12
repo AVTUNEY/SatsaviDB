@@ -41,21 +41,4 @@ internal static partial class PhysicalSelectCompiler
 
         b.ResolveLabel(endLabel);
     }
-
-    private static void EmitPhysicalOrderedSorterRow(
-        Select sel,
-        List<ResultColumn> resultExprs,
-        int sorterCursor,
-        int sortBase,
-        int nOrderBy,
-        int nCols,
-        CompileContext ctx,
-        VdbeBuilder b)
-    {
-        for (int k = 0; k < nOrderBy; k++)
-            ExprCompiler.Compile(sel.OrderBy![k].Expr, sortBase + k, ctx);
-        for (int k = 0; k < nCols; k++)
-            ExprCompiler.Compile(resultExprs[k].Expression!, sortBase + nOrderBy + k, ctx);
-        b.AddOp3(Opcode.SorterInsert, sorterCursor, sortBase, nOrderBy + nCols);
-    }
 }

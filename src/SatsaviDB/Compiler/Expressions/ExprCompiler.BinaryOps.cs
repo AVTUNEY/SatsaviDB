@@ -89,8 +89,10 @@ internal static partial class ExprCompiler
         return IndexInfo.IsBinaryCollation(collation) ? null : collation!.ToUpperInvariant();
     }
 
-    private static string? ColumnCollation(Expr e, CompileContext ctx)
+    internal static string? ColumnCollation(Expr e, CompileContext ctx)
     {
+        if (e.Kind == ExprKind.Variable)
+            return e.OuterCollation;
         if (e.Kind != ExprKind.Column)
             return null;
         var info = ctx.ResolveColumnFull(e.TableName, e.Name ?? "").colInfo;
@@ -159,17 +161,17 @@ internal static partial class ExprCompiler
         var op = expr.Name ?? "";
         if (SqlIdentifier.Equals(op, "AND"))
         {
-            return TryEmitJumpIfFalse(expr.Args[0], falseLabel, ctx, columnRegs) &&
-                   TryEmitJumpIfFalse(expr.Args[1], falseLabel, ctx, columnRegs);
+            EmitJumpIfFalse(expr.Args[0], falseLabel, ctx, columnRegs);
+            EmitJumpIfFalse(expr.Args[1], falseLabel, ctx, columnRegs);
+            return true;
         }
 
         if (SqlIdentifier.Equals(op, "OR"))
         {
             int trueLabel = ctx.Builder.MakeLabel();
-            if (!TryEmitJumpIfTrue(expr.Args[0], trueLabel, ctx, columnRegs))
-                return false;
-            if (!TryEmitJumpIfFalse(expr.Args[1], falseLabel, ctx, columnRegs))
-                return false;
+            EmitJumpIfTrue(expr.Args[0], trueLabel, ctx, columnRegs);
+            var readBeforeSecondOperand = columnRegs == null ? null : new Dictionary<(int Cursor, int Column), int>(columnRegs);
+            EmitJumpIfFalse(expr.Args[1], falseLabel, ctx, readBeforeSecondOperand);
             ctx.Builder.ResolveLabel(trueLabel);
             return true;
         }
@@ -202,6 +204,26 @@ internal static partial class ExprCompiler
             ComparisonCollation(expr.Args[0], expr.Args[1], ctx), ComparisonAffinity(expr.Args[0], expr.Args[1], ctx));
         ctx.Builder.Vdbe.AOp[addr].P5 |= 0x10;
         return true;
+    }
+
+    private static void EmitJumpIfFalse(
+        Expr expr, int falseLabel, CompileContext ctx, Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        if (TryEmitJumpIfFalse(expr, falseLabel, ctx, columnRegs))
+            return;
+        int valueReg = ctx.AllocTemp();
+        CompileForPredicate(expr, valueReg, ctx, columnRegs);
+        ctx.Builder.AddOp2(Opcode.IfNot, valueReg, falseLabel);
+    }
+
+    private static void EmitJumpIfTrue(
+        Expr expr, int trueLabel, CompileContext ctx, Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        if (TryEmitJumpIfTrue(expr, trueLabel, ctx, columnRegs))
+            return;
+        int valueReg = ctx.AllocTemp();
+        CompileForPredicate(expr, valueReg, ctx, columnRegs);
+        ctx.Builder.AddOp2(Opcode.If, valueReg, trueLabel);
     }
 
     private static bool TryEmitIntegerImmediateJumpIfFalse(

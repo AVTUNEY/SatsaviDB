@@ -372,8 +372,8 @@ internal static partial class AggregateFunctions
     private static void JsonGroupArrayFinal(SatsaviAggContext agg, SatsaviContext ctx)
     {
         var st = agg.UserData as JsonGroupArrayState;
-        if (st == null) { ctx.SetText("[]"); return; }
-        ctx.SetText(JsonValueWriter.Serialize(st.Items));
+        if (st == null) { ctx.SetJson("[]"); return; }
+        ctx.SetJson(JsonValueWriter.Serialize(st.Items));
     }
 
     [ThreadStatic] private static StringBuilder? _jsonObjSb;
@@ -392,7 +392,7 @@ internal static partial class AggregateFunctions
     private static void JsonGroupObjectFinal(SatsaviAggContext agg, SatsaviContext ctx)
     {
         var st = agg.UserData as JsonGroupObjectState;
-        if (st == null) { ctx.SetText("{}"); return; }
+        if (st == null) { ctx.SetJson("{}"); return; }
         var sb = _jsonObjSb ??= new StringBuilder(256);
         sb.Clear();
         sb.Append('{');
@@ -406,7 +406,7 @@ internal static partial class AggregateFunctions
             first = false;
         }
         sb.Append('}');
-        ctx.SetText(sb.ToString());
+        ctx.SetJson(sb.ToString());
     }
     private sealed class SortedValuesState { public readonly List<double> Values = new(); }
 
@@ -521,6 +521,8 @@ internal static partial class AggregateFunctions
 
     private static object? MemToJsonValue(Mem m)
     {
+        if (m.IsJson) return new RawJson(BuiltinFunctions.StrVal(m)!);
+        if ((m.Flags & MemFlags.Blob) != 0) throw new SatsaviException(JsonFunctions.BlobNotAllowed);
         if ((m.Flags & MemFlags.Null) != 0) return null;
         if ((m.Flags & MemFlags.Int) != 0) return m.I;
         if ((m.Flags & MemFlags.Real) != 0) return m.R;

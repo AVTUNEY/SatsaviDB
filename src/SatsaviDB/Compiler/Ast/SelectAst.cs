@@ -56,6 +56,8 @@ internal class FromItem
     public List<string>? JoinUsing;
     public string? FuncName;
     public List<Expr>? FuncArgs;
+    public string? IndexedBy;
+    public List<FromItem>? JoinedItems;
 
     internal FromItem ShallowCopy() => (FromItem)MemberwiseClone();
 }

@@ -143,6 +143,7 @@ internal static partial class PhysicalSelectCompiler
             return false;
 
         var qplan = SelectQueryPlan(terms, alias, table, schema);
+        MarkUntrackedConjuncts(sel.Where, qplan);
         if (qplan.RemainingTerms.Count != 0 ||
             qplan.Type is not (QueryPlan.PlanType.IndexEquality or
                 QueryPlan.PlanType.IndexRange or
@@ -177,34 +178,23 @@ internal static partial class PhysicalSelectCompiler
                 ExprCompiler.Compile(qplan.IndexPrefixTerms[i].ValueExpr, destReg + i, ctx);
         }
 
+        IndexScanBounds bounds = IndexScanBounds.Of(qplan, index);
         if (qplan.Type == QueryPlan.PlanType.IndexEquality)
         {
             if (prefixKeyCols > 0)
                 CompileIndexPrefix(keyReg);
             else
                 ExprCompiler.Compile(qplan.EqualityTerm!.Value.ValueExpr, keyReg, ctx);
+            EmitExitOnNullKey(keyReg, keyCols, exitLabel, b);
             b.AddOp4Int(Opcode.SeekGE, indexCursor, exitLabel, keyReg, keyCols);
         }
         else if (qplan.Type == QueryPlan.PlanType.IndexIsNull)
         {
-            b.AddOp2(Opcode.Null, 0, keyReg);
-            b.AddOp2(Opcode.Rewind, indexCursor, exitLabel);
-        }
-        else if (qplan.LowerBound != null)
-        {
-            CompileIndexPrefix(keyReg);
-            ExprCompiler.Compile(qplan.LowerBound.Value.ValueExpr, keyReg + prefixKeyCols, ctx);
-            var seekOp = qplan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
-            b.AddOp4Int(seekOp, indexCursor, exitLabel, keyReg, keyCols);
-        }
-        else if (prefixKeyCols > 0)
-        {
-            CompileIndexPrefix(keyReg);
-            b.AddOp4Int(Opcode.SeekGE, indexCursor, exitLabel, keyReg, prefixKeyCols);
+            EmitIsNullSeek(qplan, indexCursor, keyReg, exitLabel, ctx, b);
         }
         else
         {
-            b.AddOp2(Opcode.Rewind, indexCursor, exitLabel);
+            EmitIndexRangeSeek(qplan, bounds, indexCursor, keyReg, exitLabel, ctx, b);
         }
 
         int stopReg = -1;
@@ -218,22 +208,11 @@ internal static partial class PhysicalSelectCompiler
             stopCols = keyCols;
             stopMode = 1;
         }
-        else if (qplan.UpperBound != null)
+        else if (bounds.Last != null || prefixKeyCols > 0)
         {
-            int upperReg = ctx.AllocTemp(keyCols);
-            CompileIndexPrefix(upperReg);
-            ExprCompiler.Compile(qplan.UpperBound.Value.ValueExpr, upperReg + prefixKeyCols, ctx);
-            stopReg = upperReg;
-            stopCols = keyCols;
-            stopMode = qplan.UpperOp == "<=" ? 1 : 2;
-        }
-        else if (prefixKeyCols > 0)
-        {
-            int prefixStopReg = ctx.AllocTemp(prefixKeyCols);
-            CompileIndexPrefix(prefixStopReg);
-            stopReg = prefixStopReg;
-            stopCols = prefixKeyCols;
-            stopMode = 1;
+            stopReg = ctx.AllocTemp(keyCols);
+            stopCols = EmitIndexRangeKey(qplan, bounds.Last, stopReg, exitLabel, ctx, b);
+            stopMode = bounds.Last == null || bounds.IncludesLast ? 1 : 2;
         }
 
         b.AddOp4(Opcode.IndexCountRange, indexCursor, countReg, 0,

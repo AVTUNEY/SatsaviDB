@@ -137,7 +137,10 @@ internal static partial class PhysicalPlanCompiler
             {
                 CompileIndexEqualityKey(accessPath, keyReg, ctx);
                 EmitJumpIfAnyNull(keyReg, prefixKeyCols, exitLabel);
-                Builder.AddOp2(Opcode.Rewind, indexCursor, exitLabel);
+                if (IndexScanBounds.StartsWithNulls(accessPath, countIndex))
+                    Builder.AddOp2(Opcode.Rewind, indexCursor, exitLabel);
+                else
+                    Builder.AddOp4Int(Opcode.SeekGE, indexCursor, exitLabel, keyReg, keyCols);
             }
             else if (accessPath.LowerBound != null)
             {

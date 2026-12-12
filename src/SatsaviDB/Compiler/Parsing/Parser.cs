@@ -60,6 +60,7 @@ internal sealed partial class Parser
     }
 
     private bool _sawSchemaQualifiedColumn;
+    private bool _sawCte;
 
     public Statement ParseOne()
     {
@@ -67,9 +68,11 @@ internal sealed partial class Parser
         {
         }
         _sawSchemaQualifiedColumn = false;
+        _sawCte = false;
         var stmt = ParseStatement();
         stmt.VariableCount = _varCounter;
         stmt.HasSchemaQualifiedColumns = _sawSchemaQualifiedColumn;
+        stmt.HasCtes = _sawCte;
         bool terminated = false;
         while (_tok.TryConsume(TokenType.Semi))
             terminated = true;
@@ -93,9 +96,11 @@ internal sealed partial class Parser
             if (_tok.Check(TokenType.Eof)) break;
             int start = _tok.Peek().Pos;
             _sawSchemaQualifiedColumn = false;
+            _sawCte = false;
             var statement = ParseStatement();
             statement.VariableCount = _varCounter;
             statement.HasSchemaQualifiedColumns = _sawSchemaQualifiedColumn;
+            statement.HasCtes = _sawCte;
             int end = _tok.Peek().Type == TokenType.Eof ? _sql.Length : _tok.Peek().Pos;
             statement.OriginalSql ??= _sql[start..Math.Max(start, end)].TrimEnd();
             list.Add(statement);

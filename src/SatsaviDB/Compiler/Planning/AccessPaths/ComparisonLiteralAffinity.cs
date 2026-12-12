@@ -93,14 +93,27 @@ internal static class ComparisonLiteralAffinity
     {
         if (column.Kind != ExprKind.Column || TryResolve(column, scope) is not { } info)
             return;
-        Affinity affinity = ExprCompiler.CombineComparisonAffinity(ExprCompiler.ColumnComparisonAffinity(info), Affinity.None);
+        Affinity columnAffinity = ExprCompiler.ColumnComparisonAffinity(info);
+        Affinity affinity = ExprCompiler.CombineComparisonAffinity(columnAffinity, value.OuterAffinity);
         if (value.Kind == ExprKind.Variable)
         {
+            if (ExprCompiler.IsNumericAffinity(affinity) && !ExprCompiler.IsNumericAffinity(columnAffinity))
+            {
+                HideFromIndexes(column);
+                return;
+            }
+
             if (!QueryPlanningHelpers.IsIntegerPrimaryKey(info))
                 value.ComparisonAffinity = affinity;
             return;
         }
         ConvertLiteral(value, affinity);
+    }
+
+    private static void HideFromIndexes(Expr column)
+    {
+        var plain = column.ShallowCopy();
+        column.ReplaceWith(new Expr { Kind = ExprKind.Unary, Name = "+", Args = new List<Expr> { plain } });
     }
 
     internal static void ConvertLiteral(Expr literal, Affinity affinity)
@@ -142,11 +155,10 @@ internal static class ComparisonLiteralAffinity
     {
         string name = column.Name ?? "";
         ColumnInfo? found = null;
+        bool namesAlias = column.TableName != null && scope.Exists(source => SqlIdentifier.Equals(source.Alias, column.TableName));
         foreach (var (alias, table) in scope)
         {
-            if (column.TableName != null &&
-                !SqlIdentifier.Equals(alias, column.TableName) &&
-                !(table != null && SqlIdentifier.Equals(table.Name, column.TableName)))
+            if (column.TableName != null && !SqlIdentifier.Equals(namesAlias ? alias : table?.Name, column.TableName))
                 continue;
             if (table == null)
                 return null;

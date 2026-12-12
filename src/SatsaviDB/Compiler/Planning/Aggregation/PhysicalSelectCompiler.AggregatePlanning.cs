@@ -132,7 +132,8 @@ internal static partial class PhysicalSelectCompiler
                 continue;
 
             if (InnerCursorRefsRequireOnlyRowid(sel, resultExprs, aggInfoList, nonAggInfoList,
-                    cursorMap[i].cursor, ctx))
+                    cursorMap[i].cursor, ctx) &&
+                !LaterJoinsReadCursor(sel.From, state.JoinOnConds, i, cursorMap[i].cursor, ctx))
                 state.IndexProbeRowidOnly[i] = true;
         }
 
@@ -264,6 +265,7 @@ internal static partial class PhysicalSelectCompiler
                 {
                     var terms = CollectWhereTerms(sel.Where);
                     var qplan = SelectQueryPlan(terms, tableEntry.Alias, tableEntry.Table, schema);
+                    MarkUntrackedConjuncts(sel.Where, qplan);
                     if (qplan.Type == QueryPlan.PlanType.IndexEquality &&
                         qplan.IndexPrefixTerms is { Count: > 0 } &&
                         qplan.RemainingTerms.Count == 0)

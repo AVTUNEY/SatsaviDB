@@ -13,6 +13,7 @@ internal static class LimitedAggregate
             OriginalSql = select.OriginalSql,
             VariableCount = select.VariableCount,
             HasSchemaQualifiedColumns = select.HasSchemaQualifiedColumns,
+            HasCtes = select.HasCtes,
             Limit = select.Limit,
             Offset = select.Offset,
         };

@@ -2,12 +2,13 @@ using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-internal sealed class SchemaQualifier
+internal sealed partial class SchemaQualifier
 {
     private readonly Func<string, string?> _schemaOf;
     private readonly bool _bindQualifiedColumns;
     private DatabaseSchema? _ensureTemp;
-    private readonly List<string> _ctes = new();
+    private DatabaseSchema? _shadowedCatalog;
+    private readonly List<(string Name, CteDefinition Definition, List<CteDefinition> Siblings)> _ctes = new();
     private readonly List<List<FromItem>> _scopes = new();
 
     private SchemaQualifier(Func<string, string?> schemaOf, bool bindQualifiedColumns)
@@ -155,7 +156,7 @@ internal sealed class SchemaQualifier
         int mark = AddCtes(insert.Ctes);
         insert.Schema = TargetSchema(insert.Schema, insert.Table);
         VisitSelect(insert.SelectSource);
-        PushScope(TargetItem(insert.Table, insert.Schema, null), null);
+        PushScope(TargetItem(insert.Table, insert.Schema, insert.Alias), null);
         if (insert.Values != null)
         {
             foreach (var row in insert.Values)
@@ -170,7 +171,7 @@ internal sealed class SchemaQualifier
         }
         VisitResultColumns(insert.Returning);
         PopScope();
-        _ctes.RemoveRange(mark, _ctes.Count - mark);
+        CloseCtes(mark);
     }
 
     private void VisitUpdate(UpdateStmt update)
@@ -188,21 +189,21 @@ internal sealed class SchemaQualifier
         VisitExpr(update.Offset);
         VisitResultColumns(update.Returning);
         PopScope();
-        _ctes.RemoveRange(mark, _ctes.Count - mark);
+        CloseCtes(mark);
     }
 
     private void VisitDelete(DeleteStmt delete)
     {
         int mark = AddCtes(delete.Ctes);
         delete.Schema = TargetSchema(delete.Schema, delete.Table);
-        PushScope(TargetItem(delete.Table, delete.Schema, null), null);
+        PushScope(TargetItem(delete.Table, delete.Schema, delete.Alias), null);
         VisitExpr(delete.Where);
         VisitOrderBy(delete.OrderBy);
         VisitExpr(delete.Limit);
         VisitExpr(delete.Offset);
         VisitResultColumns(delete.Returning);
         PopScope();
-        _ctes.RemoveRange(mark, _ctes.Count - mark);
+        CloseCtes(mark);
     }
 
     private static FromItem TargetItem(string table, string? schema, string? alias)
@@ -216,18 +217,12 @@ internal sealed class SchemaQualifier
         for (var current = select; current != null; current = current.Prior)
         {
             if (current.Ctes != null)
-            {
-                foreach (var cte in current.Ctes)
-                    _ctes.Add(cte.Name);
-            }
+                DeclareCtes(current.Ctes);
         }
         for (var current = select; current != null; current = current.Prior)
         {
             if (current.Ctes != null)
-            {
-                foreach (var cte in current.Ctes)
-                    VisitSelect(cte.Body);
-            }
+                VisitBodies(current.Ctes);
             QualifyFromItems(current.From);
             DisambiguateSameNamedTables(current.From);
             PushScope(null, current.From);
@@ -246,7 +241,12 @@ internal sealed class SchemaQualifier
             }
             PopScope();
         }
-        _ctes.RemoveRange(mark, _ctes.Count - mark);
+        CloseCtes(mark);
+        for (var current = select; current != null; current = current.Prior)
+        {
+            if (current.Ctes is { Count: 0 })
+                current.Ctes = null;
+        }
     }
 
     private int AddCtes(List<CteDefinition>? definitions)
@@ -254,10 +254,8 @@ internal sealed class SchemaQualifier
         int mark = _ctes.Count;
         if (definitions == null)
             return mark;
-        foreach (var cte in definitions)
-            _ctes.Add(cte.Name);
-        foreach (var cte in definitions)
-            VisitSelect(cte.Body);
+        DeclareCtes(definitions);
+        VisitBodies(definitions);
         return mark;
     }
 
@@ -268,8 +266,13 @@ internal sealed class SchemaQualifier
         foreach (var item in items)
         {
             if (item.TableName != null && item.SubSelect == null && item.FuncName == null &&
-                item.ValuesList == null && !IsCte(item.TableName))
-                item.SchemaName = TargetSchema(item.SchemaName, item.TableName);
+                item.ValuesList == null)
+            {
+                if (FindCte(item.TableName) is not { } definition)
+                    item.SchemaName = TargetSchema(item.SchemaName, item.TableName);
+                else if (item.SchemaName == null && _shadowedCatalog != null)
+                    ReadCommonTable(item, definition);
+            }
             VisitSelect(item.SubSelect);
         }
     }
@@ -322,16 +325,6 @@ internal sealed class SchemaQualifier
 
     private static bool IsSyntheticAlias(FromItem item)
         => string.Equals(item.Alias, SyntheticAlias(item), StringComparison.Ordinal);
-
-    private bool IsCte(string name)
-    {
-        foreach (string cte in _ctes)
-        {
-            if (SqlIdentifier.Equals(cte, name))
-                return true;
-        }
-        return false;
-    }
 
     private void PushScope(FromItem? target, List<FromItem>? items)
     {

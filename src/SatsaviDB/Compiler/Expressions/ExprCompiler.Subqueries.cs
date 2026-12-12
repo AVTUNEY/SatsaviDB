@@ -16,7 +16,7 @@ internal static partial class ExprCompiler
         List<Expr> arguments;
         try
         {
-            sql = ctx.CtePrefix + CorrelatedSubqueryBinder.Serialize(subquery, ctx, out arguments);
+            sql = CorrelatedSubqueryBinder.Serialize(subquery, ctx, out arguments);
         }
         finally
         {

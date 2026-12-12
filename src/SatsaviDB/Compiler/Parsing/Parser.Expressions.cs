@@ -241,14 +241,17 @@ internal sealed partial class Parser
             if (t.Value.StartsWith('?'))
             {
                 int num;
-                if (t.Value.Length > 1 && int.TryParse(t.Value[1..], out int explicitNumber))
+                string number = OuterColumnMarker.WithoutMarker(t.Value)[1..];
+                if (number.Length > 0 && int.TryParse(number, out int explicitNumber))
                     num = explicitNumber;
                 else
                     num = ++_varCounter;
                 if (num < 1 || num > _limits.MaxVariableNumber)
                     throw LimitExceeded($"SQL variable number exceeds the maximum of {_limits.MaxVariableNumber}.", t.Pos);
                 _varCounter = Math.Max(_varCounter, num);
-                return new Expr { Kind = ExprKind.Variable, VarNumber = num };
+                var variable = new Expr { Kind = ExprKind.Variable, VarNumber = num };
+                OuterColumnMarker.Apply(variable, t.Value);
+                return variable;
             }
             _namedVariables ??= new Dictionary<string, int>(StringComparer.Ordinal);
             if (!_namedVariables.TryGetValue(t.Value, out int namedNumber))
@@ -268,6 +271,8 @@ internal sealed partial class Parser
             var inner = ParseExpr();
             _tok.Expect(TokenType.As);
             string typeName = ExpectName();
+            while (!_tok.Check(TokenType.LParen) && !_tok.Check(TokenType.RParen))
+                typeName += " " + ExpectName();
             if (_tok.TryConsume(TokenType.LParen)) { while (!_tok.Check(TokenType.RParen)) _tok.Next(); _tok.Expect(TokenType.RParen); }
             _tok.Expect(TokenType.RParen);
             return new Expr { Kind = ExprKind.Cast, CastType = typeName, Args = new List<Expr> { inner } };

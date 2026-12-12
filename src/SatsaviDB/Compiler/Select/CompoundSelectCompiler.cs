@@ -61,10 +61,13 @@ internal static class CompoundSelectCompiler
                                       branches.Count > 1 &&
                                       branches.Skip(1).All(br => br.Op == CompoundOp.Union);
 
-        if (canDirectDistinctUnion && TryCompileSingleColumnDirectUnionDistinct(branches, b, ctx, schema, nCols, limitExpr, offsetExpr))
+        int[]? setCollations = SetOperationCollations(rightmost, branches, nCols, schema);
+
+        if (setCollations == null && canDirectDistinctUnion && TryCompileSingleColumnDirectUnionDistinct(branches, b, ctx, schema, nCols, limitExpr, offsetExpr))
             return;
 
-        if (!hasOrderBy &&
+        if (setCollations == null &&
+            !hasOrderBy &&
             hasIntersectOrExcept &&
             branches.Count == 2 &&
             branches[1].Op == CompoundOp.Intersect &&
@@ -73,7 +76,8 @@ internal static class CompoundSelectCompiler
             return;
         }
 
-        if (!hasOrderBy &&
+        if (setCollations == null &&
+            !hasOrderBy &&
             hasIntersectOrExcept &&
             branches.Count == 2 &&
             branches[1].Op == CompoundOp.Except &&
@@ -83,10 +87,10 @@ internal static class CompoundSelectCompiler
         }
 
         b.AllocCursor(hasOrderBy ? 2 : 1);
-        b.AddOp2(Opcode.OpenEphemeral, outCsr, nCols);
-
-
-
+        if (setCollations == null)
+            b.AddOp2(Opcode.OpenEphemeral, outCsr, nCols);
+        else
+            b.AddOp4(Opcode.OpenEphemeral, outCsr, nCols, 0, new P4Union { Ai = setCollations }, P4Type.IntArray);
 
         int representativeFlag = hasOrderBy ? VdbeExecutor.CompoundKeepsFirstPerBranch : 0;
         var savedOrderBy = rightmost.OrderBy;
@@ -293,6 +297,22 @@ internal static class CompoundSelectCompiler
 
         for (int i = 0; i < nCols; i++)
             b.SetColName(i, 0, outputNames[i]);
+    }
+
+    private static int[]? SetOperationCollations(
+        Select rightmost, List<(Select Sel, CompoundOp Op)> branches, int columnCount, DatabaseSchema schema)
+    {
+        if (branches.Skip(1).All(branch => branch.Op == CompoundOp.UnionAll))
+            return null;
+        int[]? codes = null;
+        for (int i = 0; i < columnCount; i++)
+        {
+            int code = DistinctKeyEmission.CollationCode(ResultCollations.ColumnCollation(rightmost, i, schema, null));
+            if (code != VdbeOpFlags.DistinctKeyBinary)
+                (codes ??= new int[columnCount])[i] = code;
+        }
+
+        return codes;
     }
 
     private static List<string> OutputNames(Select first, List<CteDefinition>? ctes, DatabaseSchema schema)
@@ -601,7 +621,7 @@ internal static class CompoundSelectCompiler
             int upperReg = ctx.AllocTemp();
             EmitIntegerLiteral(b, upperReg, plan.RowidPlan.UpperValue.Value);
             var stopOp = plan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
-            b.AddOp3(stopOp, rowidReg, branchEnd, upperReg);
+            ExprCompiler.EmitRowidStop(b, stopOp, rowidReg, branchEnd, upperReg);
         }
 
         int emitReg;
@@ -976,7 +996,7 @@ internal static class CompoundSelectCompiler
             int upperReg = ctx.AllocTemp();
             EmitIntegerLiteral(b, upperReg, leftPlan.RowidPlan.UpperValue.Value);
             var stopOp = leftPlan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
-            b.AddOp3(stopOp, leftRowidReg, endLabel, upperReg);
+            ExprCompiler.EmitRowidStop(b, stopOp, leftRowidReg, endLabel, upperReg);
         }
 
         b.AddOp3(Opcode.FastColumn, leftCursor, leftPlan.OutputColumnIndex, keyReg);

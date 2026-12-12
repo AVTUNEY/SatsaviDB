@@ -102,6 +102,7 @@ internal sealed class PooledRowidSet
     private int _count;
     private int _readIndex;
     private bool _sorted;
+    private HashSet<string>? _otherKeys;
 
     internal int Count => _count;
 
@@ -117,6 +118,8 @@ internal sealed class PooledRowidSet
         _sorted = false;
         return true;
     }
+
+    internal bool TryAddOther(string key) => (_otherKeys ??= new HashSet<string>(StringComparer.Ordinal)).Add(key);
 
     internal bool Contains(long rowid)
     {
@@ -152,6 +155,7 @@ internal sealed class PooledRowidSet
         _count = 0;
         _readIndex = 0;
         _sorted = false;
+        _otherKeys = null;
 
         if (_entries.Length > MaxRetainedCapacity || _slotCapacity > MaxRetainedCapacity * 2)
             ReleaseBuffers();

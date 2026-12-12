@@ -171,14 +171,33 @@ internal sealed partial class Parser
             schemaName = name;
             name = ExpectName();
         }
+        List<string>? columnNames = null;
+        if (_tok.TryConsume(TokenType.LParen))
+        {
+            columnNames = new List<string>();
+            do { columnNames.Add(ExpectName()); }
+            while (_tok.TryConsume(TokenType.Comma));
+            CheckColumnCount(columnNames.Count);
+            _tok.Expect(TokenType.RParen);
+        }
+
         _tok.Expect(TokenType.As);
         var sel = ParseSelect();
+        if (columnNames != null)
+            sel = WithColumnNames(name + " columns", columnNames, sel);
 
         return new CreateTableStmt
         {
             Table = name, Schema = schemaName, Temp = temp, IfNotExists = ifNotExists, AsSelect = sel, IsView = true,
         };
     }
+
+    private static Select WithColumnNames(string sourceName, List<string> columnNames, Select select) => new()
+    {
+        Ctes = new List<CteDefinition> { new() { Name = sourceName, ColumnNames = columnNames, Body = select } },
+        Columns = new List<ResultColumn> { new() { IsStar = true } },
+        From = new List<FromItem> { new() { TableName = sourceName } },
+    };
 
     private CreateIndexStmt ParseCreateIndex(bool unique)
     {

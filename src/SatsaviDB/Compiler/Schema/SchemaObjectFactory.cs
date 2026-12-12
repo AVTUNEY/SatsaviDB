@@ -389,11 +389,16 @@ internal static class SchemaObjectFactory
             {
                 foreach (var from in select.From)
                 {
-                    if (from.TableName == null)
-                        continue;
-                    var source = schema.FindTable(from.TableName, from.SchemaName ?? "main");
+                    var source = from.TableName == null || DerivedTableColumns.FindCte(select.Ctes, from.TableName) != null
+                        ? null
+                        : schema.FindTable(from.TableName, from.SchemaName ?? "main");
                     if (source == null)
+                    {
+                        foreach (string name in DerivedTableColumns.SourceColumns(from, schema, select.Ctes) ?? [])
+                            table.Columns.Add(new ColumnInfo { Name = name, Index = table.Columns.Count });
                         continue;
+                    }
+
                     foreach (var sourceColumn in source.Columns)
                     {
                         table.Columns.Add(new ColumnInfo

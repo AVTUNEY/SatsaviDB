@@ -400,40 +400,6 @@ internal static class JsonFunctions
         return "$.\"" + path + "\"";
     }
 
-    private static List<(bool isIndex, string? key, int index)> ParsePath(string path)
-    {
-        var result = new List<(bool, string?, int)>();
-        int i = 0;
-        while (i < path.Length)
-        {
-            if (path[i] == '.')
-            {
-                i++;
-                int start = i;
-                while (i < path.Length && path[i] != '.' && path[i] != '[') i++;
-                string key = path[start..i];
-                if (key.Length > 0) result.Add((false, key, 0));
-            }
-            else if (path[i] == '[')
-            {
-                i++;
-                int start = i;
-                while (i < path.Length && path[i] != ']') i++;
-                if (int.TryParse(path[start..i], out int idx))
-                    result.Add((true, null, idx));
-                if (i < path.Length) i++;
-            }
-            else
-            {
-                int start = i;
-                while (i < path.Length && path[i] != '.' && path[i] != '[') i++;
-                string key = path[start..i];
-                if (key.Length > 0) result.Add((false, key, 0));
-            }
-        }
-        return result;
-    }
-
     private static void SetFromJsonElement(SatsaviContext ctx, JsonElement el)
     {
         switch (el.ValueKind)
@@ -455,7 +421,7 @@ internal static class JsonFunctions
                 ctx.SetText(el.GetString() ?? "");
                 break;
             default:
-                ctx.SetText(MinifyJson(el.GetRawText()));
+                ctx.SetJson(MinifyJson(el.GetRawText()));
                 break;
         }
     }
@@ -520,7 +486,7 @@ internal static class JsonFunctions
                     int start = checked((int)reader.TokenStartIndex);
                     reader.Skip();
                     int end = checked((int)reader.BytesConsumed);
-                    ctx.SetText(MinifyJson(Encoding.UTF8.GetString(json.Slice(start, end - start))));
+                    ctx.SetJson(MinifyJson(Encoding.UTF8.GetString(json.Slice(start, end - start))));
                     return true;
                 default:
                     return false;
@@ -622,8 +588,12 @@ internal static class JsonFunctions
         return false;
     }
 
+    internal const string BlobNotAllowed = "JSON cannot hold BLOB values";
+
     private static string MemToJsonValue(Mem m)
     {
+        if (m.IsJson)
+            return Encoding.UTF8.GetString(m.Z!, 0, m.N);
         if ((m.Flags & MemFlags.Null) != 0) return "null";
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
             return m.I.ToString(CultureInfo.InvariantCulture);
@@ -635,7 +605,7 @@ internal static class JsonFunctions
             return JsonValueWriter.Serialize(s);
         }
         if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
-            return JsonValueWriter.Serialize(Convert.ToBase64String(m.Z, 0, m.N));
+            throw new SatsaviException(BlobNotAllowed);
         return "null";
     }
 
@@ -645,7 +615,7 @@ internal static class JsonFunctions
         string? text = MemStr(args[0]);
         if (!TryParseJsonOrFail(ctx, ref text, out var doc)) return;
         doc!.Dispose();
-        ctx.SetText(MinifyJson(text!));
+        ctx.SetJson(MinifyJson(text!));
     }
 
     private static void JsonValid(SatsaviContext ctx, Mem[] args)
@@ -704,7 +674,7 @@ internal static class JsonFunctions
 
     private static void JsonQuote(SatsaviContext ctx, Mem[] args)
     {
-        ctx.SetText(MemToJsonValue(args[0]));
+        ctx.SetJson(MemToJsonValue(args[0]));
     }
 
     private static void JsonType(SatsaviContext ctx, Mem[] args)
@@ -732,9 +702,9 @@ internal static class JsonFunctions
                 JsonValueKind.Object => "object",
                 JsonValueKind.Array => "array",
                 JsonValueKind.String => "text",
-                JsonValueKind.Number => el.TryGetInt64(out _) ? "integer" : "real",
-                JsonValueKind.True
-                or JsonValueKind.False => "integer",
+                JsonValueKind.Number => el.GetRawText().AsSpan().IndexOfAny('.', 'e', 'E') < 0 ? "integer" : "real",
+                JsonValueKind.True => "true",
+                JsonValueKind.False => "false",
                 JsonValueKind.Null => "null",
                 _ => "null",
             });
@@ -761,7 +731,11 @@ internal static class JsonFunctions
 
     private static void JsonArrowJson(SatsaviContext ctx, Mem[] args) => JsonArrow(ctx, args, asJson: true);
 
-    private static void JsonArrowValue(SatsaviContext ctx, Mem[] args) => JsonArrow(ctx, args, asJson: false);
+    private static void JsonArrowValue(SatsaviContext ctx, Mem[] args)
+    {
+        JsonArrow(ctx, args, asJson: false);
+        ctx.Result.Flags &= ~MemFlags.Subtype;
+    }
 
     private static void JsonArrow(SatsaviContext ctx, Mem[] args, bool asJson)
     {
@@ -826,7 +800,7 @@ internal static class JsonFunctions
                     sb.Append(el.HasValue ? MinifyJson(el.Value.GetRawText()) : "null");
                 }
                 sb.Append(']');
-                ctx.SetText(sb.ToString());
+                ctx.SetJson(sb.ToString());
             }
         }
         finally
@@ -837,20 +811,23 @@ internal static class JsonFunctions
 
     private static void JsonObject(SatsaviContext ctx, Mem[] args)
     {
-        if (ctx.ArgCount % 2 != 0) { ctx.SetNull(); return; }
+        if (ctx.ArgCount % 2 != 0)
+            ctx.SetError("json_object() requires an even number of arguments");
         var sb = _jsonSb ??= new StringBuilder(256);
         sb.Clear();
         sb.Append('{');
         for (int i = 0; i < ctx.ArgCount; i += 2)
         {
             if (i > 0) sb.Append(',');
+            if ((args[i].Flags & MemFlags.Str) == 0)
+                ctx.SetError("json_object() labels must be TEXT");
             string key = MemStr(args[i]) ?? "";
             JsonValueWriter.AppendQuoted(sb, key);
             sb.Append(':');
             sb.Append(MemToJsonValue(args[i + 1]));
         }
         sb.Append('}');
-        ctx.SetText(sb.ToString());
+        ctx.SetJson(sb.ToString());
     }
 
     private static void JsonArray(SatsaviContext ctx, Mem[] args)
@@ -864,7 +841,7 @@ internal static class JsonFunctions
             sb.Append(MemToJsonValue(args[i]));
         }
         sb.Append(']');
-        ctx.SetText(sb.ToString());
+        ctx.SetJson(sb.ToString());
     }
 
     private static void JsonArrayLength(SatsaviContext ctx, Mem[] args)
@@ -964,13 +941,19 @@ internal static class JsonFunctions
         {
             using var doc = ParseJsonInput(ref text);
 
-            var node = CloneElement(doc.RootElement);
+            var node = JsonEditor.Parse(doc.RootElement);
             for (int i = 1; i < ctx.ArgCount; i++)
             {
-                string? path = MemStr(args[i]);
-                if (path != null) node = RemoveAtPath(node, ParsePath(path.Length > 1 ? path[1..] : ""));
+                var path = LookupParts(ctx, in args[i], out _);
+                if (path == null || path.Length == 0)
+                {
+                    ctx.SetNull();
+                    return;
+                }
+
+                node = JsonEditor.Remove(node, path, 0);
             }
-            ctx.SetText(SerializeNode(node));
+            ctx.SetJson(SerializeNode(node));
         }
         catch (JsonException)
         {
@@ -982,26 +965,23 @@ internal static class JsonFunctions
         }
     }
 
-    private enum JsonSetMode { Set, Insert, Replace }
-
-    private static void JsonSetCore(SatsaviContext ctx, Mem[] args, JsonSetMode mode)
+    private static void JsonSetCore(SatsaviContext ctx, Mem[] args, JsonEditMode mode)
     {
-        if (ctx.ArgCount < 3 || ctx.ArgCount % 2 == 0) { ctx.SetNull(); return; }
+        if (ctx.ArgCount % 2 == 0)
+            ctx.SetError($"json_{mode.ToString().ToLowerInvariant()}() needs an odd number of arguments");
         string? text = MemStr(args[0]);
         if (text == null) { ctx.SetNull(); return; }
         try
         {
             using var doc = ParseJsonInput(ref text);
-            var node = CloneElement(doc.RootElement);
+            var node = JsonEditor.Parse(doc.RootElement);
             for (int i = 1; i + 1 < ctx.ArgCount; i += 2)
             {
-                string? path = MemStr(args[i]);
+                var path = LookupParts(ctx, in args[i], out _);
                 if (path == null) continue;
-                string valJson = MemToJsonValue(args[i + 1]);
-                using var vdoc = JsonDocument.Parse(valJson);
-                node = SetAtPath(node, ParsePath(path.Length > 1 ? path[1..] : ""), CloneElement(vdoc.RootElement), mode);
+                node = JsonEditor.Apply(node, path, new RawJson(MemToJsonValue(args[i + 1])), mode);
             }
-            ctx.SetText(SerializeNode(node));
+            ctx.SetJson(SerializeNode(node));
         }
         catch (JsonException)
         {
@@ -1013,9 +993,9 @@ internal static class JsonFunctions
         }
     }
 
-    private static void JsonSet(SatsaviContext ctx, Mem[] args) => JsonSetCore(ctx, args, JsonSetMode.Set);
-    private static void JsonInsert(SatsaviContext ctx, Mem[] args) => JsonSetCore(ctx, args, JsonSetMode.Insert);
-    private static void JsonReplace(SatsaviContext ctx, Mem[] args) => JsonSetCore(ctx, args, JsonSetMode.Replace);
+    private static void JsonSet(SatsaviContext ctx, Mem[] args) => JsonSetCore(ctx, args, JsonEditMode.Set);
+    private static void JsonInsert(SatsaviContext ctx, Mem[] args) => JsonSetCore(ctx, args, JsonEditMode.Insert);
+    private static void JsonReplace(SatsaviContext ctx, Mem[] args) => JsonSetCore(ctx, args, JsonEditMode.Replace);
 
     private static void JsonPatch(SatsaviContext ctx, Mem[] args)
     {
@@ -1026,9 +1006,9 @@ internal static class JsonFunctions
         {
             using var baseDoc = ParseJsonInput(ref base_);
             using var patchDoc = ParseJsonInput(ref patch);
-            var node = CloneElement(baseDoc.RootElement);
-            node = MergePatch(node, patchDoc.RootElement);
-            ctx.SetText(SerializeNode(node));
+            var node = JsonEditor.MergePatch(
+                JsonEditor.Parse(baseDoc.RootElement), JsonEditor.Parse(patchDoc.RootElement));
+            ctx.SetJson(SerializeNode(node));
         }
         catch (JsonException)
         {
@@ -1040,151 +1020,27 @@ internal static class JsonFunctions
         }
     }
 
-    private static object? CloneElement(JsonElement el) => el.ValueKind switch
-    {
-        JsonValueKind.Null => null,
-        JsonValueKind.True => (object)true,
-        JsonValueKind.False => false,
-        JsonValueKind.Number => el.TryGetInt64(out long lv) ? (object)lv : el.GetDouble(),
-        JsonValueKind.String => el.GetString(),
-        JsonValueKind.Array => CloneJsonArray(el),
-        JsonValueKind.Object => CloneJsonObject(el),
-        _ => null,
-    };
-
-    private static List<object?> CloneJsonArray(JsonElement el)
-    {
-        var list = new List<object?>(el.GetArrayLength());
-        foreach (var x in el.EnumerateArray())
-            list.Add(CloneElement(x));
-        return list;
-    }
-
-    private static Dictionary<string, object?> CloneJsonObject(JsonElement el)
-    {
-        var dict = new Dictionary<string, object?>();
-        foreach (var prop in el.EnumerateObject())
-            dict[prop.Name] = CloneElement(prop.Value);
-        return dict;
-    }
-
-    private static object? RemoveAtPath(
-        object? root,
-        List<(bool isIndex, string? key, int index)> parts,
-        int partIndex = 0)
-    {
-        if (partIndex >= parts.Count) return null;
-        if (partIndex == parts.Count - 1)
-        {
-            var p = parts[partIndex];
-            if (!p.isIndex && root is Dictionary<string, object?> obj)
-                obj.Remove(p.key!);
-            else if (p.isIndex && root is List<object?> arr && p.index < arr.Count)
-                arr.RemoveAt(p.index);
-            return root;
-        }
-        var head = parts[partIndex];
-        if (!head.isIndex && root is Dictionary<string, object?> obj2 && obj2.TryGetValue(head.key!, out var child))
-            obj2[head.key!] = RemoveAtPath(child, parts, partIndex + 1);
-        else if (head.isIndex && root is List<object?> arr2 && head.index < arr2.Count)
-            arr2[head.index] = RemoveAtPath(arr2[head.index], parts, partIndex + 1);
-        return root;
-    }
-
-    private static object? SetAtPath(
-        object? root,
-        List<(bool isIndex, string? key, int index)> parts,
-        object? value,
-        JsonSetMode mode = JsonSetMode.Set,
-        int partIndex = 0)
-    {
-        if (partIndex >= parts.Count) return value;
-        var head = parts[partIndex];
-        if (partIndex == parts.Count - 1)
-        {
-            if (!head.isIndex)
-            {
-                if (root is not Dictionary<string, object?> obj) obj = new Dictionary<string, object?>();
-                bool exists = obj.ContainsKey(head.key!);
-                if (mode == JsonSetMode.Insert && exists) return obj;
-                if (mode == JsonSetMode.Replace && !exists) return obj;
-                obj[head.key!] = value;
-                return obj;
-            }
-            else
-            {
-                if (root is not List<object?> arr) arr = new List<object?>();
-                bool exists = head.index < arr.Count;
-                if (mode == JsonSetMode.Insert && exists) return arr;
-                if (mode == JsonSetMode.Replace && !exists) return arr;
-                while (arr.Count <= head.index) arr.Add(null);
-                arr[head.index] = value;
-                return arr;
-            }
-        }
-        if (!head.isIndex)
-        {
-            if (root is not Dictionary<string, object?> obj2) obj2 = new Dictionary<string, object?>();
-            obj2.TryGetValue(head.key!, out var child);
-            obj2[head.key!] = SetAtPath(child, parts, value, mode, partIndex + 1);
-            return obj2;
-        }
-        else
-        {
-            if (root is not List<object?> arr2) arr2 = new List<object?>();
-            while (arr2.Count <= head.index) arr2.Add(null);
-            arr2[head.index] = SetAtPath(arr2[head.index], parts, value, mode, partIndex + 1);
-            return arr2;
-        }
-    }
-
-    private static object? MergePatch(object? target, JsonElement patch)
-    {
-        if (patch.ValueKind != JsonValueKind.Object)
-            return CloneElement(patch);
-        if (target is not Dictionary<string, object?> obj)
-            obj = new Dictionary<string, object?>();
-        foreach (var prop in patch.EnumerateObject())
-        {
-            if (prop.Value.ValueKind == JsonValueKind.Null)
-                obj.Remove(prop.Name);
-            else
-            {
-                obj.TryGetValue(prop.Name, out var existing);
-                obj[prop.Name] = MergePatch(existing, prop.Value);
-            }
-        }
-        return obj;
-    }
-
     private static string SerializeNode(object? node)
     {
         return JsonValueWriter.Serialize(node);
-    }
-
-    private static List<object?> ToList<T>(IEnumerable<T> src)
-    {
-        var list = new List<object?>();
-        foreach (var item in src) list.Add(item);
-        return list;
     }
 
     private static void SetFromJsonElementAsJson(SatsaviContext ctx, JsonElement el)
     {
         switch (el.ValueKind)
         {
-            case JsonValueKind.Null: ctx.SetNull(); break;
-            case JsonValueKind.True: ctx.SetText("true"); break;
-            case JsonValueKind.False: ctx.SetText("false"); break;
+            case JsonValueKind.Null: ctx.SetJson("null"); break;
+            case JsonValueKind.True: ctx.SetJson("true"); break;
+            case JsonValueKind.False: ctx.SetJson("false"); break;
             case JsonValueKind.Number:
                 if (el.TryGetInt64(out long lv)) ctx.SetInt64(lv);
                 else ctx.SetDouble(el.GetDouble());
                 break;
             case JsonValueKind.String:
-                ctx.SetText(JsonValueWriter.Serialize(el.GetString()));
+                ctx.SetJson(JsonValueWriter.Serialize(el.GetString()));
                 break;
             default:
-                ctx.SetText(MinifyJson(el.GetRawText()));
+                ctx.SetJson(MinifyJson(el.GetRawText()));
                 break;
         }
     }
@@ -1216,7 +1072,7 @@ internal static class JsonFunctions
                     sb.Append(el.HasValue ? MinifyJson(el.Value.GetRawText()) : "null");
                 }
                 sb.Append(']');
-                ctx.SetText(sb.ToString());
+                ctx.SetJson(sb.ToString());
             }
         }
     }
@@ -1319,17 +1175,14 @@ internal static class JsonFunctions
         try
         {
             using var doc = ParseJsonInput(ref text);
-            var node = CloneElement(doc.RootElement);
+            var node = JsonEditor.Parse(doc.RootElement);
             for (int i = 1; i + 1 < ctx.ArgCount; i += 2)
             {
-                string? path = MemStr(args[i]);
+                var path = LookupParts(ctx, in args[i], out _);
                 if (path == null) continue;
-                string valJson = MemToJsonValue(args[i + 1]);
-                using var vdoc = JsonDocument.Parse(valJson);
-                var parts = ParsePath(path.Length > 1 ? path[1..] : "");
-                node = ArrayInsertAtPath(node, parts, CloneElement(vdoc.RootElement));
+                node = JsonEditor.InsertIntoArray(node, path, 0, new RawJson(MemToJsonValue(args[i + 1])));
             }
-            ctx.SetText(SerializeNode(node));
+            ctx.SetJson(SerializeNode(node));
         }
         catch (JsonException)
         {
@@ -1343,29 +1196,6 @@ internal static class JsonFunctions
 
     private static bool IsJsonInputError(Exception exception) => exception is
         JsonException or FormatException or ArgumentException or InvalidOperationException;
-
-    private static object? ArrayInsertAtPath(object? root,
-        List<(bool isIndex, string? key, int index)> parts,
-        object? value,
-        int partIndex = 0)
-    {
-        if (partIndex >= parts.Count) return root;
-        var head = parts[partIndex];
-        if (partIndex == parts.Count - 1)
-        {
-            if (head.isIndex && root is List<object?> arr)
-            {
-                int idx = Math.Min(head.index, arr.Count);
-                arr.Insert(idx, value);
-            }
-            return root;
-        }
-        if (!head.isIndex && root is Dictionary<string, object?> obj && obj.TryGetValue(head.key!, out var child))
-            obj[head.key!] = ArrayInsertAtPath(child, parts, value, partIndex + 1);
-        else if (head.isIndex && root is List<object?> arr2 && head.index < arr2.Count)
-            arr2[head.index] = ArrayInsertAtPath(arr2[head.index], parts, value, partIndex + 1);
-        return root;
-    }
 
     private static void JsonbTvfScalarError(SatsaviContext ctx, Mem[] args)
         => ctx.SetError("json_each() and json_tree() must be used as table-valued functions in a FROM clause");

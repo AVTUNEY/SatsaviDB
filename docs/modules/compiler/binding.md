@@ -23,6 +23,19 @@ writes the schema of every unqualified table found outside main into the AST and
 `schema.table.column` references ([schema.md](schema.md)); the resolver itself looks tables up by
 `SchemaName ?? "main"`.
 
+When a statement contains a CTE, `SchemaQualifier.PrepareCommonTables` runs before both (and again for view bodies,
+which are parsed later). It walks the statement with CTE scoping and
+- renames a CTE whose name is taken by a catalog table, view or an enclosing CTE to `name (cte)`; every reference in its
+  scope is updated and keeps the original name as its alias. Later phases may therefore look names up without scoping;
+- orders each WITH list so that a CTE comes after the ones it reads (SQLite allows references to later CTEs) and drops
+  CTEs that nothing reads, which SQLite never resolves;
+- fails with `circular reference: X` for a cycle, or for a self-reference outside a compound SELECT. A cycle used to
+  overflow the stack and end the process.
+
+`NameResolver` knows the columns of views (`DerivedTableColumns.SourceColumns`), so a base-table column the view does not
+expose is an error. Unnamed subqueries in a FROM with USING or NATURAL get a name (`NameSourcesJoinedByColumn`), because
+the join condition has to refer to them.
+
 `Binding/NameResolver.cs` validates every column reference before code
 generation, the way SQLite's resolver does, and is the only place that
 raises "no such column: X", "no such column: T.X", "ambiguous column name:

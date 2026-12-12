@@ -362,6 +362,12 @@ internal sealed partial class VdbeExecutor
             BindSubqueryArguments(sub, aMem, op.P3, op.P5);
             sub.Vdbe.NoAutoCommit = true;
 
+            if (mode != 3 && _v.Cursor(op.P1) is { CompoundRows: { } collatedRows } collatedCursor)
+            {
+                ExecuteCollatedCompoundBranch(collatedCursor, collatedRows, mode, keepFirstPerBranch, sub);
+                break;
+            }
+
             if (mode == 3)
             {
                 aMem[op.P1].SetInt64(StepSubquery(sub) ? 1L : 0L);

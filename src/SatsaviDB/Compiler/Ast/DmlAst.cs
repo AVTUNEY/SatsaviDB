@@ -6,6 +6,7 @@ internal class InsertStmt : Statement
 {
     public string Table = "";
     public string? Schema;
+    public string? Alias;
     public List<string>? Columns;
     public Select? SelectSource;
     public List<List<Expr>>? Values;
@@ -42,6 +43,7 @@ internal class DeleteStmt : Statement
 {
     public string Table = "";
     public string? Schema;
+    public string? Alias;
     public Expr? Where;
     public List<OrderByItem>? OrderBy;
     public Expr? Limit;

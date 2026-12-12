@@ -185,7 +185,7 @@ internal static class MetadataCompiler
     }
 
     internal static TableInfo MakeStubTable(string name)
-        => new TableInfo { Name = name, Schema = "main" };
+        => new TableInfo { Name = name, Schema = "main", IsTransient = true };
 
     internal static TableInfo MakeSubSelectTableInfo(
         string alias,
@@ -194,7 +194,7 @@ internal static class MetadataCompiler
         DatabaseSchema? schema = null,
         IReadOnlyList<CteDefinition>? visibleCtes = null)
     {
-        var ti = new TableInfo { Name = alias, Schema = "main" };
+        var ti = new TableInfo { Name = alias, Schema = "main", IsTransient = true };
 
         var branch = subSel;
         while (branch.Prior != null) branch = branch.Prior;
@@ -204,7 +204,7 @@ internal static class MetadataCompiler
         if (expanded != null)
         {
             for (int i = 0; i < expanded.Count; i++)
-                ti.Columns.Add(new ColumnInfo { Name = expanded[i], Index = i, ResultAffinity = ResultColumnAffinity(subSel, i, schema) });
+                ti.Columns.Add(new ColumnInfo { Name = expanded[i], Index = i, ResultAffinity = ResultAffinities.ColumnAffinity(subSel, i, schema!, visibleCtes) });
             ApplyResultCollations(ti, subSel, schema!, visibleCtes);
             return ti;
         }
@@ -215,7 +215,7 @@ internal static class MetadataCompiler
             for (int idx = 0; idx < declared.Count; idx++)
                 ti.Columns.Add(new ColumnInfo { Name = declared[idx], Index = idx });
             if (schema != null)
-                ApplyResultCollations(ti, subSel, schema, visibleCtes);
+                ApplyResultTypes(ti, subSel, schema, visibleCtes);
             return ti;
         }
 
@@ -231,7 +231,7 @@ internal static class MetadataCompiler
 
         names = DerivedTableColumns.UniqueNames(names);
         for (int idx = 0; idx < names.Count; idx++)
-            ti.Columns.Add(new ColumnInfo { Name = names[idx], Index = idx, ResultAffinity = ResultColumnAffinity(subSel, idx, schema) });
+            ti.Columns.Add(new ColumnInfo { Name = names[idx], Index = idx, ResultAffinity = schema == null ? Affinity.None : ResultAffinities.ColumnAffinity(subSel, idx, schema, visibleCtes) });
         if (schema != null)
             ApplyResultCollations(ti, subSel, schema, visibleCtes);
         return ti;
@@ -244,7 +244,7 @@ internal static class MetadataCompiler
         TableInfo table, Select body, DatabaseSchema schema, IReadOnlyList<CteDefinition>? visibleCtes)
     {
         for (int i = 0; i < table.Columns.Count; i++)
-            table.Columns[i].ResultAffinity = ResultColumnAffinity(body, i, schema);
+            table.Columns[i].ResultAffinity = ResultAffinities.ColumnAffinity(body, i, schema, visibleCtes);
         ApplyResultCollations(table, body, schema, visibleCtes);
     }
 
@@ -255,32 +255,12 @@ internal static class MetadataCompiler
             table.Columns[i].Collation = ResultCollations.ColumnCollation(body, i, schema, visibleCtes);
     }
 
-    internal static Affinity ResultColumnAffinity(Select subSel, int column, DatabaseSchema? schema)
-    {
-        if (schema == null)
-            return Affinity.None;
-        var branches = new List<Select>();
-        for (var branch = subSel; branch != null; branch = branch.Prior)
-            branches.Add(branch);
-        var scope = new CompileContext { Schema = schema };
-        for (int i = branches.Count - 1; i >= 0; i--)
-        {
-            var branch = branches[i];
-            if (branch.Columns.Exists(c => c.IsStar || c.TableStar != null || c.Expression?.Kind == ExprKind.Star))
-                return Affinity.None;
-            Affinity affinity = ExprCompiler.SelectColumnAffinity(branch, column, scope);
-            if (affinity != Affinity.None)
-                return affinity;
-        }
-        return Affinity.None;
-    }
-
     internal static TableInfo MakeTvfTableInfo(string funcName, string alias)
     {
         string fn = funcName.ToLowerInvariant();
         if (fn == "pragma_table_info" || fn == "pragma_table_xinfo")
         {
-            var ti2 = new TableInfo { Name = alias, Schema = "main" };
+            var ti2 = new TableInfo { Name = alias, Schema = "main", IsTransient = true };
             string[] cols2 = { "cid", "name", "type", "notnull", "dflt_value", "pk" };
             for (int i = 0; i < cols2.Length; i++)
                 ti2.Columns.Add(new ColumnInfo { Name = cols2[i], Index = i });
@@ -288,13 +268,13 @@ internal static class MetadataCompiler
         }
         if (fn == "generate_series")
         {
-            var ti3 = new TableInfo { Name = alias, Schema = "main" };
+            var ti3 = new TableInfo { Name = alias, Schema = "main", IsTransient = true };
             ti3.Columns.Add(new ColumnInfo { Name = "value", Index = 0 });
             return ti3;
         }
         if (fn == "pragma_index_list")
         {
-            var ti4 = new TableInfo { Name = alias, Schema = "main" };
+            var ti4 = new TableInfo { Name = alias, Schema = "main", IsTransient = true };
             string[] cols4 = { "seq", "name", "unique", "origin", "partial" };
             for (int i = 0; i < cols4.Length; i++)
                 ti4.Columns.Add(new ColumnInfo { Name = cols4[i], Index = i });
@@ -305,7 +285,7 @@ internal static class MetadataCompiler
 
     internal static TableInfo MakeJsonEachTableInfo(string alias)
     {
-        var ti = new TableInfo { Name = alias, Schema = "main" };
+        var ti = new TableInfo { Name = alias, Schema = "main", IsTransient = true };
         string[] cols = { "key", "value", "type", "atom", "id", "parent", "fullkey", "path" };
         for (int i = 0; i < cols.Length; i++)
             ti.Columns.Add(new ColumnInfo { Name = cols[i], Index = i });

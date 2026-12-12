@@ -47,6 +47,8 @@ internal class Expr
     public string? Alias;
     public bool DoubleQuoted;
     public Execution.Affinity ComparisonAffinity;
+    public Execution.Affinity OuterAffinity;
+    public string? OuterCollation;
 
     internal Expr ShallowCopy() => (Expr)MemberwiseClone();
 
@@ -74,6 +76,8 @@ internal class Expr
         Alias = source.Alias;
         DoubleQuoted = source.DoubleQuoted;
         ComparisonAffinity = source.ComparisonAffinity;
+        OuterAffinity = source.OuterAffinity;
+        OuterCollation = source.OuterCollation;
     }
 }
 

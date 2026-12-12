@@ -135,7 +135,7 @@ internal sealed class CompoundOrdering
         return copy;
     }
 
-    private static string Ordinal(int position) => (position % 100 is >= 11 and <= 13 ? 0 : position % 10) switch
+    internal static string Ordinal(int position) => (position % 100 is >= 11 and <= 13 ? 0 : position % 10) switch
     {
         1 => $"{position}st",
         2 => $"{position}nd",

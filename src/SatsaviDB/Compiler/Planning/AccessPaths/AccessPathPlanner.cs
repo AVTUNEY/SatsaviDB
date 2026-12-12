@@ -379,12 +379,13 @@ internal static class AccessPathPlanner
             return false;
 
         int nSearchCols = prefixCount + 1;
+        IndexScanBounds bounds = IndexScanBounds.Of(plan, index);
         int start;
-        if (plan.LowerBound != null)
+        if (bounds.First != null)
         {
-            if (!TryBuildRangeBoundKey(prefixKey, plan.LowerBound.Value.ValueExpr, out var lowerKey))
+            if (!TryBuildRangeBoundKey(prefixKey, bounds.First.Value.ValueExpr, out var firstKey))
                 return false;
-            start = plan.LowerOp == ">" ? index.FindFirstGT(lowerKey, nSearchCols) : index.FindFirstGE(lowerKey, nSearchCols);
+            start = bounds.IncludesFirst ? index.FindFirstGE(firstKey, nSearchCols) : index.FindFirstGT(firstKey, nSearchCols);
         }
         else if (prefixCount > 0)
         {
@@ -396,11 +397,11 @@ internal static class AccessPathPlanner
         }
 
         int end;
-        if (plan.UpperBound != null)
+        if (bounds.Last != null)
         {
-            if (!TryBuildRangeBoundKey(prefixKey, plan.UpperBound.Value.ValueExpr, out var upperKey))
+            if (!TryBuildRangeBoundKey(prefixKey, bounds.Last.Value.ValueExpr, out var lastKey))
                 return false;
-            end = plan.UpperOp == "<" ? index.FindFirstGE(upperKey, nSearchCols) : index.FindFirstGT(upperKey, nSearchCols);
+            end = bounds.IncludesLast ? index.FindFirstGT(lastKey, nSearchCols) : index.FindFirstGE(lastKey, nSearchCols);
         }
         else if (prefixCount > 0)
         {

@@ -251,7 +251,7 @@ internal static partial class PhysicalSelectCompiler
                 && shape.GroupKeyResultColumns[groupKeySlot] < 0)
                 shape.GroupKeyResultColumns[groupKeySlot] = ci;
 
-        shape.AllGroupKeysProjected = true;
+        shape.AllGroupKeysProjected = shape.GroupedNonAggGroupKeyMap.Count <= nGroupBy;
         for (int k = 0; k < shape.GroupKeyResultColumns.Length; k++)
         {
             if (shape.GroupKeyResultColumns[k] >= 0)

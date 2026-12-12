@@ -206,6 +206,7 @@ internal static partial class DmlCompiler
                 {
                     int rowidRegU = ctx.AllocTemp();
                     ExprCompiler.Compile(updQPlan.LowerBound.Value.ValueExpr, rowidRegU, ctx);
+                    b.AddOp2(Opcode.IsNull, rowidRegU, exitLU);
                     var seekOpU = updQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
                     b.AddOp4Int(seekOpU, cursor, exitLU, rowidRegU, 1);
                 }
@@ -222,8 +223,9 @@ internal static partial class DmlCompiler
                     int upperRegU = ctx.AllocTemp();
                     b.AddOp2(Opcode.Rowid, cursor, rowidRegU2);
                     ExprCompiler.Compile(updQPlan.UpperBound.Value.ValueExpr, upperRegU, ctx);
+                    b.AddOp2(Opcode.IsNull, upperRegU, exitLU);
                     var stopOpU = updQPlan.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
-                    b.AddOp3(stopOpU, rowidRegU2, exitLU, upperRegU);
+                    ExprCompiler.EmitRowidStop(b, stopOpU, rowidRegU2, exitLU, upperRegU);
                 }
 
                 int skipCollectLU = b.MakeLabel();
@@ -247,36 +249,8 @@ internal static partial class DmlCompiler
                 b.AddOp4Str(Opcode.OpenIndex, seekIdxCsrU, 0, 0, updQPlan.IndexName!);
                 bool collectFirst = row.NeedsTwoPass || row.Maintains(updQPlan.IndexName!);
 
-                int keyRegU = ctx.AllocTemp();
                 int scanEndLU2 = b.MakeLabel();
-
-                if (updQPlan.Type == QueryPlan.PlanType.IndexEquality)
-                {
-                    ExprCompiler.Compile(updQPlan.EqualityTerm!.Value.ValueExpr, keyRegU, ctx);
-                    b.AddOp4Int(Opcode.SeekGE, seekIdxCsrU, scanEndLU2, keyRegU, 1);
-                }
-                else
-                {
-                    if (updQPlan.LowerBound != null)
-                    {
-                        ExprCompiler.Compile(updQPlan.LowerBound.Value.ValueExpr, keyRegU, ctx);
-                        var seekOpU = updQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
-                        b.AddOp4Int(seekOpU, seekIdxCsrU, scanEndLU2, keyRegU, 1);
-                    }
-                    else b.AddOp2(Opcode.Rewind, seekIdxCsrU, scanEndLU2);
-                }
-
-                int loopTopU = b.Vdbe.NOp;
-
-                if (updQPlan.Type == QueryPlan.PlanType.IndexEquality)
-                    b.AddOp4Int(Opcode.IdxGT, seekIdxCsrU, scanEndLU2, keyRegU, 1);
-                else if (updQPlan.UpperBound != null)
-                {
-                    int ubRegU = ctx.AllocTemp();
-                    ExprCompiler.Compile(updQPlan.UpperBound.Value.ValueExpr, ubRegU, ctx);
-                    var stopOpU = updQPlan.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
-                    b.AddOp4Int(stopOpU, seekIdxCsrU, scanEndLU2, ubRegU, 1);
-                }
+                int loopTopU = EmitIndexScanStart(updQPlan, seekIdxCsrU, scanEndLU2, ctx, b);
 
                 if (!collectFirst)
                 {
@@ -285,7 +259,7 @@ internal static partial class DmlCompiler
                     int skipLU = b.MakeLabel();
                     b.AddOp3(Opcode.NotExists, cursor, skipLU, idxRowRegU);
 
-                    if (upd.Where != null && updQPlan.RemainingTerms.Count > 0)
+                    if (upd.Where != null)
                     {
                         int condRegU2 = ctx.AllocTemp();
                         ExprCompiler.Compile(upd.Where, condRegU2, ctx);
@@ -305,7 +279,7 @@ internal static partial class DmlCompiler
                     int collectRowidRegU = ctx.AllocTemp();
                     int skipCollect = b.MakeLabel();
                     b.AddOp2(Opcode.IdxRowid, seekIdxCsrU, collectRowidRegU);
-                    if (upd.Where != null && updQPlan.RemainingTerms.Count > 0)
+                    if (upd.Where != null)
                     {
                         b.AddOp3(Opcode.NotExists, cursor, skipCollect, collectRowidRegU);
                         int condRegU2 = ctx.AllocTemp();

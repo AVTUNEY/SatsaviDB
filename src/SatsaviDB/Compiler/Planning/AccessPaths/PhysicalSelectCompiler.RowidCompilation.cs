@@ -95,6 +95,7 @@ internal static partial class PhysicalSelectCompiler
         {
             lowerReg = ctx.AllocTemp();
             ExprCompiler.Compile(qplan.LowerBound.Value.ValueExpr, lowerReg, ctx);
+            b.AddOp2(Opcode.IsNull, lowerReg, rowidRangeExit);
             b.AddOp4Int(qplan.LowerOp == ">" ? Opcode.SeekGT : Opcode.SeekGE, tableCursor, rowidRangeExit, lowerReg, 1);
         }
         else
@@ -107,6 +108,7 @@ internal static partial class PhysicalSelectCompiler
         {
             upperReg = ctx.AllocTemp();
             ExprCompiler.Compile(qplan.UpperBound.Value.ValueExpr, upperReg, ctx);
+            b.AddOp2(Opcode.IsNull, upperReg, rowidRangeExit);
         }
 
         int rowidRangeTop = b.Vdbe.NOp;
@@ -115,7 +117,7 @@ internal static partial class PhysicalSelectCompiler
         if (upperReg >= 0)
         {
             var stopOp = qplan.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
-            b.AddOp3(stopOp, currentRowidReg, rowidRangeExit, upperReg);
+            ExprCompiler.EmitRowidStop(b, stopOp, currentRowidReg, rowidRangeExit, upperReg);
         }
 
         int skipLabel = -1;

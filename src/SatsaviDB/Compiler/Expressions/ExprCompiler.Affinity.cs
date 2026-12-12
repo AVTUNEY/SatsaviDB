@@ -16,6 +16,8 @@ internal static partial class ExprCompiler
                 }
             case ExprKind.Rowid:
                 return Affinity.Integer;
+            case ExprKind.Variable:
+                return expr.OuterAffinity;
             case ExprKind.Cast:
                 return CastAffinity(expr.CastType);
             case ExprKind.Subquery:
@@ -135,6 +137,9 @@ internal static partial class ExprCompiler
             b.Vdbe.AOp[addr].P5 = (ushort)((b.Vdbe.AOp[addr].P5 & ~VdbeExecutor.ComparisonAffinityMask) | (int)comparisonAffinity);
     }
 
+    internal static void EmitRowidStop(VdbeBuilder b, Opcode comparison, int rowidReg, int exitLabel, int boundReg)
+        => ApplyComparisonAffinity(b, b.AddOp3(comparison, rowidReg, exitLabel, boundReg), Affinity.Numeric);
+
     internal static void EmitValueAffinity(VdbeBuilder b, int reg, Affinity comparisonAffinity)
     {
         if (ConvertsOperands(comparisonAffinity))
@@ -144,7 +149,10 @@ internal static partial class ExprCompiler
     internal static Affinity SelectColumnAffinity(Select select, int column, CompileContext outer)
     {
         if (column >= select.Columns.Count || select.Columns[column].Expression is not { } result)
-            return Affinity.None;
+            return ResultAffinities.ColumnAffinity(select, column, outer.Schema, outer.VisibleCtes);
+        Affinity own = ResultAffinities.ColumnAffinity(select, column, outer.Schema, outer.VisibleCtes);
+        if (own != Affinity.None)
+            return own;
 
         var scope = BuildSelectScope(select, outer);
 
@@ -177,10 +185,10 @@ internal static partial class ExprCompiler
         return ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "").colInfo;
     }
 
-    private static Affinity CastAffinity(string? typeName)
+    internal static Affinity CastAffinity(string? typeName)
         => string.IsNullOrWhiteSpace(typeName) ? Affinity.Numeric : DeclaredTypeAffinity(typeName);
 
-    private static bool IsAffinityTransparentFunction(Expr expr)
+    internal static bool IsAffinityTransparentFunction(Expr expr)
         => expr.Args is { Count: > 0 } &&
            (SqlIdentifier.Equals(expr.Name, "likely") ||
             SqlIdentifier.Equals(expr.Name, "unlikely") ||

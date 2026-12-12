@@ -60,6 +60,16 @@ internal struct Mem
         return null;
     }
 
+    private const byte JsonSubtype = (byte)'J';
+
+    internal readonly bool IsJson => (Flags & MemFlags.Subtype) != 0 && ESubtype == JsonSubtype && Z != null;
+
+    internal void MarkJson()
+    {
+        Flags |= MemFlags.Subtype;
+        ESubtype = JsonSubtype;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetNull()
     {
@@ -384,6 +394,7 @@ internal sealed class VdbeCursor
     public object? PKeyInfo;
     public uint PgnoRoot;
     public long SeqCount;
+    public CollatedCompoundRows? CompoundRows;
     public long AllocatedRowid;
     public bool HasAllocatedRowid;
     public uint CacheStatus;
@@ -420,6 +431,9 @@ internal sealed class VdbeCursor
     public bool SmallRowidSetDense;
     public long CachedPayloadRowid;
     public bool HasCachedPayloadRowid;
+
+    internal bool HoldsCurrentRow(uint cacheCounter) => CacheStatus == cacheCounter || HasCachedPayloadRowid;
+
     public int PseudoReg;
 
     internal void ReleaseEphemeralRows()
@@ -544,6 +558,7 @@ internal sealed class VdbeCursor
         UseMaterializedIndex = false;
         NativeCompositeSeekCount = 0;
         NativeCompositeMaterializationAttempted = false;
+        CompoundRows = null;
         FtsTable = null;
         FtsScanEnum = null;
         FtsMatchRows = null;

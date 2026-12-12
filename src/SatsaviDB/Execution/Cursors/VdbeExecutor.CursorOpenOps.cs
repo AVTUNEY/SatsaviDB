@@ -191,6 +191,7 @@ internal sealed partial class VdbeExecutor
             cur.IsEphemeral = true;
             cur.NullRow = true;
             cur.EphRows = EphemeralRowListPool.Rent();
+            cur.CompoundRows = op.P4Type == P4Type.IntArray ? new CollatedCompoundRows(op.P4.Ai!) : null;
             cur.AttachEphemeralMemoryBudget(ExecutionMemory);
             cur.EphReadIdx = -1;
             cur.ARow = null;

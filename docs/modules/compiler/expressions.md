@@ -142,6 +142,10 @@ every statement compiler and by Planning's SELECT emitters.
   (`NameResolver.CheckFunctionCall`, functions.md); code generation emits
   `Opcode.Function` with the name.
 
+- `TryEmitJumpIfFalse` handles AND and OR completely: an operand without a direct jump is compiled to a register and tested
+  (`EmitJumpIfFalse`, `EmitJumpIfTrue`), so a failed attempt never leaves jumps behind. Columns first read in the second half
+  of an OR are not added to the caller's column cache, because that code may be skipped.
+
 ## Key types
 
 | Type / member | File | Role |
@@ -197,6 +201,14 @@ Two expressions are the same when their serialized text matches under `Expressio
 `ExpressionText.Comparer` (`Compiler/Ast/ExpressionText.cs`): ASCII case is folded everywhere except inside string
 literals. Never compare or key expression text with `SqlIdentifier`: that merged `v = 'a'` with `v = 'A'` in WHERE,
 GROUP BY, HAVING, aggregates, windows and correlated arguments (`Sql/ExpressionIdentityDifferentialTests.cs`).
+
+## Outer columns in subqueries
+
+`CorrelatedSubqueryBinder` replaces an outer column with a parameter. Its affinity and collation travel with it in
+`Expr.OuterAffinity` / `OuterCollation`, written after the parameter number in the nested SQL text between U+0001
+marks (`OuterColumnMarker`), so they are part of the statement cache key. Copy expressions with `Expr.ShallowCopy`:
+field-by-field copies lost these values. A comparison that must convert the inner column hides it from index access
+(`ComparisonLiteralAffinity.HideFromIndexes`).
 
 ## Known issues and risks
 

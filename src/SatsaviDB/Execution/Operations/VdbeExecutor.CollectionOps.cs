@@ -40,10 +40,11 @@ internal sealed partial class VdbeExecutor
         set.Add(MemToString(registers[op.P3]));
     }
 
-    private static bool ShouldJumpIntegerSetTest(in VdbeOp op, Mem[] registers)
+    private bool ShouldJumpIntegerSetTest(in VdbeOp op, Mem[] registers)
     {
         ref Mem setRegister = ref registers[op.P1];
-        long key = IntVal(registers[op.P3]);
+        if (!TryIntegerSetKey(in registers[op.P3], out long key))
+            return !RowidSetIn(ref setRegister).TryAddOther(InSubqueryKey(in registers[op.P3], Affinity.Blob, 0));
         if ((ulong)key < 64)
         {
             ulong mask = 1UL << (int)key;
@@ -55,18 +56,30 @@ internal sealed partial class VdbeExecutor
             return false;
         }
 
-        if (setRegister.Obj is not PooledRowidSet set)
-        {
-            ulong smallBits = setRegister.SmallIntSetBits;
-            bool smallValid = setRegister.SmallIntSetValid;
-            setRegister.ReleaseTransientCollections();
-            setRegister.SmallIntSetBits = smallBits;
-            setRegister.SmallIntSetValid = smallValid;
-            set = PooledRowidSetPool.Rent();
-            setRegister.Obj = set;
-        }
+        return !RowidSetIn(ref setRegister).TryAdd(key);
+    }
 
-        return !set.TryAdd(key);
+    private static bool TryIntegerSetKey(in Mem value, out long key)
+    {
+        key = value.I;
+        if ((value.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            return true;
+        return (value.Flags & MemFlags.Real) != 0 && TryIntegralReal(value.R, out key);
+    }
+
+    private static PooledRowidSet RowidSetIn(ref Mem setRegister)
+    {
+        if (setRegister.Obj is PooledRowidSet existing)
+            return existing;
+
+        ulong smallBits = setRegister.SmallIntSetBits;
+        bool smallValid = setRegister.SmallIntSetValid;
+        setRegister.ReleaseTransientCollections();
+        setRegister.SmallIntSetBits = smallBits;
+        setRegister.SmallIntSetValid = smallValid;
+        PooledRowidSet set = PooledRowidSetPool.Rent();
+        setRegister.Obj = set;
+        return set;
     }
 
     private bool ShouldJumpSequenceTest(in VdbeOp op)

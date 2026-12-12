@@ -3,6 +3,8 @@ using System.Text;
 
 namespace SatsaviDB.Functions;
 
+internal sealed record RawJson(string Text);
+
 internal static class JsonValueWriter
 {
     private const string HexDigits = "0123456789abcdef";
@@ -60,6 +62,9 @@ internal static class JsonValueWriter
             case null:
                 destination.Append("null");
                 return;
+            case RawJson json:
+                destination.Append(json.Text);
+                return;
             case string text:
                 AppendQuoted(destination, text);
                 return;
@@ -91,17 +96,20 @@ internal static class JsonValueWriter
                 }
                 destination.Append(']');
                 return;
-            case Dictionary<string, object?> map:
+            case JsonArrayNode array:
+                Write(destination, array.Items);
+                return;
+            case JsonObjectNode map:
                 destination.Append('{');
                 bool first = true;
-                foreach (KeyValuePair<string, object?> pair in map)
+                foreach (var (name, member) in map.Members)
                 {
                     if (!first)
                         destination.Append(',');
                     first = false;
-                    AppendQuoted(destination, pair.Key);
+                    AppendQuoted(destination, name);
                     destination.Append(':');
-                    Write(destination, pair.Value);
+                    Write(destination, member);
                 }
                 destination.Append('}');
                 return;

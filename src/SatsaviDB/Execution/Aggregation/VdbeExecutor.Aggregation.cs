@@ -575,9 +575,8 @@ internal sealed partial class VdbeExecutor
                     key.Release();
                     value.Release();
                     if (TryReadTwoColumnsFast(outer, joinColumn, ref key, sumColumn, ref value, _v.CacheCtr) &&
-                        (key.Flags & MemFlags.Null) == 0)
+                        TryRowidKey(in key, out long fallbackInnerRowid))
                     {
-                        long fallbackInnerRowid = IntVal(key);
                         bool exists;
                         if (hasSmallInnerRowidSet)
                         {
@@ -998,13 +997,12 @@ internal sealed partial class VdbeExecutor
                     key.Release();
                     value.Release();
                     if (!TryReadTwoColumnsFast(outer, joinColumn, ref key, sumColumn, ref value, _v.CacheCtr) ||
-                        (key.Flags & MemFlags.Null) != 0)
+                        !TryRowidKey(in key, out innerRowid))
                     {
                         AdvanceAggregateCursor(outerBt, out rc, out found);
                         continue;
                     }
 
-                    innerRowid = IntVal(key);
                     valueNull = (value.Flags & MemFlags.Null) != 0;
                     intValue = 0;
                 }

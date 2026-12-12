@@ -162,7 +162,7 @@ internal sealed partial class VdbeExecutor
                 break;
             }
 
-            if (cur.ARow == null || cur.CacheStatus != _v.CacheCtr)
+            if (cur.ARow == null || !cur.HoldsCurrentRow(_v.CacheCtr))
             {
                 uint payloadSz = cur.PBtCursor.PayloadSize();
                 if (payloadSz == 0)
@@ -200,7 +200,7 @@ internal sealed partial class VdbeExecutor
 
     private bool IsCachedFieldNull(VdbeCursor cur, int column)
     {
-        if (cur.CacheStatus != _v.CacheCtr || cur.AType == null)
+        if (!cur.HoldsCurrentRow(_v.CacheCtr) || cur.AType == null)
             return false;
         return (uint)column >= (uint)cur.NField || cur.AType[column] == 0;
     }

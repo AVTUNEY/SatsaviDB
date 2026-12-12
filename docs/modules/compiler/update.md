@@ -38,12 +38,14 @@ tables, the scan loops and the two fast paths), `DmlCompiler.UpdateRow.cs` (`Upd
 - Rows removed by REPLACE (INSERT and UPDATE) go through `ReplacedRowEmitter`: foreign-key RESTRICT checks, actions and
   NO ACTION checks as for DELETE, and DELETE triggers when `recursive_triggers` is on.
 - Two-pass execution (`UpdateRowCompilation.NeedsTwoPass`): a statement that moves rows, REPLACE that can delete
-  other rows, or a table with UPDATE triggers or foreign keys (nested statements may change the scanned table), first collects the target rowids (`RowidListAdd`; the WHERE is evaluated in that pass) and then
+  other rows, a WHERE that contains a subquery (it may read the table being changed), or a table with UPDATE triggers or foreign keys (nested statements may change the scanned table), first collects the target rowids (`RowidListAdd`; the WHERE is evaluated in that pass) and then
   updates each one after `SeekRowid`, skipping rowids that no longer exist. A moved row is therefore never visited
   twice, and the scan cursor is never stepped after a delete. `UPDATE ... FROM` collects `(rowid, SET values)` per
   target row in sorter 201 instead, because the SET values depend on the FROM row. Index scans collect first also
   when the scan index is maintained. As in SQLite, `UPDATE t SET id = id + 1` over consecutive keys fails on the
   first collision and the statement is rolled back.
+- Index scans (UPDATE and DELETE) are opened by `EmitIndexScanStart` (`DmlCompiler.IndexScan.cs`), and the whole WHERE is
+  evaluated for every row the scan returns. Relying on the index to enforce part of it changed rows that did not match.
 - `UPDATE ... FROM` changes each target row at most once, like SQLite. The target table is the outer loop; every
   join row that passes WHERE evaluates the SET values and deep-copies them (`Opcode.Copy`) into held registers
   (`EmitHeldFromMatch`), so the last matching join row wins. After the FROM loops the row is updated (or collected

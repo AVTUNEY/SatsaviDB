@@ -89,6 +89,8 @@ internal static class StatementSerializer
         AppendConflict(sb, ins.OnConflict);
         sb.Append(" INTO ");
         AppendQualifiedName(sb, ins.Schema, ins.Table);
+        if (ins.Alias != null)
+            sb.Append(" AS ").Append(QuoteIdentifier(ins.Alias));
         if (ins.Columns is { Count: > 0 })
         {
             sb.Append(" (");
@@ -177,6 +179,8 @@ internal static class StatementSerializer
         AppendWith(sb, del.Ctes);
         sb.Append("DELETE FROM ");
         AppendQualifiedName(sb, del.Schema, del.Table);
+        if (del.Alias != null)
+            sb.Append(" AS ").Append(QuoteIdentifier(del.Alias));
         AppendClause(sb, " WHERE ", del.Where);
         AppendOrderBy(sb, del.OrderBy);
         AppendLimit(sb, del.Limit, del.Offset, withTies: false);
@@ -298,6 +302,7 @@ internal static class StatementSerializer
                 break;
             case ExprKind.Variable:
                 sb.Append(e.VarNumber > 0 ? "?" + e.VarNumber.ToString(CultureInfo.InvariantCulture) : e.VarName ?? "?");
+                OuterColumnMarker.Append(sb, e);
                 break;
             case ExprKind.IsNull:
                 sb.Append('(');

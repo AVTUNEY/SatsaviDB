@@ -106,6 +106,7 @@ internal static partial class DdlCompiler
         {
             if (!names.Add(column.Name))
                 throw new SatsaviException($"duplicate column name: {column.Name}", ResultCode.Error);
+            KnownCollations.Require(column.Collation);
         }
     }
 
@@ -221,6 +222,8 @@ internal static partial class DdlCompiler
             return;
         }
 
+        foreach (var indexedColumn in ci.Columns)
+            KnownCollations.Require(indexedColumn.Collation ?? indexedColumn.Expr.Collation);
         var table = schema.FindTable(ci.Table, targetSchema);
         if (table == null)
             throw new SatsaviDB.SatsaviException($"no such table: {QualifiedObjectName(ci.Schema, ci.Table)}", ResultCode.Error);

@@ -40,6 +40,7 @@ internal class TableInfo
     public string Schema = "main";
     public List<ColumnInfo> Columns = new();
     public bool IsView;
+    public bool IsTransient;
     public string? ViewSql;
     public string? Sql;
     public string? CatalogName;

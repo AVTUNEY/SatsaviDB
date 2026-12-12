@@ -11,6 +11,7 @@ internal sealed class SourceColumnLifter
 
     private readonly IReadOnlyList<FromItem> _from;
     private readonly DatabaseSchema _schema;
+    private readonly IReadOnlyList<CteDefinition>? _ctes;
     private readonly bool[] _lifted;
     private readonly string _prefix;
     private readonly List<List<string>?> _sourceColumns = new();
@@ -22,6 +23,7 @@ internal sealed class SourceColumnLifter
     {
         _from = from;
         _schema = schema;
+        _ctes = ctes;
         _lifted = lifted;
         _prefix = prefix;
         foreach (var item in from)
@@ -38,7 +40,8 @@ internal sealed class SourceColumnLifter
     {
         if (expr == null)
             return true;
-        if (expr.SubSelect != null)
+        if (expr.SubSelect != null &&
+            CorrelatedReferences.Find(expr.SubSelect, _schema, _ctes)?.TrueForAll(reference => Collect(reference, false)) != true)
             return false;
         if (expr.Kind is ExprKind.Column or ExprKind.Rowid)
         {
@@ -119,6 +122,12 @@ internal sealed class SourceColumnLifter
             copy.Filter = Rewrite(expr.Filter, replacements);
         if (expr.Over != null)
             copy.Over = RewriteSpec(expr.Over, replacements);
+        if (expr.SubSelect != null)
+        {
+            copy.SubSelect = AstCloner.Clone(expr.SubSelect);
+            foreach (var reference in CorrelatedReferences.Find(copy.SubSelect, _schema, _ctes) ?? [])
+                reference.ReplaceWith(Rewrite(reference));
+        }
         return copy;
     }
 
@@ -201,29 +210,5 @@ internal sealed class SourceColumnLifter
         return copy;
     }
 
-    private static Expr CloneShallow(Expr expr) => new()
-    {
-        Kind = expr.Kind,
-        Name = expr.Name,
-        TableName = expr.TableName,
-        SchemaName = expr.SchemaName,
-        IntVal = expr.IntVal,
-        FloatVal = expr.FloatVal,
-        StrVal = expr.StrVal,
-        Args = expr.Args,
-        SubSelect = expr.SubSelect,
-        CastType = expr.CastType,
-        Negated = expr.Negated,
-        Distinct = expr.Distinct,
-        Collation = expr.Collation,
-        VarNumber = expr.VarNumber,
-        VarName = expr.VarName,
-        Over = expr.Over,
-        Filter = expr.Filter,
-        RaiseHow = expr.RaiseHow,
-        LeftExpr = expr.LeftExpr,
-        Alias = expr.Alias,
-        DoubleQuoted = expr.DoubleQuoted,
-        ComparisonAffinity = expr.ComparisonAffinity,
-    };
+    private static Expr CloneShallow(Expr expr) => expr.ShallowCopy();
 }

@@ -364,6 +364,8 @@ internal static partial class PhysicalPlanCompiler
                 int groupKeyIndex = FindGroupKeyIndex(select, expr);
                 if (groupKeyIndex >= 0)
                 {
+                    if (groupKeyResultColumns[groupKeyIndex] >= 0)
+                        return false;
                     groupKeyResultColumns[groupKeyIndex] = i;
                     continue;
                 }

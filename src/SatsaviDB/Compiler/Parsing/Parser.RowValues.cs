@@ -37,7 +37,7 @@ internal sealed partial class Parser
 
     private static SatsaviParseException RowValueMisused(int position) => new("row value misused", position);
 
-    private static Expr Comparison(string op, Expr left, Expr right, int position)
+    private Expr Comparison(string op, Expr left, Expr right, int position)
     {
         if (left.Kind != ExprKind.Row && right.Kind != ExprKind.Row)
             return Binary(op, left, right);
@@ -54,7 +54,7 @@ internal sealed partial class Parser
         };
     }
 
-    private static List<Expr> RowFields(Expr operand, int width, int position)
+    private List<Expr> RowFields(Expr operand, int width, int position)
     {
         if (operand.Kind == ExprKind.Row && operand.Args!.Count == width)
             return operand.Args;
@@ -91,7 +91,7 @@ internal sealed partial class Parser
         return Binary("OR", decided, Binary("AND", tied, OrderedComparison(op, left, right, field + 1)));
     }
 
-    private static Expr RowInList(Expr row, List<Expr> candidates, bool negated, int position)
+    private Expr RowInList(Expr row, List<Expr> candidates, bool negated, int position)
     {
         if (candidates.Count == 0)
             return new Expr { Kind = ExprKind.Lit_Int, IntVal = negated ? 1 : 0 };
@@ -108,7 +108,7 @@ internal sealed partial class Parser
         return negated ? Not(any!) : any!;
     }
 
-    private static Expr RowInSelect(Expr row, Select source, bool negated)
+    private Expr RowInSelect(Expr row, Select source, bool negated)
     {
         List<Expr> fields = row.Args!;
         Select query = SelectFromRowSource(source, fields.Count);
@@ -134,11 +134,12 @@ internal sealed partial class Parser
         return negated ? Not(found) : found;
     }
 
-    private static Select SelectFromRowSource(Select source, int width)
+    private Select SelectFromRowSource(Select source, int width)
     {
         var names = new List<string>(width);
         for (int i = 0; i < width; i++)
             names.Add(RowSourceColumnName(i));
+        _sawCte = true;
         var query = new Select
         {
             Ctes = new List<CteDefinition> { new() { Name = RowSourceName, ColumnNames = names, Body = source } },
