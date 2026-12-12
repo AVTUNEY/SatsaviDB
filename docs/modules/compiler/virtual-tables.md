@@ -64,6 +64,15 @@ helpers via `Match`, `ParseQueryTerms`, `Docs`).
   matched so far (FTS3/4 syntax; FTS5 reads `-` as a column filter, so this
   is a known difference). `Not` nodes with no left side mean "all rows".
   Negated terms are not collected for highlighting or BM25 (`CollectTerms`).
+- Column filters follow FTS5: `col : atom`, `{c1 c2} : atom` and `- col : atom` /
+  `-{...} : atom` (every column except those) restrict the next term, phrase or
+  parenthesised group (`TryParseColumnFilter`, `RestrictToColumns` pushes the set
+  down to every term and phrase). `TokenizeQuery` splits `:`, `{` and `}` into
+  their own tokens. Filter sets hold `Docs` indexes (content column + 1, slot 0 is
+  the hidden column); a term is checked against `_docTokens` of those columns
+  (`DocumentHasTokenInColumns`). An unknown column fails with
+  `no such column: X`. A `-` followed by a column filter is a column negation,
+  otherwise the FTS3 exclusion above.
 - `PorterStem` works on a char buffer with two spare slots (step 1b may
   append `e`; every other step shortens or rewrites in place), applies steps
   1a, 1b, 1c, 2-4 (`ApplyStepRulesSpan`, `ApplyStep4Span`), 5a and 5b, and
@@ -109,7 +118,7 @@ Unverified: safe only because a connection runs one operation at a time.
 ## Tests
 
 `tests/SatsaviDB.Tests/Sql/FtsIndexTests.cs` (unit tests on `FtsIndex`),
-`tests/SatsaviDB.Tests/Sql/VirtualTableTests.cs` (SQL surface).
+`tests/SatsaviDB.Tests/Sql/VirtualTableTests.cs` (SQL surface), `Sql/FtsColumnFilterDifferentialTests.cs`.
 
 ## How to change it
 
@@ -132,6 +141,10 @@ Unverified: safe only because a connection runs one operation at a time.
   spaces, so quoting and punctuation inside module arguments are lost
   (`ParseCreateVirtualTable`).
 - `MATCH` against anything that is not a column naming an FTS table in
-  scope is compiled to constant 1 (see expressions.md).
+  scope is compiled to constant 1 (see expressions.md), so `title MATCH 'x'`
+  matches every row and `d.title MATCH 'x'` searches every column (SQLite
+  restricts both to `title`). The `d('query')` and `d = 'query'` forms return
+  no rows. `highlight`/`snippet` return NULL: their first argument evaluates
+  the hidden column (the rowid), not the table name.
 - `EvalPhrase` lower-cases phrase terms that `Tokenize` has already
   stemmed and lower-cased; harmless but redundant.
