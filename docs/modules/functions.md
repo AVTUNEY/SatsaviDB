@@ -95,6 +95,18 @@ the public API.
   with "ESCAPE expression must be a single character" for an ESCAPE that is not
   one UTF-8 character, then return NULL when the pattern, the subject or the
   ESCAPE argument is NULL (`LikeFunc`, `GlobFunc`).
+- JSON lookup paths (`json_extract`, `json_type`, `json_array_length`, `->`, `->>`)
+  follow SQLite's grammar (`JsonFunctions.ParseLookupPath`): `$` then `.key`,
+  `."quoted key"`, `[N]`, `[#]` or `[#-N]` (parts with `index < 0` count from the
+  end: `-(N + 1)`). Anything else fails with "bad JSON path: 'P'"; a NULL JSON
+  argument returns NULL before paths are checked and a NULL path returns NULL.
+  Only valid paths enter `s_pathCache`. `->` and `->>` are the functions `"->"`
+  and `"->>"` (`JsonArrow`), which first expand SQLite's abbreviated paths
+  (`AbbreviatedPath`: integer `N` to `$[N]` or `$[#N]`, an alphanumeric label to
+  `$.label`, `[N]` to `$[N]`, any other text to `$."text"`). `json_array_length`
+  returns 0 for JSON that is not an array (numbers included) and NULL when the
+  path finds nothing. `json_set`/`json_insert`/`json_replace`/`json_remove`/
+  `json_array_insert` still use the older lenient `ParsePath`.
 - Most scalar functions return NULL when the first argument is NULL
   (`IsNull(args[0])` check at the top, for example `Abs`, `Sign`, `Math*`,
   `Length`, `Soundex`). Exceptions: `coalesce`, `ifnull`, `nullif`, `iif`,
@@ -224,8 +236,8 @@ Per-connection (not static): the last parsed `JsonDocument`
 - Functions that SQLite does not have (`first`, `last`, `char_length`,
   `soundex`, `charindex`, `lpad`, ...) are accepted as extensions.
 - **SQLite divergences found by `ScalarFunctionDifferentialTests` and not yet
-  fixed.** `json_extract` accepts malformed
-  paths; `json_array_length(number)` is NULL (SQLite 0); date functions reject
+  fixed.** Malformed JSON gives NULL (SQLite: "malformed JSON"; it also
+  accepts JSON5, which `System.Text.Json` rejects); date functions reject
   Julian day numbers below 1,000,000 and years before 1; `sum`/`total`/`avg`
   over reals add naively (SQLite uses Kahan-Babuska-Neumaier summation).
 - `round` clamps digits to 0..30 (as SQLite does).

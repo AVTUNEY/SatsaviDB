@@ -206,6 +206,58 @@ public sealed class ScalarFunctionDifferentialTests : IDisposable
             "SELECT (SELECT likelihood(1, 7.0))");
     }
 
+    [Fact]
+    public void JsonPaths_FollowSqliteGrammar()
+    {
+        var sql = new List<string>
+        {
+            "SELECT json_extract('{\"a\":1}', '$.a'), json_extract('{\"a\":{\"b\":2}}', '$.a.b'), json_extract('{\"a\":{\"b\":2}}', '$.a.c')",
+            "SELECT json_extract('{\"a.b\":3}', '$.\"a.b\"'), json_extract('{\"a b\":1}', '$.\"a b\"'), json_extract('{\"a\":1}', '$.a\"')",
+            "SELECT json_extract('[1,2,3]', '$[#-1]'), json_extract('[1,2,3]', '$[#]'), json_extract('[1,2,3]', '$[1]'), json_extract('[1,2,3]', '$[#-5]')",
+            "SELECT json_extract('[1,2,3]', '$'), json_extract('[[1,[2,9]]]', '$[0][1][#-1]'), json_extract('[1]', '$[99999999999]')",
+            "SELECT json_extract(NULL, 'bad'), json_extract('{\"a\":1}', NULL), json_extract('{\"a\":1}', '$.a', NULL)",
+            "SELECT json_extract('{\"a\":1,\"b\":[2]}', '$.a', '$.b', '$.c')",
+            "SELECT json_extract('{\"a\":1}', '$a')",
+            "SELECT json_extract('{\"a\":1}', 'a')",
+            "SELECT json_extract('{\"a\":1}', '$.')",
+            "SELECT json_extract('{\"a\":1}', '$..a')",
+            "SELECT json_extract('{\"a\":1}', '$.a.')",
+            "SELECT json_extract('{\"a\":1}', '$.\"a')",
+            "SELECT json_extract('{\"a\":[1,2]}', '$.a[')",
+            "SELECT json_extract('{\"a\":[1,2]}', '$.a[x]')",
+            "SELECT json_extract('[1,2,3]', '$[ 1]')",
+            "SELECT json_extract('[1,2,3]', '$[1')",
+            "SELECT json_extract('[1,2,3]', '$[-1]')",
+            "SELECT json_extract('[1,2,3]', '$[#-]')",
+            "SELECT json_extract('{\"a\":1}', '')",
+            "SELECT json_extract('{\"a\":1}', 5)",
+            "SELECT json_extract('{\"a\":1}', '$ ')",
+            "SELECT json_extract('{\"a\":1}', '$.a', 'bad')",
+            "SELECT json_type('{\"a\":1}', '$.a'), json_type('{\"a\":1}', 'bad')",
+            "SELECT json_type('[1,2.5]', '$[#-1]'), json_type('{\"a\":1}', NULL)",
+            "SELECT '{\"a\":1}' ->> 'a', '{\"a\":1}' ->> '$.a', '[5,6]' ->> 1, '[5,6]' ->> -1, '{\"a\":[1]}' -> 'a', '{\"a\":1}' -> '$.a'",
+            "SELECT '{\"a b\":7}' ->> 'a b', '[5,6]' ->> '[1]', '{\"a\":1}' ->> NULL, NULL ->> 'a'",
+            "SELECT '{\"a\":1}' ->> '$a'",
+            "SELECT '[1]' -> '[x]'",
+        };
+        AssertAllMatch(sql);
+    }
+
+    [Fact]
+    public void JsonArrayLength_IsZeroForJsonThatIsNotAnArray()
+    {
+        var sql = new List<string>
+        {
+            "SELECT json_array_length(5), json_array_length('5'), json_array_length(2.5), json_array_length('[1,2]')",
+            "SELECT json_array_length('{\"a\":1}'), json_array_length(NULL), json_array_length('\"x\"'), json_array_length('null')",
+            "SELECT json_array_length('[1,[2,3]]', '$[1]'), json_array_length('[1]', '$[5]'), json_array_length('{\"a\":1}', '$.a')",
+            "SELECT json_array_length('[1,[2,3]]', '$[#-1]'), json_array_length('[1]', NULL)",
+            "SELECT json_array_length('[1]', 'bad')",
+            "SELECT json_array_length('[1]', '$.')",
+        };
+        AssertAllMatch(sql);
+    }
+
     [Theory]
     [InlineData("SELECT abs(-9223372036854775808)", "integer overflow")]
     [InlineData("SELECT substr()", "wrong number of arguments to function substr()")]
