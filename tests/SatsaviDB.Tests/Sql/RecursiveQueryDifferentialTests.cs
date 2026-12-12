@@ -71,6 +71,7 @@ public sealed class RecursiveQueryDifferentialTests
         => Same(
             "WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n < 5 UNION ALL SELECT n + 10 FROM g WHERE n < 3) SELECT * FROM g",
             "WITH RECURSIVE g(n) AS (SELECT 1 UNION SELECT n + 1 FROM g WHERE n < 5 UNION SELECT n * 2 FROM g WHERE n < 9) SELECT count(*), sum(n) FROM g",
+            "WITH RECURSIVE g(n, d) AS (SELECT 1, 0 UNION ALL SELECT e.c, (SELECT count(*) FROM t WHERE b <= g.d) FROM g JOIN e ON e.p = g.n UNION ALL SELECT e.c, g.d + 1 FROM g JOIN e ON e.p = g.n) SELECT * FROM g",
             "WITH RECURSIVE g(n) AS (SELECT n FROM g UNION ALL SELECT n + 1 FROM g) SELECT * FROM g");
 
     [Fact]

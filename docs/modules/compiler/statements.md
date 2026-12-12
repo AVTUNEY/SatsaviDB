@@ -95,7 +95,10 @@ Called by `SqlStatementCompiler.Compile`.
   reference in indexes, triggers, views and REFERENCES clauses (always
   `"quoted"`); RENAME COLUMN rewrites the column in the table, its indexes,
   REFERENCES clauses of child tables, and, in views and triggers, every name the name
-  resolver binds to the table ([schema.md](schema.md)).
+  resolver binds to the table ([schema.md](schema.md)); ADD COLUMN appends the source text of the
+  column definition; DROP COLUMN removes it and rewrites every row. Each
+  rewritten text is parsed before anything changes; dependents are rebuilt
+  from their new text.
 - A failed statement is undone by the executor (statement savepoint or autocommit rollback,
   `docs/modules/execution/statement-atomicity.md`). A DML compiler may set `Vdbe.SkipsStatementJournal`
   only for a program that cannot fail after its first write (`CanSkipInsertStatementJournal`, the rowid
@@ -260,7 +263,7 @@ All "observed" items were reproduced with the built library.
   whose inputs change (`AddDependentGeneratedColumns`). `PRAGMA table_info` hides generated columns and
   numbers the rest without them; `table_xinfo` lists all with `hidden` 2 (VIRTUAL) or 3 (STORED); `pk` is the
   position in the PRIMARY KEY; the standard type names (ANY, BLOB, INT, INTEGER, REAL, TEXT) are shown in upper
-  case. Type text after the first word, such as `(10)` in `varchar(10)`, is not kept (SQLite keeps it).
+  case. A declared type keeps its arguments as written (`varchar(10)`), as in SQLite.
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).
 - Foreign keys (`DmlCompiler.ForeignKeys.cs`, ADR-0014): off by default; `ForeignKeyEmitter` emits child

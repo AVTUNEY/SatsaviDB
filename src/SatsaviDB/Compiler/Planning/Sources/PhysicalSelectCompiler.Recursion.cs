@@ -156,8 +156,7 @@ internal static partial class PhysicalSelectCompiler
         CteDefinition cte, Select? reader, VdbeBuilder b, DatabaseSchema schema, CompileContext ctx, ref int cursorCount)
     {
         (Select seed, List<Select> terms) = SplitRecursion(cte);
-        int cursor = cursorCount++;
-        b.AllocCursor(cursor + 1);
+        int cursor = AllocateCursor(b, ref cursorCount);
         b.AddOp2(Opcode.OpenEphemeral, cursor, 0);
 
         TableInfo table = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, seed, cte.ColumnNames, schema, ctx.VisibleCtes);
@@ -183,7 +182,16 @@ internal static partial class PhysicalSelectCompiler
         else
             EmitRecursionInSteps(cte, terms, rows, output, endLabel, b, schema, ctx, ref cursorCount);
         b.ResolveLabel(endLabel);
+        cursorCount = Math.Max(cursorCount, b.Vdbe.NCursor);
         return (rows, output?.Results);
+    }
+
+    private static int AllocateCursor(VdbeBuilder b, ref int cursorCount)
+    {
+        int cursor = Math.Max(cursorCount, b.Vdbe.NCursor);
+        cursorCount = cursor + 1;
+        b.AllocCursor(cursorCount);
+        return cursor;
     }
 
     private static (Select Seed, List<Select> Terms) SplitRecursion(CteDefinition cte)
@@ -225,8 +233,7 @@ internal static partial class PhysicalSelectCompiler
             return;
         }
 
-        int seedCursor = cursorCount++;
-        b.AllocCursor(seedCursor + 1);
+        int seedCursor = AllocateCursor(b, ref cursorCount);
         b.AddOp2(Opcode.OpenEphemeral, seedCursor, 0);
         b.AddOp4Str(Opcode.SubQueryEval, seedCursor, 0, 0, seedSql);
         int scanEnd = b.MakeLabel();
@@ -251,8 +258,7 @@ internal static partial class PhysicalSelectCompiler
         foreach (FromItem item in seed.From)
         {
             TableInfo table = schema.FindTable(item.TableName!, item.SchemaName ?? "main")!;
-            int cursor = cursorCount++;
-            b.AllocCursor(cursor + 1);
+            int cursor = AllocateCursor(b, ref cursorCount);
             seedContext.Tables.Add((item.Alias ?? item.TableName, table, cursor));
             SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, cursor, table.RootPage, table);
         }
@@ -345,8 +351,7 @@ internal static partial class PhysicalSelectCompiler
 
             if ((item.Join & (JoinType.Right | JoinType.Full)) != 0)
                 throw new SatsaviException("RIGHT and FULL JOIN are not supported in the recursive part of a query");
-            int cursor = cursorCount++;
-            b.AllocCursor(cursor + 1);
+            int cursor = AllocateCursor(b, ref cursorCount);
             TableInfo table = EmitOpenRecursiveTermSource(item, cte, cursor, ctx, schema, b);
             termContext.Tables.Add((item.Alias ?? item.TableName, table, cursor));
             joins.Add(EmitRecursiveJoinStart(item, cursor, termContext, b));

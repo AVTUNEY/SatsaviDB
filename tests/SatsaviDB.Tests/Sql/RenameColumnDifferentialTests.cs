@@ -43,4 +43,14 @@ public sealed class RenameColumnDifferentialTests
             "INSERT INTO u VALUES (9, 9)",
             "SELECT * FROM t ORDER BY 1",
             "SELECT * FROM u ORDER BY 1, 2");
+
+    [Fact]
+    public void DeclaredTypes_KeepTheirArguments()
+        => SqliteScriptDifferential.AssertSameTranscript(
+            "CREATE TABLE t(a varchar(10), b DECIMAL( 5 , 2 ) NOT NULL, c CHARACTER VARYING(3), d INTEGER(4) PRIMARY KEY, e)",
+            "INSERT INTO t VALUES (12, '3.50', 4, 'x', 1)",
+            "SELECT name, type FROM pragma_table_info('t')",
+            "SELECT typeof(a), typeof(b), typeof(c), typeof(d), rowid FROM t",
+            "ALTER TABLE t RENAME COLUMN a TO z",
+            "SELECT name, type FROM pragma_table_info('t')");
 }
