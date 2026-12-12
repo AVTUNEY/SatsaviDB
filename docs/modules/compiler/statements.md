@@ -117,6 +117,9 @@ Called by `SqlStatementCompiler.Compile`.
 - The single-column UPDATE patch (`PatchRecord`) pads a record written before `ALTER TABLE ADD COLUMN`
   with NULLs up to the patched column; the compiler uses the patch only when no earlier column has a
   DEFAULT (`CanUseSingleColumnRecordPatch`), since padding would otherwise store NULL over a default.
+- `satsavi_sequence` is created by the first CREATE TABLE with AUTOINCREMENT (main database only), kept in
+  step by DROP TABLE and ALTER TABLE RENAME, and cannot be dropped or altered (`AutoincrementSequence`,
+  ADR-0019).
 - Index entries are written only through `DmlCompiler.EmitIndexEntryWrite`
   (`DmlCompiler.IndexMaintenance.cs`): the key is the table column or the
   `IndexInfo.ColumnExprs` expression evaluated on the row registers, and a

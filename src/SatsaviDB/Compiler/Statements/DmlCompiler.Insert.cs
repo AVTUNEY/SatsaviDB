@@ -10,6 +10,7 @@ internal static partial class DmlCompiler
     private const int InsertTableCursor = 0;
     private const int InsertIndexCursorBase = 100;
     private const int InsertSourceCursor = 90;
+    private const int InsertSequenceCursor = 95;
     private const int ExplicitRowidTarget = -1;
 
     private static void CompileInsert(InsertStmt ins, VdbeBuilder b, DatabaseSchema schema)
@@ -64,6 +65,7 @@ internal static partial class DmlCompiler
             b.ResolveLabel(endLabel);
         }
 
+        insert.EmitSequenceStore();
         b.Vdbe.SkipsStatementJournal = CanSkipInsertStatementJournal(ins, table, insert.Indexes, schema);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(ins.Returning?.Count ?? 0);
@@ -170,7 +172,7 @@ internal static partial class DmlCompiler
     private static bool CanSkipInsertStatementJournal(
         InsertStmt ins, TableInfo table, IReadOnlyList<IndexInfo> indexes, DatabaseSchema schema)
     {
-        if (table.IsFts5 || table.IsRTree)
+        if (table.IsFts5 || table.IsRTree || table.Autoincrement)
             return false;
         bool singleRow = ins.DefaultValues || ins.Values is { Count: 1 };
         if (!singleRow || ins.SelectSource != null || ins.Returning is { Count: > 0 } ||

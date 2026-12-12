@@ -22,7 +22,8 @@ internal static partial class DdlCompiler
         var table = schema.FindTable(alt.Table, alt.Schema ?? "main");
         if (table == null)
             throw new SatsaviException($"No such table: {alt.Table}");
-        if (string.Equals(table.Name, CatalogWriter.MasterTable, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(table.Name, CatalogWriter.MasterTable, StringComparison.OrdinalIgnoreCase) ||
+            AutoincrementSequence.IsSequenceTable(table.Name))
             throw new SatsaviException($"table {table.Name} may not be altered", ResultCode.Error);
         if (table.IsFts5 || table.IsFts5Vocab || table.IsRTree)
             throw new SatsaviException($"virtual table {table.Name} may not be altered", ResultCode.Error);
@@ -66,6 +67,8 @@ internal static partial class DdlCompiler
 
         foreach (var (type, name, newName, newTableName, sql) in plan.CatalogUpdates)
             CatalogWriter.UpdateRow(b, 0, type, name, newName, newTableName, sql);
+        if (alt.Action == AlterAction.Rename && table.Autoincrement && AutoincrementSequence.Find(schema) is { } sequence)
+            AutoincrementSequence.EmitDeleteOrRename(b, sequence, 3, table.Name, alt.NewTableName!);
         CatalogWriter.EmitSchemaCookieIncrement(b);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);

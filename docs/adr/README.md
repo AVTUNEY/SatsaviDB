@@ -40,6 +40,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0016](0016-schema-format-5-for-trigger-and-virtual-table-rows.md) | Schema format 5 for trigger and virtual-table catalog rows | accepted |
 | [0017](0017-temp-schema-design.md) | TEMP schema: design and blocking issues | proposed (blocked) |
 | [0018](0018-statement-level-rollback.md) | Statement-level rollback of a failed statement | accepted |
+| [0019](0019-autoincrement-sequence-table.md) | AUTOINCREMENT keeps its high-water mark in `satsavi_sequence` | accepted |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 

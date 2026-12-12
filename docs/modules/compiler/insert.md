@@ -27,6 +27,8 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
 - Row order: load values; DEFAULT for every column that is not a target (an explicit NULL stays NULL);
   stored generated columns; STRICT checks; rowid; NOT NULL and CHECK; foreign-key insert check; rowid conflict;
   unique-index conflicts; BEFORE triggers; `Insert`; index inserts; RETURNING; AFTER triggers.
+- Index entries are written and probed only through `EmitIndexEntryWrite`, `EmitIndexKeyFromRow` and
+  `EmitSkipUnlessRowInIndex` (statements.md), so partial and expression indexes behave the same on every source.
 - Rowid: the explicit rowid target, else the INTEGER PRIMARY KEY column (`RowidAliasColumn`: declared
   `PRIMARY KEY` on a column whose type starts with `INT`, not WITHOUT ROWID), else `NewRowid`. A NULL source
   allocates `NewRowid` (so NULL or an omitted key gets the next rowid per row, also in multi-row VALUES and
@@ -34,6 +36,9 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   (SQLITE_MISMATCH). The final rowid is copied back into the key column so the record stores the integer. A
   non-integer PRIMARY KEY (for example `TEXT PRIMARY KEY`) gets a new rowid; WITHOUT ROWID tables still use the
   key value as the rowid.
+- AUTOINCREMENT (ADR-0019, `AutoincrementSequence`): when `satsavi_sequence` exists, the statement loads the
+  table's `seq` into registers (cursor 95), every `NewRowid` is raised to at least `seq + 1`, every stored rowid
+  raises `seq`, and `EmitSequenceStore` writes the row back before `Halt`.
 - Conflicts on the rowid (only when it came from a value) and on unique indexes: UPSERT targets covered by
   `ON CONFLICT(...)` (all constraints when no target) go to DO NOTHING or the DO UPDATE block; otherwise
   `OR IGNORE` skips the row, `OR REPLACE` deletes the conflicting row (index entries first) and goes on,
@@ -50,13 +55,13 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
 ## Known issues and risks
 
 - A non-integer PRIMARY KEY has no unique index (the schema creates none), so duplicate keys are accepted.
-- AUTOINCREMENT is parsed but not implemented: there is no sequence table, so a deleted largest rowid is
-  reused (SQLite never reuses it).
+- A table made AUTOINCREMENT by an older build in a file without `satsavi_sequence` keeps `max(rowid) + 1`
+  allocation (ADR-0019).
 - Partial unique indexes are probed and maintained as full indexes. UPSERT DO UPDATE does not run NOT NULL,
   CHECK or UPDATE triggers on the updated row.
 - `INT PRIMARY KEY` is treated as a rowid alias (SQLite aliases only `INTEGER PRIMARY KEY`); reads use the same rule.
 
 ## Tests
 
-`tests/SatsaviDB.Tests/Sql/InsertSemanticsDifferentialTests.cs`, `ColumnDefaultDifferentialTests.cs`,
+`tests/SatsaviDB.Tests/Sql/InsertSemanticsDifferentialTests.cs`, `AutoincrementDifferentialTests.cs`, `ColumnDefaultDifferentialTests.cs`,
 `UpsertTriggerTests.cs`, `InsertRegressionTests.cs`, `StatementAtomicityDifferentialTests.cs`.

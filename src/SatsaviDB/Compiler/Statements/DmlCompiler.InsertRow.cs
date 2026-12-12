@@ -21,6 +21,9 @@ internal static partial class DmlCompiler
         private readonly int _recordReg;
         private readonly int _explicitRowidReg;
         private readonly int _existingRowidReg;
+        private readonly TableInfo? _sequence;
+        private readonly int _sequenceNameReg;
+        private readonly int _sequenceRowidReg;
 
         internal InsertCompilation(InsertStmt ins, TableInfo table, List<int> targets, VdbeBuilder b, DatabaseSchema schema)
         {
@@ -40,7 +43,15 @@ internal static partial class DmlCompiler
             _recordReg = Context.AllocTemp();
             _explicitRowidReg = Context.AllocTemp();
             _existingRowidReg = Context.AllocTemp();
+            if (table.Autoincrement && _rowidAlias >= 0)
+            {
+                _sequence = AutoincrementSequence.Find(schema);
+                _sequenceNameReg = Context.AllocTemp(2);
+                _sequenceRowidReg = Context.AllocTemp();
+            }
         }
+
+        private int SequenceValueReg => _sequenceNameReg + 1;
 
         internal CompileContext Context { get; }
 
@@ -68,6 +79,36 @@ internal static partial class DmlCompiler
 
             for (int i = 0; i < Indexes.Count; i++)
                 _b.AddOp4Str(Opcode.OpenIndex, InsertIndexCursorBase + i, 0, 0, Indexes[i].Name);
+            if (_sequence != null)
+                AutoincrementSequence.EmitLoad(_b, _sequence, InsertSequenceCursor, _table.Name, _sequenceNameReg, _sequenceRowidReg);
+        }
+
+        internal void EmitSequenceStore()
+        {
+            if (_sequence != null)
+                AutoincrementSequence.EmitStore(_b, InsertSequenceCursor, _sequenceNameReg, _sequenceRowidReg);
+        }
+
+        private void EmitNewRowid()
+        {
+            _b.AddOp3(Opcode.NewRowid, InsertTableCursor, _rowidReg, 0);
+            if (_sequence == null)
+                return;
+            int above = _b.MakeLabel();
+            _b.AddOp3(Opcode.Gt, _rowidReg, above, SequenceValueReg);
+            _b.AddOp2(Opcode.SCopy, SequenceValueReg, _rowidReg);
+            _b.AddOp2(Opcode.AddImm, _rowidReg, 1);
+            _b.ResolveLabel(above);
+        }
+
+        private void EmitSequenceAdvance()
+        {
+            if (_sequence == null)
+                return;
+            int notAbove = _b.MakeLabel();
+            _b.AddOp3(Opcode.Ge, SequenceValueReg, notAbove, _rowidReg);
+            _b.AddOp2(Opcode.Copy, _rowidReg, SequenceValueReg);
+            _b.ResolveLabel(notAbove);
         }
 
         internal void EmitRow(Action<int, int> loadValue)
@@ -103,6 +144,7 @@ internal static partial class DmlCompiler
                 newRowBase: _baseReg, nCols: _columnCount);
             _b.AddOp3(Opcode.MakeRecord, _baseReg, _columnCount, _recordReg);
             _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
+            EmitSequenceAdvance();
             EmitIndexWrites(Opcode.IdxInsert, _baseReg, _rowidReg);
             if (_schema.ForeignKeysEnabled && _table.ForeignKeys.Count > 0)
                 new ForeignKeyEmitter(_b, Context, _schema).EmitChildChecks(_table, _baseReg, null);
@@ -164,7 +206,7 @@ internal static partial class DmlCompiler
 
             if (!RowidComesFromValue)
             {
-                _b.AddOp3(Opcode.NewRowid, InsertTableCursor, _rowidReg, 0);
+                EmitNewRowid();
                 return;
             }
 
@@ -179,7 +221,7 @@ internal static partial class DmlCompiler
             _b.ResolveLabel(mismatch);
             _b.AddOp4Str(Opcode.Halt, (int)ResultCode.Mismatch, 0, 0, "datatype mismatch");
             _b.ResolveLabel(newRowid);
-            _b.AddOp3(Opcode.NewRowid, InsertTableCursor, _rowidReg, 0);
+            EmitNewRowid();
             _b.ResolveLabel(done);
             if (_rowidAlias >= 0)
                 _b.AddOp2(Opcode.SCopy, _rowidReg, _baseReg + _rowidAlias);

@@ -60,9 +60,12 @@ internal static partial class DdlCompiler
             if (ct.OriginalSql != null)
                 SchemaObjectFactory.UseCheckNamesFromSource(ti, sqlText);
             var autoIndexes = SchemaObjectFactory.CreateAutoIndexes(ct, ti, requireColumns: true);
+            AutoincrementSequence.ValidateDefinition(ti);
 
             bool isNonMainSchema = !string.IsNullOrEmpty(ct.Schema) &&
                                    !string.Equals(ct.Schema, "main", StringComparison.OrdinalIgnoreCase);
+            if (ti.Autoincrement && isNonMainSchema)
+                throw new SatsaviException("AUTOINCREMENT is not supported on attached databases");
             if (isNonMainSchema)
                 schema.AddTableWithSchema(ti, ct.Schema!);
             else
@@ -80,6 +83,8 @@ internal static partial class DdlCompiler
 
             string satsaviMasterTag = isNonMainSchema ? $"{ct.Schema}.{CatalogWriter.MasterTable}" : CatalogWriter.MasterTable;
             CatalogWriter.InsertRow(b, 0, ct.IsView ? "view" : "table", ct.Table, ct.Table, rootReg, sqlText, satsaviMasterTag);
+            if (ti.Autoincrement && AutoincrementSequence.EmitCreateIfMissing(b, schema) is { } sequence)
+                schema.AddTable(sequence);
 
             CatalogWriter.EmitSchemaCookieIncrement(b);
         }
@@ -101,7 +106,8 @@ internal static partial class DdlCompiler
             return;
         }
 
-        if (string.Equals(table.Name, CatalogWriter.MasterTable, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(table.Name, CatalogWriter.MasterTable, StringComparison.OrdinalIgnoreCase) ||
+            AutoincrementSequence.IsSequenceTable(table.Name))
             throw new SatsaviException($"table {table.Name} may not be dropped", ResultCode.Error);
         if (dt.IsView && !table.IsView)
             throw new SatsaviException($"use DROP TABLE to delete table {dt.Table}", ResultCode.Error);
@@ -125,6 +131,8 @@ internal static partial class DdlCompiler
 
         foreach (var trigger in triggers)
             CatalogWriter.DeleteRow(b, 0, "trigger", CatalogWriter.NameOf(trigger));
+        if (table.Autoincrement && AutoincrementSequence.Find(schema) is { } sequence)
+            AutoincrementSequence.EmitDeleteOrRename(b, sequence, 3, table.Name, null);
         if (contentTable != null)
             CatalogWriter.DeleteRow(b, 0, "table", CatalogWriter.NameOf(contentTable));
         CatalogWriter.EmitSchemaCookieIncrement(b);
@@ -142,6 +150,8 @@ internal static partial class DdlCompiler
 
     private static bool EnsureTableNameAvailable(CreateTableStmt ct, DatabaseSchema schema)
     {
+        if (AutoincrementSequence.IsSequenceTable(ct.Table) && AutoincrementSequence.Find(schema) == null)
+            throw new SatsaviException($"object name reserved for internal use: {ct.Table}", ResultCode.Error);
         var existing = schema.FindTableInSchema(ct.Table, ct.Schema ?? "main");
         if (existing != null)
         {

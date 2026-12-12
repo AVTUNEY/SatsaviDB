@@ -52,6 +52,7 @@ internal static class SchemaObjectFactory
                 Index = table.Columns.Count,
                 NotNull = definition.NotNull,
                 PrimaryKey = definition.PrimaryKey,
+                Autoincrement = definition.Autoincrement,
                 Collation = definition.Collation,
                 GeneratedExpr = definition.GeneratedExpr,
                 IsStored = definition.IsStored,
@@ -65,6 +66,7 @@ internal static class SchemaObjectFactory
             ValidateStrictColumnTypes(ct);
 
         AssignPrimaryKey(table, ct);
+        table.Autoincrement = table.Columns.Exists(column => column.Autoincrement);
         AddCheckConstraints(table, ct);
         AddForeignKeys(table, ct);
         return table;

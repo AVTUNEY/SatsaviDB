@@ -659,8 +659,7 @@ internal sealed partial class Parser
         }
         else if (pk.Type == TokenType.Autoincrement)
         {
-            _tok.Next();
-            col.Autoincrement = true;
+            throw new SatsaviParseException($"near \"{pk.Value}\": syntax error", pk.Pos);
         }
     }
 

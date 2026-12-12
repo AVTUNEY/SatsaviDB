@@ -15,6 +15,7 @@ internal class ColumnInfo
     public bool IsGenerated;
     public Expr? DefaultExpr;
     public string? DefaultValue;
+    public bool Autoincrement;
 }
 
 internal class ForeignKeyInfo
@@ -47,6 +48,7 @@ internal class TableInfo
     public bool IsStrict;
     public int PkColumnIndex = -1;
     public List<int> PrimaryKeyColumns = new();
+    public bool Autoincrement;
     public bool IsFts5;
     public bool IsRTree;
     public bool IsFts5Vocab;
