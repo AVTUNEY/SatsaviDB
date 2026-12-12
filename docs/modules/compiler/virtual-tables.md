@@ -128,10 +128,6 @@ Unverified: safe only because a connection runs one operation at a time.
 - `CollectTerms` visits the right child of a `Not` node twice (it recurses
   into `Left` and `Right`, then `Right` again for `Not`), so negated terms
   are added to the highlight/BM25 term list, twice.
-- `INSERT INTO docs(rowid, ...)` ignores the given rowid (the INSERT
-  compiler always emits `NewRowid` for FTS tables), and `UPDATE docs`
-  compiles to `OpenWrite` on root page 1, overwriting a `satsavi_master`
-  row (observed: the first catalog row's name changed). DML compiler issues.
 - `CREATE VIRTUAL TABLE` arguments are re-joined token values separated by
   spaces, so quoting and punctuation inside module arguments are lost
   (`ParseCreateVirtualTable`).

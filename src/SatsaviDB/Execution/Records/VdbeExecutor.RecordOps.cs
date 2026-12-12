@@ -78,8 +78,7 @@ internal sealed partial class VdbeExecutor
             int column = op.P4.I;
             if (cur?.PBtCursor == null || cur.NullRow ||
                 !EnsureCurrentRowPayload(cur) ||
-                cur.AType == null || cur.AOffset == null ||
-                (uint)column >= (uint)cur.NField)
+                cur.AType == null || cur.AOffset == null || column < 0)
             {
                 _v.Rc = (int)ResultCode.Corrupt;
                 _v.ZErrMsg = "Unable to patch current row record";
@@ -89,7 +88,7 @@ internal sealed partial class VdbeExecutor
             ref Mem destination = ref aMem[op.P3];
             ref Mem replacement = ref aMem[op.P2];
             uint replacementType = VdbeMem.SerialType(replacement, 4);
-            if (replacementType == cur.AType[column])
+            if (column < cur.NField && replacementType == cur.AType[column])
             {
                 if ((op.P5 & VdbeOpFlags.PatchInPlaceAndSkipInsert) != 0)
                 {
@@ -175,13 +174,16 @@ internal sealed partial class VdbeExecutor
                 break;
             }
 
-            int fieldCount = cur.NField;
+            int storedFieldCount = cur.NField;
+            int fieldCount = Math.Max(storedFieldCount, column + 1);
             Mem[] fields = MemArrayPool.Rent(fieldCount);
             try
             {
-                for (int i = 0; i < fieldCount; i++)
+                for (int i = 0; i < storedFieldCount; i++)
                     VdbeMem.SerialGet(cur.ARow!.AsSpan((int)cur.AOffset[i]),
                         cur.AType[i], ref fields[i]);
+                for (int i = storedFieldCount; i < fieldCount; i++)
+                    fields[i].SetNull();
                 Copy(replacement, ref fields[column]);
 
                 uint[]? rentedTypes = null;

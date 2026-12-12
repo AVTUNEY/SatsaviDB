@@ -23,7 +23,7 @@
 | `ExpandResultColumns` | `PhysicalSelectCompiler.ResultEmission.cs` | `*` expands over every source; `alias.*` (parsed as an `ExprKind.Star` expression with `TableName`, or `ResultColumn.TableStar`) over the matching source |
 | `CompileExplain` | `PhysicalSelectCompiler.Compiler.Explain.cs` | `EXPLAIN` and `EXPLAIN QUERY PLAN` |
 | Cursor helpers | `PhysicalSelectCompiler.CursorReferenceAnalysis.cs` | Whether an inner cursor is used only for rowid, etc. |
-| Unrelated hosted helpers | `...Compiler.Constraints.cs`, `...Compiler.DdlReconstruct.cs` | Used by DML/DDL compilers |
+| Unrelated hosted helpers | `...Compiler.DdlReconstruct.cs` | Used by DDL compilers |
 
 ## Flow
 

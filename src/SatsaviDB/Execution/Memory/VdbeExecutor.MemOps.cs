@@ -355,9 +355,6 @@ internal sealed partial class VdbeExecutor
         return "\x00N";
     }
 
-    [ThreadStatic]
-    private static StringBuilder? _fkQueryBuilder;
-
     private static RowFingerprint MakeRowFingerprint(ReadOnlySpan<Mem> row)
     {
         unchecked

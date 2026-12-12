@@ -604,7 +604,9 @@ internal sealed partial class Parser
         {
             _tok.Next();
             _tok.Expect(TokenType.LParen);
+            int checkStart = _tok.Peek().Pos;
             col.CheckExpr = ParseExpr();
+            col.CheckText = SourceTextUntilCurrentToken(checkStart);
             if (constraintName != null)
                 col.CheckExpr.Alias = constraintName;
             _tok.Expect(TokenType.RParen);
@@ -657,8 +659,7 @@ internal sealed partial class Parser
         }
         else if (pk.Type == TokenType.Autoincrement)
         {
-            _tok.Next();
-            col.Autoincrement = true;
+            throw new SatsaviParseException($"near \"{pk.Value}\": syntax error", pk.Pos);
         }
     }
 
@@ -751,7 +752,9 @@ internal sealed partial class Parser
             _tok.Next();
             tc.Type = TableConstraint.Kind.Check;
             _tok.Expect(TokenType.LParen);
+            int checkStart = _tok.Peek().Pos;
             tc.CheckExpr = ParseExpr();
+            tc.CheckText = SourceTextUntilCurrentToken(checkStart);
             if (constraintName != null)
                 tc.CheckExpr.Alias = constraintName;
             _tok.Expect(TokenType.RParen);

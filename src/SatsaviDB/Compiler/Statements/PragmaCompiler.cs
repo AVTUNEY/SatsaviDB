@@ -67,20 +67,28 @@ internal static class PragmaCompiler
                     b.SetColName(6, 0, "on_delete");
                     b.SetColName(7, 0, "match");
 
-                    for (int fi = 0; fi < tbl.ForeignKeys.Count; fi++)
+                    for (int fi = tbl.ForeignKeys.Count - 1; fi >= 0; fi--)
                     {
                         var fk = tbl.ForeignKeys[fi];
-                        string fromCol = fi < tbl.Columns.Count ? tbl.Columns[fk.LocalColIndex].Name : "";
-                        int r = b.AllocReg(8);
-                        b.AddOp2(Opcode.Integer, fi, r);
-                        b.AddOp2(Opcode.Integer, 0, r + 1);
-                        b.AddOp4Str(Opcode.String8, 0, r + 2, 0, fk.ParentTable);
-                        b.AddOp4Str(Opcode.String8, 0, r + 3, 0, fromCol);
-                        b.AddOp4Str(Opcode.String8, 0, r + 4, 0, fk.ParentColName ?? "");
-                        b.AddOp4Str(Opcode.String8, 0, r + 5, 0, ForeignKeyActionText(fk.OnUpdate));
-                        b.AddOp4Str(Opcode.String8, 0, r + 6, 0, ForeignKeyActionText(fk.OnDelete));
-                        b.AddOp4Str(Opcode.String8, 0, r + 7, 0, "NONE");
-                        b.AddOp2(Opcode.ResultRow, r, 8);
+                        int id = tbl.ForeignKeys.Count - 1 - fi;
+                        for (int seq = 0; seq < fk.ChildColumns.Count; seq++)
+                        {
+                            int childColumn = fk.ChildColumns[seq];
+                            string fromCol = childColumn >= 0 && childColumn < tbl.Columns.Count ? tbl.Columns[childColumn].Name : "";
+                            int r = b.AllocReg(8);
+                            b.AddOp2(Opcode.Integer, id, r);
+                            b.AddOp2(Opcode.Integer, seq, r + 1);
+                            b.AddOp4Str(Opcode.String8, 0, r + 2, 0, fk.ParentTable);
+                            b.AddOp4Str(Opcode.String8, 0, r + 3, 0, fromCol);
+                            if (seq < fk.ParentColumns.Count)
+                                b.AddOp4Str(Opcode.String8, 0, r + 4, 0, fk.ParentColumns[seq]);
+                            else
+                                b.AddOp2(Opcode.Null, 0, r + 4);
+                            b.AddOp4Str(Opcode.String8, 0, r + 5, 0, ForeignKeyActionText(fk.OnUpdate));
+                            b.AddOp4Str(Opcode.String8, 0, r + 6, 0, ForeignKeyActionText(fk.OnDelete));
+                            b.AddOp4Str(Opcode.String8, 0, r + 7, 0, "NONE");
+                            b.AddOp2(Opcode.ResultRow, r, 8);
+                        }
                     }
                     b.AddOp0(Opcode.Halt);
                     return;
@@ -811,8 +819,22 @@ internal static class PragmaCompiler
                     b.SetColName(2, 0, "parent");
                     b.SetColName(3, 0, "fkid");
                     string? fkTblTarget = pr.Value is Expr fkExpr ? ExprLiteralString(fkExpr) : null;
-                    var baseReg = b.AllocReg(4);
-                    b.AddOp4Str(Opcode.ForeignKeyCheck, baseReg, 0, 0, fkTblTarget ?? "");
+                    string checkSql = DmlCompiler.ForeignKeyCheckQuery(schema, string.IsNullOrEmpty(fkTblTarget) ? null : fkTblTarget);
+                    if (checkSql.Length > 0)
+                    {
+                        var baseReg = b.AllocReg(4);
+                        b.AllocCursor(1);
+                        b.AddOp2(Opcode.OpenEphemeral, 0, 4);
+                        b.AddOp4Str(Opcode.SubQueryEval, 0, 0, 0, checkSql);
+                        int end = b.MakeLabel();
+                        b.AddOp2(Opcode.Rewind, 0, end);
+                        int top = b.Vdbe.NOp;
+                        for (int i = 0; i < 4; i++)
+                            b.AddOp3(Opcode.Column, 0, i, baseReg + i);
+                        b.AddOp2(Opcode.ResultRow, baseReg, 4);
+                        b.AddOp2(Opcode.Next, 0, top);
+                        b.ResolveLabel(end);
+                    }
                     b.AddOp0(Opcode.Halt);
                     return;
                 }

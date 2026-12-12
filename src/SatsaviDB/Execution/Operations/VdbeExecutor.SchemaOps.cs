@@ -85,8 +85,7 @@ internal sealed partial class VdbeExecutor
         if (_v.Db is SatsaviConnection connection)
         {
             var schema = connection.Schema;
-            var errors = _fkQueryBuilder ??= new StringBuilder(512);
-            errors.Clear();
+            var errors = new StringBuilder(512);
             foreach (var table in schema.AllTables())
             {
                 for (int foreignKeyIndex = 0; foreignKeyIndex < table.ForeignKeys.Count; foreignKeyIndex++)

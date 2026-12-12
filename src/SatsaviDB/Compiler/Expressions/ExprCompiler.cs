@@ -52,6 +52,7 @@ internal partial class CompileContext
     public int RowBaseReg = -1;
     public TableInfo? RowTable;
     public string? RowTableName;
+    public bool RowRequiresQualifier;
     public int NextCursor = 0;
     public int WindowCounterReg = -1;
     public int WindowRankReg = -1;
@@ -84,6 +85,7 @@ internal partial class CompileContext
         RowBaseReg = parent.RowBaseReg;
         RowTable = parent.RowTable;
         RowTableName = parent.RowTableName;
+        RowRequiresQualifier = parent.RowRequiresQualifier;
         NextCursor = parent.NextCursor;
         WindowCounterReg = parent.WindowCounterReg;
         WindowRankReg = parent.WindowRankReg;
@@ -245,7 +247,7 @@ internal static partial class ExprCompiler
 
                     if (ctx.RowBaseReg >= 0 && ctx.RowTable != null)
                     {
-                        if (expr.TableName == null ||
+                        if ((expr.TableName == null && !ctx.RowRequiresQualifier) ||
                             string.Equals(expr.TableName, ctx.RowTableName, StringComparison.OrdinalIgnoreCase))
                         {
                             int colIdx2 = ctx.RowTable.ColumnIndex(expr.Name ?? "");

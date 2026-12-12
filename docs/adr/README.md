@@ -36,8 +36,11 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0011](0011-ado-net-provider.md) | ADO.NET provider | proposed (owner decision) |
 | [0012](0012-rollback-mode-change-detection.md) | Rollback-mode change detection through the header change counter | accepted |
 | [0013](0013-writer-role-release-and-journal-durability.md) | Writer role release per statement; rollback-journal durability fixes | accepted |
+| [0014](0014-foreign-keys.md) | Foreign key enforcement follows SQLite (off by default, actions, deferred keys) | accepted |
 | [0016](0016-schema-format-5-for-trigger-and-virtual-table-rows.md) | Schema format 5 for trigger and virtual-table catalog rows | accepted |
 | [0017](0017-temp-schema-design.md) | TEMP schema: design and blocking issues | proposed (blocked) |
+| [0018](0018-statement-level-rollback.md) | Statement-level rollback of a failed statement | accepted |
+| [0019](0019-autoincrement-sequence-table.md) | AUTOINCREMENT keeps its high-water mark in `satsavi_sequence` | accepted |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 

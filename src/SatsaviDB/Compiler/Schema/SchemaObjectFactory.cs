@@ -52,6 +52,7 @@ internal static class SchemaObjectFactory
                 Index = table.Columns.Count,
                 NotNull = definition.NotNull,
                 PrimaryKey = definition.PrimaryKey,
+                Autoincrement = definition.Autoincrement,
                 Collation = definition.Collation,
                 GeneratedExpr = definition.GeneratedExpr,
                 IsStored = definition.IsStored,
@@ -65,6 +66,7 @@ internal static class SchemaObjectFactory
             ValidateStrictColumnTypes(ct);
 
         AssignPrimaryKey(table, ct);
+        table.Autoincrement = table.Columns.Exists(column => column.Autoincrement);
         AddCheckConstraints(table, ct);
         AddForeignKeys(table, ct);
         return table;
@@ -304,6 +306,7 @@ internal static class SchemaObjectFactory
             if (table.Columns[i].PrimaryKey)
             {
                 table.PkColumnIndex = i;
+                table.PrimaryKeyColumns.Add(i);
                 return;
             }
         }
@@ -313,9 +316,38 @@ internal static class SchemaObjectFactory
             if (constraint.Type == TableConstraint.Kind.PrimaryKey && constraint.Columns.Count > 0)
             {
                 table.PkColumnIndex = table.ColumnIndex(constraint.Columns[0]);
+                foreach (string column in constraint.Columns)
+                    table.PrimaryKeyColumns.Add(table.ColumnIndex(column));
                 return;
             }
         }
+    }
+
+    internal static void UseCheckNamesFromSource(TableInfo table, string sql)
+    {
+        if (table.CheckExprs.Count == 0 || new Parser(sql).ParseOne() is not CreateTableStmt source)
+            return;
+        var names = new List<string?>(table.CheckExprs.Count);
+        foreach (var definition in source.Columns)
+        {
+            if (definition.CheckExpr != null)
+                names.Add(definition.CheckExpr.Alias ?? definition.CheckText);
+        }
+
+        foreach (var constraint in source.Constraints)
+        {
+            if (constraint.Type == TableConstraint.Kind.Check && constraint.CheckExpr != null)
+                names.Add(constraint.CheckExpr.Alias ?? constraint.CheckText);
+        }
+
+        if (names.Count == table.CheckExprs.Count)
+            table.CheckNames = names;
+    }
+
+    private static void AddCheck(TableInfo table, Expr check, string? sourceText)
+    {
+        table.CheckExprs.Add(check);
+        table.CheckNames.Add(check.Alias ?? (string.IsNullOrEmpty(sourceText) ? null : sourceText));
     }
 
     private static void AddCheckConstraints(TableInfo table, CreateTableStmt ct)
@@ -323,13 +355,13 @@ internal static class SchemaObjectFactory
         foreach (var definition in ct.Columns)
         {
             if (definition.CheckExpr != null)
-                table.CheckExprs.Add(definition.CheckExpr);
+                AddCheck(table, definition.CheckExpr, definition.CheckText);
         }
 
         foreach (var constraint in ct.Constraints)
         {
             if (constraint.Type == TableConstraint.Kind.Check && constraint.CheckExpr != null)
-                table.CheckExprs.Add(constraint.CheckExpr);
+                AddCheck(table, constraint.CheckExpr, constraint.CheckText);
         }
     }
 
@@ -339,37 +371,37 @@ internal static class SchemaObjectFactory
         {
             if (definition.FkTable == null)
                 continue;
-            table.ForeignKeys.Add(new ForeignKeyInfo
+            var foreignKey = new ForeignKeyInfo
             {
-                LocalColIndex = table.ColumnIndex(definition.Name),
                 ParentTable = definition.FkTable,
-                ParentColName = definition.FkColumn,
                 OnDelete = definition.FkOnDelete,
                 OnUpdate = definition.FkOnUpdate,
                 Deferrable = definition.FkDeferrable,
                 InitiallyDeferred = definition.FkInitiallyDeferred,
-            });
+            };
+            foreignKey.ChildColumns.Add(table.ColumnIndex(definition.Name));
+            if (definition.FkColumn != null)
+                foreignKey.ParentColumns.Add(definition.FkColumn);
+            table.ForeignKeys.Add(foreignKey);
         }
 
         foreach (var constraint in ct.Constraints)
         {
             if (constraint.Type != TableConstraint.Kind.ForeignKey || constraint.FkTable == null)
                 continue;
-            for (int i = 0; i < constraint.Columns.Count; i++)
+            var foreignKey = new ForeignKeyInfo
             {
-                table.ForeignKeys.Add(new ForeignKeyInfo
-                {
-                    LocalColIndex = table.ColumnIndex(constraint.Columns[i]),
-                    ParentTable = constraint.FkTable,
-                    ParentColName = constraint.FkColumns != null && i < constraint.FkColumns.Count
-                        ? constraint.FkColumns[i]
-                        : null,
-                    OnDelete = constraint.FkOnDelete,
-                    OnUpdate = constraint.FkOnUpdate,
-                    Deferrable = constraint.FkDeferrable,
-                    InitiallyDeferred = constraint.FkInitiallyDeferred,
-                });
-            }
+                ParentTable = constraint.FkTable,
+                OnDelete = constraint.FkOnDelete,
+                OnUpdate = constraint.FkOnUpdate,
+                Deferrable = constraint.FkDeferrable,
+                InitiallyDeferred = constraint.FkInitiallyDeferred,
+            };
+            foreach (string column in constraint.Columns)
+                foreignKey.ChildColumns.Add(table.ColumnIndex(column));
+            if (constraint.FkColumns != null)
+                foreignKey.ParentColumns.AddRange(constraint.FkColumns);
+            table.ForeignKeys.Add(foreignKey);
         }
     }
 }

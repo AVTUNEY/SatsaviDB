@@ -9,7 +9,7 @@
 **Depends on / used by.**
 - Called from `SqlStatementCompiler.Compile` (`src/SatsaviDB/Compiler/SqlStatementCompiler.cs`) for every `Select`, and from `PhysicalSelectCompiler.CompileExplain` for `EXPLAIN`.
 - Uses `Binder`, `LogicalOptimizer` and `LogicalPhysicalPlanBuilder` from `src/SatsaviDB/Compiler/Logical` and `Binding`, `ExprCompiler` from `Compiler/Expressions`, `VdbeBuilder` and opcodes from `Execution`, `DatabaseSchema` / `IndexInfo` / `TableInfo` from `Compiler/Schema`. Those areas are documented separately.
-- `PhysicalSelectCompiler` also hosts helpers used by DML/DDL compilers: `EmitStrictTypeChecks`, `EmitCheckConstraints`, `EmitForeignKey*Check` (`CodeGeneration/PhysicalSelectCompiler.Compiler.Constraints.cs`), `ReconstructCreateTableSql` (`...Compiler.DdlReconstruct.cs`), `SetupDmlCtes` (`Sources/PhysicalSelectCompiler.Compiler.Cte.cs`).
+- `PhysicalSelectCompiler` also hosts helpers used by DML/DDL compilers: `ReconstructCreateTableSql` (`...Compiler.DdlReconstruct.cs`), `SetupDmlCtes` (`Sources/PhysicalSelectCompiler.Compiler.Cte.cs`).
 
 ## End-to-end flow
 

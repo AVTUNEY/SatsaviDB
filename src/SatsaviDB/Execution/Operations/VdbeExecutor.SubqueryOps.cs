@@ -13,6 +13,11 @@ internal sealed partial class VdbeExecutor
             if (!string.IsNullOrEmpty(encoded) && _v.Db is global::SatsaviDB.SatsaviConnection trigConn)
             {
                 var commands = GetOrCreateTriggerCommands(trigConn, encoded);
+                if (commands.ReadsRowValues && op.P2 > 0)
+                {
+                    commands.WhenCommand?.DiscardCompiledStatement();
+                    commands.BodyCommand?.DiscardCompiledStatement();
+                }
                 string tableName = commands.TableName;
 
                 int newBase = op.P1;
@@ -145,6 +150,7 @@ internal sealed partial class VdbeExecutor
                 TableName = tableName,
                 WhenCommand = whenCommand,
                 BodyCommand = bodyCommand,
+                ReadsRowValues = ReferencesTriggerRow(whenSql) || ReferencesTriggerRow(sql),
             };
             _frame.TriggerCommands.Add(encoded, commands);
             return commands;
@@ -156,6 +162,12 @@ internal sealed partial class VdbeExecutor
             throw;
         }
     }
+
+    private static bool ReferencesTriggerRow(string sql)
+        => sql.Contains("NEW.", StringComparison.OrdinalIgnoreCase) ||
+           sql.Contains("OLD.", StringComparison.OrdinalIgnoreCase) ||
+           sql.Contains("\"NEW\"", StringComparison.OrdinalIgnoreCase) ||
+           sql.Contains("\"OLD\"", StringComparison.OrdinalIgnoreCase);
 
     private void ExecuteSubquery(in VdbeOp op, Mem[] aMem)
     {
@@ -180,7 +192,7 @@ internal sealed partial class VdbeExecutor
                 var inSet = EphemeralSetPool.Rent();
                 var inSub = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
                 inSub.Vdbe.NoAutoCommit = true;
-                while (inSub.Step() == StepResult.Row)
+                while (StepSubquery(inSub))
                 {
                     var inRow = inSub.Vdbe.PResultRow;
                     if (inRow != null && inSub.Vdbe.NResColumn > 0)
@@ -204,7 +216,7 @@ internal sealed partial class VdbeExecutor
 
                 var sub2 = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
                 sub2.Vdbe.NoAutoCommit = true;
-                if (sub2.Step() == StepResult.Row)
+                if (StepSubquery(sub2))
                 {
                     var row = sub2.Vdbe.PResultRow;
                     if (row != null && sub2.Vdbe.NResColumn > 0)
@@ -231,7 +243,7 @@ internal sealed partial class VdbeExecutor
 
             if (mode == 3)
             {
-                aMem[op.P1].SetInt64(sub.Step() == StepResult.Row ? 1L : 0L);
+                aMem[op.P1].SetInt64(StepSubquery(sub) ? 1L : 0L);
             }
             else if (mode == 5)
             {
@@ -244,7 +256,7 @@ internal sealed partial class VdbeExecutor
                 var subIndex = EphemeralRowFingerprintIndexPool.Rent();
                 try
                 {
-                    while (sub.Step() == StepResult.Row)
+                    while (StepSubquery(sub))
                     {
                         var row = sub.Vdbe.PResultRow;
                         if (row == null || sub.Vdbe.NResColumn == 0) continue;
@@ -335,7 +347,7 @@ internal sealed partial class VdbeExecutor
                 var subIndex = EphemeralRowFingerprintIndexPool.Rent();
                 try
                 {
-                    while (sub.Step() == StepResult.Row)
+                    while (StepSubquery(sub))
                     {
                         var row = sub.Vdbe.PResultRow;
                         if (row == null || sub.Vdbe.NResColumn == 0) continue;
@@ -526,7 +538,7 @@ internal sealed partial class VdbeExecutor
                     var fingerprintSet = eph.EphFingerprintSet!;
                     var rowFingerprints = eph.EphRowFingerprints!;
 
-                    while (sub.Step() == StepResult.Row)
+                    while (StepSubquery(sub))
                     {
                         var row = sub.Vdbe.PResultRow;
                         if (row == null || sub.Vdbe.NResColumn == 0) continue;
@@ -596,7 +608,7 @@ internal sealed partial class VdbeExecutor
 
                 try
                 {
-                    while (sub.Step() == StepResult.Row)
+                    while (StepSubquery(sub))
                     {
                         var row = sub.Vdbe.PResultRow;
                         if (row == null || sub.Vdbe.NResColumn == 0) continue;
@@ -667,6 +679,25 @@ internal sealed partial class VdbeExecutor
             break;
 
         } while (false);
+    }
+
+    private static bool StepSubquery(SatsaviStatement subquery)
+    {
+        StepResult result = subquery.Step();
+        if (result == StepResult.Row)
+            return true;
+        if (result == StepResult.Done)
+            return false;
+        string message = subquery.ErrMsg ?? "subquery failed";
+        throw new SatsaviException(message, subquery.ErrorCode, subquery.ExtendedErrorCode);
+    }
+
+    private void BindOuterParameters(SatsaviStatement subquery)
+    {
+        var inner = subquery.Vdbe;
+        int count = Math.Min(Math.Min(_v.NVar, _v.AVar.Length), Math.Min(inner.NVar, inner.AVar.Length));
+        for (int i = 0; i < count; i++)
+            Copy(_v.AVar[i], ref inner.AVar[i]);
     }
 
     private static void SetInSubqueryRegister(ref Mem register, HashSet<string> values)

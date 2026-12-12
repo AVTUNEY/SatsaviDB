@@ -57,7 +57,14 @@ internal static partial class DmlCompiler
             }
         }
 
-        if (table?.IsFts5 == true || table?.IsRTree == true)
+        if (table == null)
+            throw new SatsaviException($"no such table: {QualifiedTableName(del.Schema, del.Table)}");
+        if (table.IsView)
+            throw new SatsaviException($"cannot modify {del.Table} because it is a view");
+        if (!table.IsFts5 && !table.IsRTree && table.RootPage <= 0)
+            throw new SatsaviException($"table {del.Table} may not be modified");
+
+        if (table.IsFts5 || table.IsRTree)
             b.AddOp4Str(Opcode.OpenWrite, cursor, 0, 0, del.Table);
         else
         {
@@ -84,15 +91,7 @@ internal static partial class DmlCompiler
         bool canUseRowidFastDelete = CanUseRowidDeleteFastPath(del, ti, schema, delIndexes);
 
         bool delNeedsSort = del.OrderBy != null && del.OrderBy.Count > 0;
-        int delLimitReg = -1;
-        int delLimitCountReg = -1;
-        if (del.Limit != null)
-        {
-            delLimitReg = ctx.AllocTemp();
-            ExprCompiler.Compile(del.Limit, delLimitReg, ctx);
-            delLimitCountReg = ctx.AllocTemp();
-            b.AddOp2(Opcode.Integer, 0, delLimitCountReg);
-        }
+        var limit = EmitLimitSetup(del.Limit, del.Offset, ctx, b);
 
         void EmitDeleteRow(int rowCursor)
         {
@@ -115,13 +114,18 @@ internal static partial class DmlCompiler
             b.AddOp2(Opcode.Rowid, rowCursor, rowidForFk2);
             TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.Before, schema, b,
                 oldRowBase: delOldBase, nCols: nOldCols);
-            EmitForeignKeyDeleteCheck(del.Table, rowidForFk2, ctx, b, schema);
+            var foreignKeys = schema.ForeignKeysEnabled && table != null && IsReferencedByForeignKey(del.Table, schema)
+                ? new ForeignKeyEmitter(b, ctx, schema)
+                : null;
+            foreignKeys?.EmitParentRestrictChecks(table!, delOldBase, 0, restrictOnly: true, onDelete: true, null);
             if (delIndexes.Count > 0)
             {
                 for (int ii2 = 0; ii2 < delIndexes.Count; ii2++)
                     EmitIndexEntryWrite(Opcode.IdxDelete, delIdxBase + ii2, delIndexes[ii2], delOldBase, nOldCols, rowidForFk2, ctx, table, del.Table);
             }
             b.AddOp1(Opcode.Delete, rowCursor);
+            foreignKeys?.EmitParentActions(table!, delOldBase, 0, onDelete: true, null);
+            foreignKeys?.EmitParentRestrictChecks(table!, delOldBase, 0, restrictOnly: false, onDelete: true, null);
             TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.After, schema, b,
                 oldRowBase: delOldBase, nCols: nOldCols);
         }
@@ -169,16 +173,14 @@ internal static partial class DmlCompiler
             b.AddOp2(Opcode.Rewind, delSorterCur, sortEndLabel);
             int sortLoopTop = b.Vdbe.NOp;
 
-            if (delLimitReg >= 0)
-            {
-                b.AddOp3(Opcode.Ge, delLimitCountReg, sortEndLabel, delLimitReg);
-                b.AddOp2(Opcode.AddImm, delLimitCountReg, 1);
-            }
+            int sortSkipLabel = b.MakeLabel();
+            EmitLimitCheck(limit, sortSkipLabel, sortEndLabel, b);
 
             int delRid = ctx.AllocTemp();
             b.AddOp3(Opcode.SorterData, delSorterCur, delRid, 1);
             b.AddOp3(Opcode.SeekRowid, cursor, sortEndLabel, delRid);
             EmitDeleteRow(cursor);
+            b.ResolveLabel(sortSkipLabel);
 
             b.AddOp2(Opcode.SorterNext, delSorterCur, sortLoopTop);
             b.ResolveLabel(sortEndLabel);
@@ -205,9 +207,12 @@ internal static partial class DmlCompiler
                     ExprCompiler.Compile(del.Where, condRegD, ctx);
                     b.AddOp2(Opcode.IfNot, condRegD, exitLD);
                 }
-                if (delLimitReg >= 0) { b.AddOp3(Opcode.Ge, delLimitCountReg, exitLD, delLimitReg); b.AddOp2(Opcode.AddImm, delLimitCountReg, 1); }
+                EmitLimitCheck(limit, exitLD, exitLD, b);
                 if (canUseRowidFastDelete)
+                {
                     b.AddOp1(Opcode.Delete, cursor);
+                    b.Vdbe.SkipsStatementJournal = !IsReferencedByForeignKey(del.Table, schema);
+                }
                 else
                     EmitDeleteRow(cursor);
                 b.ResolveLabel(exitLD);
@@ -257,11 +262,7 @@ internal static partial class DmlCompiler
                 b.AddOp3(Opcode.RowidListRead, rangeDeleteRowidsReg, drainEndLD, deleteRowidReg);
                 int seekSkipLD = b.MakeLabel();
                 b.AddOp3(Opcode.SeekRowid, cursor, seekSkipLD, deleteRowidReg);
-                if (delLimitReg >= 0)
-                {
-                    b.AddOp3(Opcode.Ge, delLimitCountReg, drainEndLD, delLimitReg);
-                    b.AddOp2(Opcode.AddImm, delLimitCountReg, 1);
-                }
+                EmitLimitCheck(limit, seekSkipLD, drainEndLD, b);
                 EmitDeleteRow(cursor);
                 b.ResolveLabel(seekSkipLD);
                 b.AddOp2(Opcode.Goto, 0, drainTopD);
@@ -340,11 +341,7 @@ internal static partial class DmlCompiler
                     b.AddOp2(Opcode.IfNot, condRegD2, skipLD);
                 }
 
-                if (delLimitReg >= 0)
-                {
-                    b.AddOp3(Opcode.Ge, delLimitCountReg, drainEndLD2, delLimitReg);
-                    b.AddOp2(Opcode.AddImm, delLimitCountReg, 1);
-                }
+                EmitLimitCheck(limit, skipLD, drainEndLD2, b);
 
                 EmitDeleteRow(cursor);
 
@@ -368,13 +365,14 @@ internal static partial class DmlCompiler
                     b.AddOp2(Opcode.IfNot, condReg, skipLabel);
                 }
 
-                if (delLimitReg >= 0)
-                {
-                    b.AddOp3(Opcode.Ge, delLimitCountReg, endLabel, delLimitReg);
-                    b.AddOp2(Opcode.AddImm, delLimitCountReg, 1);
-                }
+                int rowSkipLabel = b.MakeLabel();
+                EmitLimitCheck(limit, rowSkipLabel, endLabel, b);
 
-                if (del.Where == null)
+                if (table.IsFts5 || table.IsRTree)
+                {
+                    EmitDeleteRow(cursor);
+                }
+                else
                 {
                     int currentRowidReg = ctx.AllocTemp();
                     b.AddOp2(Opcode.Rowid, cursor, currentRowidReg);
@@ -382,12 +380,9 @@ internal static partial class DmlCompiler
                     b.AddOp4Int(Opcode.SeekGT, cursor, endLabel, currentRowidReg, 1);
                     b.AddOp2(Opcode.Goto, 0, loopTop);
                 }
-                else
-                {
-                    EmitDeleteRow(cursor);
-                }
 
                 if (del.Where != null) b.ResolveLabel(skipLabel);
+                b.ResolveLabel(rowSkipLabel);
 
                 b.AddOp2(Opcode.Next, cursor, loopTop);
                 b.ResolveLabel(endLabel);
@@ -398,12 +393,6 @@ internal static partial class DmlCompiler
         b.SetNumCols(del.Returning != null ? del.Returning.Count : 0);
     }
 
-    private static void EmitForeignKeyDeleteCheck(string tableName, int rowidReg, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
-    {
-        if (schema.ForeignKeysEnabled)
-            PhysicalSelectCompiler.EmitForeignKeyDeleteCheck(tableName, rowidReg, ctx, b, schema);
-    }
-
     private static bool CanUseRowidDeleteFastPath(DeleteStmt del, TableInfo table, DatabaseSchema schema, IReadOnlyList<IndexInfo> indexes)
     {
         if (del.Returning is { Count: > 0 } ||
@@ -412,6 +401,7 @@ internal static partial class DmlCompiler
             del.Ctes is { Count: > 0 } ||
             table.IsView ||
             table.ForeignKeys.Count > 0 ||
+            (schema.ForeignKeysEnabled && IsReferencedByForeignKey(del.Table, schema)) ||
             indexes.Count > 0)
             return false;
 

@@ -317,6 +317,7 @@ public sealed partial class SatsaviConnection
     internal void ReloadIndexesAfterStorageRollback()
     {
         if (_btree == null) return;
+        _nextRowidCache.Clear();
         MarkFtsIndexesStale();
         if (_schemaChangedInTransaction)
         {

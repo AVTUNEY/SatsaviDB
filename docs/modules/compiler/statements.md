@@ -8,17 +8,18 @@ triggers, UPSERT and RETURNING.
 **Folder / namespace.** `src/SatsaviDB/Compiler/Statements/`
 (`DdlCompiler.cs`, `DdlCompiler.Alter.cs`, `DdlCompiler.CreateAsSelect.cs`,
 `CatalogWriter.cs`,
-`DmlCompiler.cs`, `DmlCompiler.Insert.cs`,
+`DmlCompiler.cs`, `DmlCompiler.Insert.cs`, `DmlCompiler.Constraints.cs`,
 `DmlCompiler.Update.cs`, `DmlCompiler.Delete.cs`, `PragmaCompiler.cs`,
 `TclCompiler.cs`, `TriggerCompiler.cs`, `MetadataCompiler.cs`); plus the
 inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
 
 **Depends on / used by.** Uses `ExprCompiler`, `CompileContext`,
-`StatementSerializer`, `DatabaseSchema`, and many helpers in Planning's
+`StatementSerializer`, `DatabaseSchema`, and helpers in Planning's
 `PhysicalSelectCompiler` (`SetupDmlCtes`, `EmitReturningFromRegs`,
-`EmitStrictTypeChecks`, `EmitCheckConstraints`, `CollectWhereTerms`,
-`SelectQueryPlan`, `EmitForeignKeyDeleteCheck`, `ReconstructCreateTableSql`,
-`ExpandResultColumns`). Called by `SqlStatementCompiler.Compile`.
+`CollectWhereTerms`, `SelectQueryPlan`, `ReconstructCreateTableSql`,
+`ExpandResultColumns`). Constraint code (`EmitStrictTypeChecks`,
+`EmitCheckConstraints`, foreign keys) lives in `DmlCompiler.Constraints.cs`.
+Called by `SqlStatementCompiler.Compile`.
 
 ## Invariants
 
@@ -91,6 +92,34 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
   column definition; DROP COLUMN removes it and rewrites every row. Each
   rewritten text is parsed before anything changes; dependents are rebuilt
   from their new text.
+- A failed statement is undone by the executor (statement savepoint or autocommit rollback,
+  `docs/modules/execution/statement-atomicity.md`). A DML compiler may set `Vdbe.SkipsStatementJournal`
+  only for a program that cannot fail after its first write (`CanSkipInsertStatementJournal`, the rowid
+  UPDATE/DELETE fast paths).
+- Constraint failures halt with SQLite's extended result codes (`ExtendedResultCode`): NOT NULL
+  1299, CHECK 275, FOREIGN KEY 787, INTEGER PRIMARY KEY 1555, UNIQUE index 2067 (raised by
+  `IdxInsert` through `VdbeExecutor.UniqueConstraintFailure`, message lists every index column, or
+  `index 'name'` for an expression index), STRICT type 3091 (`TypeCheck`). A CHECK failure names the
+  constraint, or its expression text as written (`TableInfo.CheckNames`, taken from the original SQL
+  by `SchemaObjectFactory.UseCheckNamesFromSource` because the parser sees normalized text).
+- UPDATE and DELETE fail at prepare for a missing table, for a view without a matching INSTEAD OF
+  trigger (`cannot modify v because it is a view`) and for any other table without a root page; they
+  used to open root page 1 and rewrite or delete `satsavi_master` rows. UPDATE on FTS5 and R-tree tables
+  (`CompileVirtualTableUpdate`) collects the new rows (columns plus rowid) into ephemeral cursor 91 and
+  then writes each with `Insert` at its rowid, which replaces the document; the FTS5 hidden column cannot
+  be assigned.
+- UPDATE/DELETE `LIMIT n OFFSET m` follow SQLite built with SQLITE_ENABLE_UPDATE_DELETE_LIMIT (the
+  `sqlite3` CLI; the test reference library rejects the syntax): rows are counted after WHERE, the first
+  `m` are skipped (`IfPos`), then `n` are changed; a negative LIMIT means no limit
+  (`DmlCompiler.EmitLimitSetup` / `EmitLimitCheck`).
+- A full-scan DELETE re-seeks past the deleted rowid (`SeekGT`) instead of calling `Next` after `Delete`,
+  which skipped the row after every deleted one; FTS5/R-tree cursors still use `Next`.
+- The single-column UPDATE patch (`PatchRecord`) pads a record written before `ALTER TABLE ADD COLUMN`
+  with NULLs up to the patched column; the compiler uses the patch only when no earlier column has a
+  DEFAULT (`CanUseSingleColumnRecordPatch`), since padding would otherwise store NULL over a default.
+- `satsavi_sequence` is created by the first CREATE TABLE with AUTOINCREMENT (main database only), kept in
+  step by DROP TABLE and ALTER TABLE RENAME, and cannot be dropped or altered (`AutoincrementSequence`,
+  ADR-0019).
 - Index entries are written only through `DmlCompiler.EmitIndexEntryWrite`
   (`DmlCompiler.IndexMaintenance.cs`): the key is the table column or the
   `IndexInfo.ColumnExprs` expression evaluated on the row registers, and a
@@ -109,8 +138,12 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
   ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`).
 - Triggers fire through `Opcode.VCallStmt` whose P4 is
   `table \x01 whenSql \x02 bodySql`, built by `TriggerCompiler.EmitTriggers`
-  from `StatementSerializer` output; the executor re-parses and compiles it
-  per row.
+  from `StatementSerializer` output; the executor caches one command per
+  encoded body (`ExecutionFrame.TriggerCommands`) and, because OLD/NEW values
+  are compiled into the body as literals, discards its compiled statement
+  before every row when the SQL mentions `NEW.`/`OLD.`
+  (`TriggerCommandSet.ReadsRowValues`); before this a multi-row statement ran
+  every row's trigger with the first row's values.
 - TCL: `BEGIN` -> `Transaction` (mode 0/1/2) + `AutoCommit 0`; `COMMIT` ->
   `AutoCommit 1`; `ROLLBACK` -> `AutoCommit 1,1` or `Savepoint 2 name`;
   `SAVEPOINT` -> `Savepoint 0`; `RELEASE` -> `Savepoint 1`.
@@ -127,21 +160,10 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
 | `MetadataCompiler` | ANALYZE (`Opcode.Analyze`), REINDEX, CREATE VIRTUAL TABLE (catalog rows, FTS content b-tree), stub `TableInfo` builders for subqueries and table-valued functions |
 | `CatalogWriter` | VDBE snippets that insert, delete or rewrite one `satsavi_master` row; schema cookie increment |
 
-- INSERT applies a column's DEFAULT only when the column is omitted (not
-  named in the column list, or `DEFAULT VALUES`); an explicit NULL is stored
-  as NULL (`CompileInsert` `suppliedColumns`, VALUES and SELECT sources).
-
 ## Flow (INSERT example)
 
-`CompileInsert`: Init/Transaction, resolve table (view with INSTEAD OF
-trigger -> fire triggers per VALUES row and halt), open table and all index
-cursors, set up CTEs, then per row evaluate values into registers and run
-defaults/generated columns, STRICT and CHECK checks, unique-index conflict
-checks (`EmitIdxConflictChecks`) honoring OR IGNORE/REPLACE and upsert,
-BEFORE triggers, `Insert`, index inserts (`EmitIdxInserts`), FK checks
-(`EmitForeignKeyInsertCheck`), AFTER triggers and RETURNING rows.
-Unverified: the exact order of these steps for every branch of
-`CompileInsert` (VALUES, SELECT source, rowid fast paths).
+See [insert.md](insert.md): compile-time checks, one per-row body shared by VALUES, SELECT and
+DEFAULT VALUES, rowid allocation and conflict handling.
 
 ## Process-wide state
 
@@ -195,37 +217,21 @@ All "observed" items were reproduced with the built library.
   or ADD CHECK can leave rows that violate the stored definition.
 - ALTER TABLE and CREATE INDEX on virtual tables, and RENAME of an attached
   table, are rejected or unsupported.
-- CTAS rows are materialised with `SubQueryEval`, which stops silently when
-  the SELECT fails at run time (`VdbeExecutor.ExecuteSubquery` ignores
-  `StepResult.Error`), so a run-time error copies a prefix of the rows.
-  `INSERT ... SELECT` (`DmlCompiler.Insert`) is still the hand-written loop
-  CTAS used to have: aggregates, DISTINCT, ORDER BY/LIMIT and FROM
-  subqueries give wrong rows or a `NullReferenceException` (observed).
 - `REINDEX` rebuilds expression and partial indexes correctly, but any
   `REINDEX` leaves the persistent index unloadable: the next
   `PRAGMA integrity_check` fails with "Cannot materialize persistent index"
   (observed for a plain one-column index; `MetadataCompiler.Compile(ReindexStmt)`
   writes record-form `IdxInsert`s after `EphClear`). Unverified which step
   is wrong.
-- INSERT into a missing table succeeds silently: `table == null` makes
-  `rootPage = 1`, so the program opens page 1 (the catalog) for write.
-  Observed no error; Unverified what is written. Too few VALUES are also
-  accepted silently. (Unknown INSERT/UPDATE target columns are rejected by
-  `NameResolver`, binding.md.) `INSERT INTO t(rowid, ...)` ignores the
-  rowid value: observed rowid 0 with an INTEGER PRIMARY KEY, next rowid
-  without one.
 - `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).
-- Foreign keys: `PRAGMA foreign_keys` reads and sets
-  `DatabaseSchema.ForeignKeysEnabled` (default ON, SQLite's default is OFF;
-  a no-op inside a transaction, as in SQLite; a change clears the plan cache)
-  and the DML compilers skip FK code when it is OFF. Parent-side actions are
-  not enforced: with ON, `DELETE`/`UPDATE` of a referenced parent row neither
-  cascades nor sets NULL/DEFAULT, and RESTRICT / NO ACTION did not stop
-  `DELETE FROM p WHERE id = 3` (observed with a rowid-equality delete);
-  only the UPDATE of a referenced key raised an error. Child-side checks on
-  INSERT work. `foreign_key_list` reports `id` per column and `seq` 0.
+- Foreign keys (`DmlCompiler.ForeignKeys.cs`, ADR-0014): off by default; `ForeignKeyEmitter` emits child
+  checks after INSERT/UPDATE writes, RESTRICT checks before parent writes, CASCADE / SET NULL / SET DEFAULT
+  as nested statements through `VCallStmt` after the write, and NO ACTION checks after the actions. FK cursors
+  start at 150 (`ForeignKeyCursorBase`). Deferred violations are re-checked at COMMIT
+  (`SatsaviConnection.ResolveDeferredForeignKeyViolations`, `ForeignKeyViolationQuery`). Known gaps are listed
+  in the ADR.
 - PRAGMA gaps: boolean flags treat any string other than `"0"` as on, so
   `PRAGMA recursive_triggers = false` reads back 1 (observed);
   `table_info` returns `pk` as 0/1 instead of the key position; `table_xinfo` is identical to `table_info`;
@@ -235,5 +241,3 @@ All "observed" items were reproduced with the built library.
   passes only the schema name). `ATTACH` with a non-literal file name
   attaches `""` (`SqlStatementCompiler.CompileAttach`). `VACUUM` ignores
   its schema; `VACUUM INTO` is rejected.
-- `DELETE ... ORDER BY ... LIMIT n OFFSET m` ignores the OFFSET (observed:
-  `LIMIT 2 OFFSET 1` deleted the first two rows).

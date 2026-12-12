@@ -15,14 +15,16 @@ internal class ColumnInfo
     public bool IsGenerated;
     public Expr? DefaultExpr;
     public string? DefaultValue;
+    public bool Autoincrement;
 }
 
 internal class ForeignKeyInfo
 {
-    public int LocalColIndex;
+    public List<int> ChildColumns = new();
+    public List<string> ParentColumns = new();
     public string ParentTable = "";
-    public int ParentColIdx = -1;
-    public string? ParentColName;
+    public int LocalColIndex => ChildColumns.Count > 0 ? ChildColumns[0] : -1;
+    public string? ParentColName => ParentColumns.Count > 0 ? ParentColumns[0] : null;
     public FkAction OnDelete;
     public FkAction OnUpdate;
     public bool Deferrable;
@@ -41,9 +43,12 @@ internal class TableInfo
     public int RootPage;
     public List<ForeignKeyInfo> ForeignKeys = new();
     public List<Expr> CheckExprs = new();
+    public List<string?> CheckNames = new();
     public bool WithoutRowid;
     public bool IsStrict;
     public int PkColumnIndex = -1;
+    public List<int> PrimaryKeyColumns = new();
+    public bool Autoincrement;
     public bool IsFts5;
     public bool IsRTree;
     public bool IsFts5Vocab;

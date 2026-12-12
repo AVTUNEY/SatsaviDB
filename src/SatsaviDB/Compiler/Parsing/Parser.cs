@@ -53,12 +53,19 @@ internal sealed partial class Parser
             throw LimitExceeded($"SQL function exceeds the maximum of {_limits.MaxFunctionArg} arguments.", position);
     }
 
+    private string SourceTextUntilCurrentToken(int start)
+    {
+        int end = _tok.Peek().Type == TokenType.Eof ? _sql.Length : _tok.Peek().Pos;
+        return end > start ? _sql[start..end].Trim() : string.Empty;
+    }
+
     public Statement ParseOne()
     {
         while (_tok.TryConsume(TokenType.Semi))
         {
         }
         var stmt = ParseStatement();
+        stmt.VariableCount = _varCounter;
         bool terminated = false;
         while (_tok.TryConsume(TokenType.Semi))
             terminated = true;
@@ -82,6 +89,7 @@ internal sealed partial class Parser
             if (_tok.Check(TokenType.Eof)) break;
             int start = _tok.Peek().Pos;
             var statement = ParseStatement();
+            statement.VariableCount = _varCounter;
             int end = _tok.Peek().Type == TokenType.Eof ? _sql.Length : _tok.Peek().Pos;
             statement.OriginalSql ??= _sql[start..Math.Max(start, end)].TrimEnd();
             list.Add(statement);

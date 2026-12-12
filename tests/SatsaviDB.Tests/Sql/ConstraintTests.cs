@@ -107,6 +107,7 @@ public class ForeignKeyTests : IDisposable
         Directory.CreateDirectory(_tempDir);
         var dbPath = Path.Combine(_tempDir, "test.satsavi");
         _conn = DbHelper.OpenFile(dbPath);
+        DbHelper.Exec(_conn, "PRAGMA foreign_keys = ON");
         DbHelper.Exec(_conn, "CREATE TABLE parent (id INTEGER PRIMARY KEY, name TEXT)");
         DbHelper.Exec(_conn, "CREATE TABLE child  (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id))");
         DbHelper.Exec(_conn, "INSERT INTO parent VALUES (1, 'Alice')");
