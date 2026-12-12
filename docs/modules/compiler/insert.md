@@ -29,13 +29,14 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   unique-index conflicts; BEFORE triggers; `Insert`; index inserts; RETURNING; AFTER triggers.
 - Index entries are written and probed only through `EmitIndexEntryWrite`, `EmitIndexKeyFromRow` and
   `EmitSkipUnlessRowInIndex` (statements.md), so partial and expression indexes behave the same on every source.
-- Rowid: the explicit rowid target, else the INTEGER PRIMARY KEY column (`RowidAliasColumn`: declared
-  `PRIMARY KEY` on a column whose type starts with `INT`, not WITHOUT ROWID), else `NewRowid`. A NULL source
+- Rowid: the explicit rowid target, else the INTEGER PRIMARY KEY column (`SchemaObjectFactory.RowidAliasColumn`:
+  declared `PRIMARY KEY` on a column whose type starts with `INT`), else `NewRowid`. A NULL source
   allocates `NewRowid` (so NULL or an omitted key gets the next rowid per row, also in multi-row VALUES and
   INSERT ... SELECT); a non-NULL source must pass `MustBeInt` or the statement halts with `datatype mismatch`
   (SQLITE_MISMATCH). The final rowid is copied back into the key column so the record stores the integer. A
-  non-integer PRIMARY KEY (for example `TEXT PRIMARY KEY`) gets a new rowid; WITHOUT ROWID tables still use the
-  key value as the rowid.
+  non-integer PRIMARY KEY (for example `TEXT PRIMARY KEY`) gets a new rowid and is enforced by its autoindex
+  (schema.md). WITHOUT ROWID tables follow the same rule; they used to copy the key into the rowid, so distinct
+  text or composite keys overwrote each other.
 - AUTOINCREMENT (ADR-0019, `AutoincrementSequence`): when `satsavi_sequence` exists, the statement loads the
   table's `seq` into registers (cursor 95), every `NewRowid` is raised to at least `seq + 1`, every stored rowid
   raises `seq`, and `EmitSequenceStore` writes the row back before `Halt`.
@@ -54,7 +55,6 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
 
 ## Known issues and risks
 
-- A non-integer PRIMARY KEY has no unique index (the schema creates none), so duplicate keys are accepted.
 - A table made AUTOINCREMENT by an older build in a file without `satsavi_sequence` keeps `max(rowid) + 1`
   allocation (ADR-0019).
 - Partial unique indexes are probed and maintained as full indexes. UPSERT DO UPDATE does not run NOT NULL,

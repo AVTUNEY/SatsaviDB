@@ -198,12 +198,6 @@ internal static partial class DmlCompiler
 
         private void EmitRowid()
         {
-            if (_table.WithoutRowid && _table.PkColumnIndex >= 0 && _table.PkColumnIndex < _columnCount)
-            {
-                _b.AddOp2(Opcode.SCopy, _baseReg + _table.PkColumnIndex, _rowidReg);
-                return;
-            }
-
             if (!RowidComesFromValue)
             {
                 EmitNewRowid();
@@ -366,7 +360,7 @@ internal static partial class DmlCompiler
                 }
                 else
                 {
-                    _b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintUnique, HaltAction(), 0,
+                    _b.AddOp4Str(Opcode.Halt, VdbeExecutor.UniqueConstraintCode(index), HaltAction(), 0,
                         VdbeExecutor.UniqueConstraintMessage(index));
                 }
                 _b.ResolveLabel(next);

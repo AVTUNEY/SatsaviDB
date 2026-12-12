@@ -58,7 +58,9 @@ Several handlers inspect the *following* ops and, when they match a fixed shape,
   (`DatabaseSchema.FindTable(name, schema)`), never on a main table of the same
   name (`AttachedSchemaNameResolutionTests`).
 - `IntegrityCk`: a table whose foreign-key probe throws is skipped, so the check
-  reports the remaining problems instead of failing.
+  reports the remaining problems instead of failing. A unique index whose loaded
+  entries hold two equal keys without NULLs adds `non-unique entry in index <name>`
+  (`AppendUniqueIndexErrors`, `IndexInfo.HasDuplicateKey`), as SQLite does.
 - `LoadAnalysis` and `ParseSchema` are markers: statistics are loaded by the
   connection and compiler, and DDL execution updates the schema itself.
 

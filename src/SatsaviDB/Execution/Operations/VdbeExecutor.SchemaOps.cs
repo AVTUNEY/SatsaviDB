@@ -135,6 +135,7 @@ internal sealed partial class VdbeExecutor
             }
 
             connection.AppendIndexIntegrityErrors(errors);
+            AppendUniqueIndexErrors(schema, errors);
             connection.AppendBTreeIntegrityErrors(errors);
             if (errors.Length > 0)
                 result = errors.ToString();
@@ -142,6 +143,18 @@ internal sealed partial class VdbeExecutor
 
         byte[] bytes = Encoding.UTF8.GetBytes(result);
         registers[op.P2].SetString(bytes, bytes.Length);
+    }
+
+    private static void AppendUniqueIndexErrors(SatsaviDB.Compiler.DatabaseSchema schema, StringBuilder errors)
+    {
+        foreach (var index in schema.AllIndexes())
+        {
+            if (!index.Unique || !index.StorageCurrent || !index.HasDuplicateKey())
+                continue;
+            if (errors.Length > 0)
+                errors.Append('\n');
+            errors.Append("non-unique entry in index ").Append(index.Name);
+        }
     }
 
     private void ExecuteDropTable(in VdbeOp op)

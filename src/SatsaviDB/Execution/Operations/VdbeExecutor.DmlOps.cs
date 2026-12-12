@@ -314,7 +314,10 @@ internal sealed partial class VdbeExecutor
     }
 
     internal static SatsaviException UniqueConstraintFailure(IndexInfo index)
-        => new(UniqueConstraintMessage(index), (int)ResultCode.Constraint, ExtendedResultCode.ConstraintUnique);
+        => new(UniqueConstraintMessage(index), (int)ResultCode.Constraint, UniqueConstraintCode(index));
+
+    internal static int UniqueConstraintCode(IndexInfo index)
+        => index.IsPrimaryKey ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintUnique;
 
     internal static string UniqueConstraintMessage(IndexInfo index)
     {
