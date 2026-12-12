@@ -242,6 +242,7 @@ public sealed class UpdateRowidDifferentialTests
         {
             DbHelper.Exec(connection, "CREATE TABLE t(id INTEGER, v)");
             DbHelper.Exec(connection, "INSERT INTO t VALUES(10, 'a'), (2, 'b')");
+            DbHelper.Exec(connection, "PRAGMA writable_schema = ON");
             DbHelper.Exec(connection,
                 "UPDATE satsavi_master SET sql = 'CREATE TABLE t(id INTEGER PRIMARY KEY, v)' WHERE name = 't'");
             connection.Dispose();

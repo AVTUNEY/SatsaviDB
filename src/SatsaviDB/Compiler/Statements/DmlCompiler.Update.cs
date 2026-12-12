@@ -78,6 +78,7 @@ internal static partial class DmlCompiler
             throw new SatsaviException($"no such table: {QualifiedTableName(upd.Schema, upd.Table)}");
         if (table.IsView)
             throw new SatsaviException($"cannot modify {upd.Table} because it is a view");
+        EnsureTableMayBeModified(table, schema);
         if (table.IsFts5 || table.IsRTree)
         {
             CompileVirtualTableUpdate(upd, table, b, schema);

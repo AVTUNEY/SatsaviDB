@@ -61,6 +61,7 @@ internal static partial class DmlCompiler
             throw new SatsaviException($"no such table: {QualifiedTableName(del.Schema, del.Table)}");
         if (table.IsView)
             throw new SatsaviException($"cannot modify {del.Table} because it is a view");
+        EnsureTableMayBeModified(table, schema);
         if (!table.IsFts5 && !table.IsRTree && table.RootPage <= 0)
             throw new SatsaviException($"table {del.Table} may not be modified");
 

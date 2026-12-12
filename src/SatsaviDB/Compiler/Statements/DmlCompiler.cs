@@ -16,6 +16,19 @@ internal static partial class DmlCompiler
     internal static void Compile(DeleteStmt del, VdbeBuilder b, DatabaseSchema schema)
         => CompileDelete(del, b, schema);
 
+    internal static bool IsCatalogTable(TableInfo table)
+        => string.Equals(table.Name, SchemaTableNames.Master, StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(table.Name, SchemaTableNames.TempMaster, StringComparison.OrdinalIgnoreCase);
+
+    internal static string CatalogTableName(TableInfo table)
+        => DdlCompiler.IsTempSchema(table.Schema) ? SchemaTableNames.TempMaster : SchemaTableNames.Master;
+
+    private static void EnsureTableMayBeModified(TableInfo table, DatabaseSchema schema)
+    {
+        if (IsCatalogTable(table) && !schema.WritableSchema)
+            throw new SatsaviException($"table {CatalogTableName(table)} may not be modified");
+    }
+
     private static void SetupDmlCtes(List<CteDefinition> ctes, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema, int cteCursorBase = 200)
         => PhysicalSelectCompiler.SetupDmlCtes(ctes, ctx, b, schema, cteCursorBase);
 

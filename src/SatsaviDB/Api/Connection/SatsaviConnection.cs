@@ -175,7 +175,17 @@ public sealed partial class SatsaviConnection : IDisposable
     /// <summary>
     /// Gets or sets writable schema.
     /// </summary>
-    public bool WritableSchema { get; internal set; }
+    public bool WritableSchema
+    {
+        get => Schema.WritableSchema;
+        internal set
+        {
+            if (Schema.WritableSchema == value)
+                return;
+            Schema.WritableSchema = value;
+            ClearQueryPlanCache();
+        }
+    }
     /// <summary>
     /// Gets or sets read uncommitted.
     /// </summary>

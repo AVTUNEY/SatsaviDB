@@ -114,6 +114,10 @@ Called by `SqlStatementCompiler.Compile`.
   (`CompileVirtualTableUpdate`) collects the new rows (columns plus rowid) into ephemeral cursor 91 and
   then writes each with `Insert` at its rowid, which replaces the document; the FTS5 hidden column cannot
   be assigned.
+- `satsavi_master` and `satsavi_temp_master` may not be written by INSERT, UPDATE or DELETE ("table
+  satsavi_master may not be modified", `DmlCompiler.EnsureTableMayBeModified`) unless `PRAGMA writable_schema`
+  is on (`DatabaseSchema.WritableSchema`; changing it clears the plan cache), and may not be indexed. DDL writes
+  the catalog through `CatalogWriter` opcodes, not through these compilers.
 - UPDATE: see [update.md](update.md) (rowid changes move the row, conflict clauses, two-pass loops).
 - UPDATE/DELETE `LIMIT n OFFSET m` follow SQLite built with SQLITE_ENABLE_UPDATE_DELETE_LIMIT (the
   `sqlite3` CLI; the test reference library rejects the syntax): rows are counted after WHERE, the first

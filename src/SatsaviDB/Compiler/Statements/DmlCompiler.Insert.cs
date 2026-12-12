@@ -18,6 +18,7 @@ internal static partial class DmlCompiler
     {
         var table = schema.FindTable(ins.Table, ins.Schema ?? "main")
             ?? throw new SatsaviException($"no such table: {QualifiedTableName(ins.Schema, ins.Table)}");
+        EnsureTableMayBeModified(table, schema);
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
         b.JumpHere(initAddr);
