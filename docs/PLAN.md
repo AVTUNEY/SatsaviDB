@@ -9,7 +9,7 @@ done, deferred (needs approval).
 | Check | State |
 |---|---|
 | `dotnet build SatsaviDB.slnx -c Release` | 0 errors; test project warning-free after W2.4 |
-| Full test suite | 1,695 / 1,699 at `9b42b06`; 3,705 / 3,705 on `integration/plan-wave1` (waves 1–3 merged; durability, hardening and production benchmark gates pass) |
+| Full test suite | 1,695 / 1,699 at `9b42b06`; 3,790 / 3,790 on `integration/plan-wave1` (waves 1–4 merged; durability, hardening and production benchmark gates pass) |
 | CI (`production-gates`) | Disabled on GitHub (`disabled_manually`); last run 2026-07-18. PRs #10–#21 merged without CI |
 | CI (`powerloss-qualification`) | Active, manual dispatch |
 | License | None. Package publication blocked |
@@ -38,7 +38,7 @@ done, deferred (needs approval).
 | W1b.4 | FK actions do not parse: `ON DELETE CASCADE` → parse error (keywords matched as identifiers in `ParseInlineConstraint`/`ParseTableConstraint`); `PRAGMA foreign_keys` always reports 1 | done (wave 2, enforcement in ADR-0014) |
 | W1b.5 | `CREATE TABLE … AS SELECT` ignores aggregates, DISTINCT, ORDER BY, LIMIT; FROM-subquery throws `NullReferenceException` and leaves the table in the schema | done (wave 1) |
 | W1b.6 | Parser: trailing garbage accepted (`ParseOne` no EOF check); `VACUUM INTO` does a plain VACUUM; `x BETWEEN 1+1 AND 9` parse error; integers beyond `long` become 0; `END TRANSACTION` rejected | done (wave 1) |
-| W1b.8 | Identifiers are case-folded to lower case everywhere (`SELECT 1 AS Qz` returns column `qz`; SQLite keeps `Qz`); error messages and result column names differ in case. `SchemaNameCollisionTests` compares messages case-insensitively via `IdentifierCaseFoldingGap` until fixed | not started |
+| W1b.8 | Identifiers are case-folded to lower case everywhere (`SELECT 1 AS Qz` returns column `qz`; SQLite keeps `Qz`); error messages and result column names differ in case. `SchemaNameCollisionTests` compares messages case-insensitively via `IdentifierCaseFoldingGap` until fixed | done (wave 4, ADR-0029: spelling preserved; ASCII-only case folding; plan cache keyed by exact text) |
 | W1b.7 | FTS `NOT` / `-` queries return no rows; simple `CASE NULL WHEN NULL` matches | done (wave 1) |
 
 Acceptance for every W1b item: SQLite differential test first (fails before, passes after), entry removed from
@@ -165,6 +165,7 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.59 | Collated-index review: format 4–6 files still order large numbers as doubles until upgraded; the upgrade rebuilds every index in one transaction (journal/WAL growth on large files); an index whose collation differs from the column's own is never used; unaudited planner paths (joins, IN/EXISTS probes, grouping, covering, windows, FK) skip collated indexes; `SELECT DISTINCT v … ORDER BY 1` without an index can return the REAL at −2^63 ties; a 50-row range `count(*)` scales with table size | collated index wave 3 | not started |
 | W5.60 | ADR-0028 (persist autoindex catalog rows) needs its own format bump after format 7 | small-gaps wave 3 | needs decision |
 | W5.61 | Remaining-SQL review: cached next rowid skips a value after an IGNOREd insert; JSON values not tagged as JSON (`json_quote(json(..))`, `json_object(.., json(..))` re-quote them; `->` returns SQL values); `json_each`/`json_tree` `id` uses visit order and containers keep input whitespace; `table_info` drops `(10)` from `varchar(10)`, view column types '' (SQLite 'BLOB'); window `group_concat` NULL; GROUPS frames behave like ROWS; `LEFT JOIN … WHERE f MATCH` returns rows (SQLite errors); UPSERT DO UPDATE may skip NOT NULL/CHECK; EXPLAIN column names differ | remaining-SQL wave 3 | not started |
+| W5.62 | Identifier-case review: `CREATE TABLE d(a, a)` accepted; `CREATE VIEW v(cols)` does not parse; `PRAGMA index_list` order and `index_xinfo` shape differ; aggregates in WHERE not rejected; unknown collation ignored (SQLite errors); duplicate WITH names not detected; top-level VALUES column names differ; function-name spelling lost in re-serialized view/subquery bodies; some planner code compares whole expression text (incl. string literals) case-insensitively. Fixed along the way: older builds could write a second `satsavi_sequence` row after reopen (AUTOINCREMENT rowid reuse) | identifier-case wave 4 | not started |
 | W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | done (wave 2) |
 | W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | done (wave 2, ADR-0019: `satsavi_sequence`; main database only) |
 | W5.7 | A subquery that fails at run time returns partial results without an error | schema review | done (wave 2) |

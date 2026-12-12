@@ -16,7 +16,6 @@ Populated from the module docs' "Known issues and risks" sections; triage into `
 
 | ID | Behavior | Current state | Evidence |
 |---|---|---|---|
-| G17 | Identifier case | Folded to lower case (result column names, messages) | PLAN W1b.8 |
 | G19 | `VACUUM INTO` | Rejected with an explicit error | front-end review |
 | G20 | FTS `-term` | Excludes the term (FTS3/4 style); FTS5 reads `-` as a column filter | front-end review |
 | G21 | `INDEXED BY name` | Accepted; the index name is not checked | front-end review |
