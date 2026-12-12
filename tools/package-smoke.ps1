@@ -46,6 +46,7 @@ if (-not (Test-Path -LiteralPath $packagePath -PathType Leaf)) {
 
 $requiredPackageEntries = @(
     "README.md",
+    "LICENSE",
     "lib/net10.0/SatsaviDB.dll"
 )
 $archive = [System.IO.Compression.ZipFile]::OpenRead($packagePath)
