@@ -246,6 +246,7 @@ internal static partial class DdlCompiler
         var definition = alt.NewColumn!;
         if (table.FindColumn(definition.Name) != null)
             throw new SatsaviException($"duplicate column name: {definition.Name}", ResultCode.Error);
+        KnownCollations.Require(definition.Collation);
         if (definition.PrimaryKey)
             throw new SatsaviException("Cannot add a PRIMARY KEY column", ResultCode.Error);
         if (definition.Unique)

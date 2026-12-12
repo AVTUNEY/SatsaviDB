@@ -384,6 +384,7 @@ internal sealed class VdbeCursor
     public object? PKeyInfo;
     public uint PgnoRoot;
     public long SeqCount;
+    public CollatedCompoundRows? CompoundRows;
     public long AllocatedRowid;
     public bool HasAllocatedRowid;
     public uint CacheStatus;
@@ -544,6 +545,7 @@ internal sealed class VdbeCursor
         UseMaterializedIndex = false;
         NativeCompositeSeekCount = 0;
         NativeCompositeMaterializationAttempted = false;
+        CompoundRows = null;
         FtsTable = null;
         FtsScanEnum = null;
         FtsMatchRows = null;

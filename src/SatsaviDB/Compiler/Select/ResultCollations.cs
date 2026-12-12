@@ -38,6 +38,8 @@ internal static class ResultCollations
             expr = expr.Args![0];
         if (expr?.Collation != null)
             return expr.Collation;
+        if (expr?.Kind == ExprKind.Variable)
+            return expr.OuterCollation;
         if (expr is not { Kind: ExprKind.Column, Name: { } name })
             return null;
 

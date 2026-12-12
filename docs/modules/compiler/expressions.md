@@ -198,6 +198,14 @@ Two expressions are the same when their serialized text matches under `Expressio
 literals. Never compare or key expression text with `SqlIdentifier`: that merged `v = 'a'` with `v = 'A'` in WHERE,
 GROUP BY, HAVING, aggregates, windows and correlated arguments (`Sql/ExpressionIdentityDifferentialTests.cs`).
 
+## Outer columns in subqueries
+
+`CorrelatedSubqueryBinder` replaces an outer column with a parameter. Its affinity and collation travel with it in
+`Expr.OuterAffinity` / `OuterCollation`, written after the parameter number in the nested SQL text between U+0001
+marks (`OuterColumnMarker`), so they are part of the statement cache key. Copy expressions with `Expr.ShallowCopy`:
+field-by-field copies lost these values. A comparison that must convert the inner column hides it from index access
+(`ComparisonLiteralAffinity.HideFromIndexes`).
+
 ## Known issues and risks
 
 All "observed" items were reproduced with the built library and differ

@@ -26,6 +26,8 @@ internal static class CorrelatedSubqueryBinder
             VarNumber = node.VarNumber;
             VarName = node.VarName;
             Collation = node.Collation;
+            OuterAffinity = node.OuterAffinity;
+            OuterCollation = node.OuterCollation;
         }
 
         public Expr Node { get; }
@@ -35,6 +37,8 @@ internal static class CorrelatedSubqueryBinder
         public int VarNumber { get; }
         public string? VarName { get; }
         public string? Collation { get; }
+        public Execution.Affinity OuterAffinity { get; }
+        public string? OuterCollation { get; }
 
         public void Restore()
         {
@@ -44,6 +48,8 @@ internal static class CorrelatedSubqueryBinder
             Node.VarNumber = VarNumber;
             Node.VarName = VarName;
             Node.Collation = Collation;
+            Node.OuterAffinity = OuterAffinity;
+            Node.OuterCollation = OuterCollation;
         }
     }
 
@@ -193,7 +199,7 @@ internal static class CorrelatedSubqueryBinder
                 }
                 return;
             case ExprKind.Variable:
-                BindArgument(expr, new Expr { Kind = ExprKind.Variable, VarNumber = expr.VarNumber, VarName = expr.VarName }, state);
+                BindArgument(expr, expr.ShallowCopy(), state);
                 return;
         }
 
@@ -315,5 +321,7 @@ internal static class CorrelatedSubqueryBinder
         node.TableName = null;
         node.VarName = null;
         node.VarNumber = number;
+        node.OuterAffinity = ExprCompiler.ExpressionAffinity(outerValue, state.Outer);
+        node.OuterCollation = ExprCompiler.ColumnCollation(outerValue, state.Outer);
     }
 }

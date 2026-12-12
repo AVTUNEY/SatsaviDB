@@ -469,7 +469,7 @@ internal static class QueryOptimizer
     }
 
     private static bool IsRecursiveCte(CteDefinition cte) =>
-        cte.Body.CompoundOp == CompoundOp.UnionAll &&
+        cte.Body.CompoundOp is CompoundOp.UnionAll or CompoundOp.Union &&
         cte.Body.Prior != null &&
         SelectReferencesTable(cte.Body, cte.Name);
 
@@ -934,29 +934,11 @@ internal static class QueryOptimizer
 
     private static Expr CloneExpr(Expr expr)
     {
-        return new Expr
-        {
-            Kind = expr.Kind,
-            Name = expr.Name,
-            TableName = expr.TableName,
-            IntVal = expr.IntVal,
-            FloatVal = expr.FloatVal,
-            StrVal = expr.StrVal,
-            Args = expr.Args != null ? expr.Args.Select(CloneExpr).ToList() : null,
-            SubSelect = expr.SubSelect,
-            CastType = expr.CastType,
-            Negated = expr.Negated,
-            Distinct = expr.Distinct,
-            Collation = expr.Collation,
-            VarNumber = expr.VarNumber,
-            VarName = expr.VarName,
-            Over = expr.Over,
-            Filter = expr.Filter != null ? CloneExpr(expr.Filter) : null,
-            RaiseHow = expr.RaiseHow,
-            LeftExpr = expr.LeftExpr != null ? CloneExpr(expr.LeftExpr) : null
-        ,
-            Alias = expr.Alias
-        };
+        var copy = expr.ShallowCopy();
+        copy.Args = expr.Args?.Select(CloneExpr).ToList();
+        copy.Filter = expr.Filter != null ? CloneExpr(expr.Filter) : null;
+        copy.LeftExpr = expr.LeftExpr != null ? CloneExpr(expr.LeftExpr) : null;
+        return copy;
     }
 
     private static Select CloneSelect(Select select, bool caseSensitiveLike = false)

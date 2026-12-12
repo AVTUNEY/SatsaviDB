@@ -298,6 +298,7 @@ internal static class StatementSerializer
                 break;
             case ExprKind.Variable:
                 sb.Append(e.VarNumber > 0 ? "?" + e.VarNumber.ToString(CultureInfo.InvariantCulture) : e.VarName ?? "?");
+                OuterColumnMarker.Append(sb, e);
                 break;
             case ExprKind.IsNull:
                 sb.Append('(');

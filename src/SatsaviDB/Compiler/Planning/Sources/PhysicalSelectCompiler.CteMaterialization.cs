@@ -24,13 +24,13 @@ internal static partial class PhysicalSelectCompiler
         var processedCteDefs = new List<CteDefinition>();
         foreach (var cte in sel.Ctes)
         {
-            bool isRecursive = cte.Body.CompoundOp == CompoundOp.UnionAll
+            bool isRecursive = cte.Body.CompoundOp is CompoundOp.UnionAll or CompoundOp.Union
                 && cte.Body.Prior != null
                 && HasSelfRef(cte.Body.From, cte.Name);
 
             if (isRecursive)
             {
-                CompileRecursiveCte(cte, b, schema, ctx, ref cursorCount, cursorMap);
+                CompileRecursiveCte(cte, RowsReadFromCte(sel, cte), b, schema, ctx, ref cursorCount, cursorMap);
                 processedCteDefs.Add(cte);
                 continue;
             }
@@ -64,6 +64,27 @@ internal static partial class PhysicalSelectCompiler
             RewriteCteSourceCursors(cte.Name, cteTi, cteCursor, ctx, cursorMap);
             processedCteDefs.Add(cte);
         }
+    }
+
+    private static long? RowsReadFromCte(Select select, CteDefinition cte)
+    {
+        if (select.Limit is not { Kind: ExprKind.Lit_Int, IntVal: >= 0 } limit ||
+            select.Offset is not (null or { Kind: ExprKind.Lit_Int, IntVal: >= 0 }) ||
+            select.Prior != null || select.Distinct || select.Where != null || select.Having != null ||
+            select.GroupBy is { Count: > 0 } || select.OrderBy is { Count: > 0 } || select.WindowDefs != null ||
+            select.From.Count != 1 || !SqlIdentifier.Equals(select.From[0].TableName, cte.Name) ||
+            select.Ctes!.Count != 1)
+            return null;
+        foreach (ResultColumn column in select.Columns)
+        {
+            if (column.Expression is { } expression &&
+                (SqlCompilerUtilities.ContainsAggCall(expression) || HasWindowFunc(expression) ||
+                 ContainsSubquery(expression)))
+                return null;
+        }
+
+        long offset = select.Offset?.IntVal ?? 0;
+        return limit.IntVal > long.MaxValue - offset ? null : limit.IntVal + offset;
     }
 
     private static void RewriteCteSourceCursors(

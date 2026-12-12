@@ -77,6 +77,10 @@ is called from `PhysicalPlanCompiler.Compile` and `CompileFallback`
   register before any row is emitted; all branches exit through one halt
   label.
 
+- Set operations compare each column with the collation of the leftmost branch that has one
+  (`SetOperationCollations`). When a column is not BINARY, `OpenEphemeral` carries the codes, the index and
+  single-column shortcuts are skipped and rows are kept in `CollatedCompoundRows`.
+
 ## Key types
 
 | Type | File | Role |
@@ -145,9 +149,6 @@ All "observed" items were reproduced with the built library.
 - The general path round-trips branches through SQL text and re-prepares
   them at run time; correlated references from a branch to an outer query
   cannot be resolved there.
-- UNION, INTERSECT and EXCEPT compare rows with BINARY collation:
-  `SELECT x FROM n UNION SELECT 'a'` over a NOCASE column keeps `A` and `a`
-  (SQLite keeps one).
 - The rightmost `Select` is mutated during compilation (ORDER BY/LIMIT
   nulled and restored); an exception in between leaves the AST modified.
   Unverified: whether any caller reuses the AST after a failed compile.

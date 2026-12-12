@@ -16,6 +16,8 @@ internal static partial class ExprCompiler
                 }
             case ExprKind.Rowid:
                 return Affinity.Integer;
+            case ExprKind.Variable:
+                return expr.OuterAffinity;
             case ExprKind.Cast:
                 return CastAffinity(expr.CastType);
             case ExprKind.Subquery:

@@ -89,8 +89,10 @@ internal static partial class ExprCompiler
         return IndexInfo.IsBinaryCollation(collation) ? null : collation!.ToUpperInvariant();
     }
 
-    private static string? ColumnCollation(Expr e, CompileContext ctx)
+    internal static string? ColumnCollation(Expr e, CompileContext ctx)
     {
+        if (e.Kind == ExprKind.Variable)
+            return e.OuterCollation;
         if (e.Kind != ExprKind.Column)
             return null;
         var info = ctx.ResolveColumnFull(e.TableName, e.Name ?? "").colInfo;

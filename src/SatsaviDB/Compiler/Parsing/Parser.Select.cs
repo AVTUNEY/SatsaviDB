@@ -378,7 +378,7 @@ internal sealed partial class Parser
         else if (_tok.Check(TokenType.Id) && !IsCompoundKeyword(_tok.Peek().Type) && !IsCompoundKeyword(_tok.Peek().Value))
             item.Alias = _tok.Next().Value;
 
-        SkipIndexHint();
+        ParseIndexHint(item);
 
         if (_tok.TryConsume(TokenType.On))
             item.JoinOn = ParseExpr();
@@ -395,12 +395,12 @@ internal sealed partial class Parser
         return item;
     }
 
-    private void SkipIndexHint()
+    private void ParseIndexHint(FromItem item)
     {
         if (_tok.TryConsume(TokenType.Indexed))
         {
             _tok.Expect(TokenType.By);
-            ExpectName();
+            item.IndexedBy = ExpectName();
             return;
         }
 

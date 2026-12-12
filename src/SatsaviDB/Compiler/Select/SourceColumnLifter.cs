@@ -201,29 +201,5 @@ internal sealed class SourceColumnLifter
         return copy;
     }
 
-    private static Expr CloneShallow(Expr expr) => new()
-    {
-        Kind = expr.Kind,
-        Name = expr.Name,
-        TableName = expr.TableName,
-        SchemaName = expr.SchemaName,
-        IntVal = expr.IntVal,
-        FloatVal = expr.FloatVal,
-        StrVal = expr.StrVal,
-        Args = expr.Args,
-        SubSelect = expr.SubSelect,
-        CastType = expr.CastType,
-        Negated = expr.Negated,
-        Distinct = expr.Distinct,
-        Collation = expr.Collation,
-        VarNumber = expr.VarNumber,
-        VarName = expr.VarName,
-        Over = expr.Over,
-        Filter = expr.Filter,
-        RaiseHow = expr.RaiseHow,
-        LeftExpr = expr.LeftExpr,
-        Alias = expr.Alias,
-        DoubleQuoted = expr.DoubleQuoted,
-        ComparisonAffinity = expr.ComparisonAffinity,
-    };
+    private static Expr CloneShallow(Expr expr) => expr.ShallowCopy();
 }

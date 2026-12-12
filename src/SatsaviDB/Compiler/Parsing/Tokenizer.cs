@@ -101,6 +101,8 @@ internal sealed class Tokenizer
         {
             _pos++;
             var blob = ReadStringLiteral(start);
+            if (blob.Value.Length % 2 != 0 || !blob.Value.All(char.IsAsciiHexDigit))
+                throw Unrecognized(start);
             return new Token(TokenType.Blob, blob.Value, start);
         }
 
@@ -121,6 +123,7 @@ internal sealed class Tokenizer
         {
             _pos++;
             while (_pos < _sql.Length && char.IsDigit(_sql[_pos])) _pos++;
+            _pos = OuterColumnMarker.SkipFrom(_sql, _pos);
             return new Token(TokenType.Variable, _sql[start.._pos], start);
         }
         if (c == ':' || c == '@' || c == '$' || c == '#')

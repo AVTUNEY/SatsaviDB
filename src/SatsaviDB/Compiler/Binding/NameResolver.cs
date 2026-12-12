@@ -83,6 +83,8 @@ internal sealed partial class NameResolver
 
         foreach (CteDefinition cte in ctes)
         {
+            if (scope.Ctes.ContainsKey(cte.Name))
+                Fail($"duplicate WITH table name: {cte.Name}");
             scope.Ctes[cte.Name] = cte;
             ResolveSelect(cte.Body, scope);
         }
@@ -135,7 +137,10 @@ internal sealed partial class NameResolver
 
         WindowSpecResolver.Resolve(select);
         if (_reportErrors)
+        {
+            AggregatePlacement.Check(select);
             CheckOrderByAggregates(select, resolveOrderBy);
+        }
     }
 
     private static void CheckOrderByAggregates(Select select, bool resolveOrderBy)
@@ -180,6 +185,9 @@ internal sealed partial class NameResolver
             return new Source(bindingName, CteColumns(cte, parent), hasRowid: true);
 
         TableInfo? table = _schema.FindTable(item.TableName, item.SchemaName ?? "main");
+        if (item.IndexedBy != null && table != null &&
+            !_schema.IndexesForTable(table).Any(index => SqlIdentifier.Equals(index.Name, item.IndexedBy)))
+            Fail($"no such index: {item.IndexedBy}");
         return TableSource(bindingName, table);
     }
 
@@ -519,6 +527,8 @@ internal sealed partial class NameResolver
     {
         if (expr == null)
             return;
+        if (_reportErrors)
+            KnownCollations.Require(expr.Collation);
 
         switch (expr.Kind)
         {
