@@ -38,7 +38,8 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   (schema.md). WITHOUT ROWID tables follow the same rule; they used to copy the key into the rowid, so distinct
   text or composite keys overwrote each other.
 - AUTOINCREMENT (ADR-0019, `AutoincrementSequence`): when `satsavi_sequence` exists, the statement loads the
-  table's `seq` into registers (cursor 95), every `NewRowid` is raised to at least `seq + 1`, every stored rowid
+  table's `seq` into registers (cursor 95), every `NewRowid` is raised to at least `seq + 1` (when `seq` is already 2^63-1 the row fails with
+  `SQLITE_FULL` "database or disk is full", `EmitSequenceExhaustedCheck`, as SQLite does), every stored rowid
   raises `seq`, and `EmitSequenceStore` writes the row back before `Halt`.
 - Conflicts on the rowid (only when it came from a value) and on unique indexes: UPSERT targets covered by
   `ON CONFLICT(...)` (all constraints when no target) go to DO NOTHING or the DO UPDATE block; otherwise
