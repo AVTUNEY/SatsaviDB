@@ -258,6 +258,46 @@ public sealed class ScalarFunctionDifferentialTests : IDisposable
         AssertAllMatch(sql);
     }
 
+    [Fact]
+    public void DateTimeFunctions_AcceptJulianDayNumbersAndModifiersLikeSqlite()
+    {
+        var sql = new List<string>
+        {
+            "SELECT date(0), date(1), datetime(0.5), date(2451545), datetime(2451545.25), julianday(2451545), date(5373484.4), date(5373484.5), date(-1)",
+            "SELECT date('2451545'), date(' 2451545 '), date('2451545.5'), date('1e6'), datetime(1000000.123456)",
+            "SELECT julianday('2000-01-01'), julianday('2000-01-01 12:00'), julianday('-4713-11-24 12:00:00'), date('-4713-11-24'), date('0000-01-01')",
+            "SELECT date('2023-02-31'), date('2023-02-29', '+0 days'), datetime('2023-02-31 10:00'), date('2024-02-30')",
+            "SELECT datetime(1700000000, 'unixepoch'), datetime(1700000000.5, 'unixepoch', 'subsec'), datetime(2451545, 'julianday'), datetime(1700000000, 'auto'), datetime(2451545, 'auto')",
+            "SELECT datetime('2451545', 'julianday'), datetime('1700000000', 'unixepoch'), date(2451545, 'unixepoch'), datetime(1700000000, '+1 day', 'unixepoch')",
+            "SELECT datetime('2000-01-01', 'unixepoch'), datetime(-1, 'auto'), datetime(1e12, 'auto'), datetime(-210866760001, 'auto')",
+            "SELECT datetime('2020-01-31', '+1 month'), datetime('2020-01-31', '+1 month', 'floor'), datetime('2020-01-31', '+1 month', 'ceiling'), date('2020-02-29', '+1 year'), date('2020-02-29', '-1 year', 'floor')",
+            "SELECT datetime('2020-01-01 10:20:30', '+1.5 hours'), datetime('2020-01-01', '-90 minutes'), datetime('2020-01-01', '+86400 seconds'), datetime('2020-01-01', '+1.25 days'), datetime('2020-01-01', '+1 years'), datetime('2020-01-01', '+1.5 months')",
+            "SELECT datetime('2020-01-01 10:00', '+01:30'), datetime('2020-01-01 10:00', '-01:30:15.5'), datetime('2020-01-01 10:00', '+0001-02-03'), datetime('2020-01-01 10:00', '-0001-02-03 04:05'), datetime('2020-01-01', '+12:00')",
+            "SELECT date('2020-01-01', 'weekday 0'), date('2020-01-01', 'weekday 3'), date('2020-01-01', 'weekday 6'), date('2020-01-01', 'weekday 7'), date('2020-01-01', 'weekday 1.5')",
+            "SELECT datetime('2020-05-17 13:14:15', 'start of month'), datetime('2020-05-17 13:14:15', 'start of year'), datetime('2020-05-17 13:14:15', 'start of day'), datetime('2020-05-17', 'start of week')",
+            "SELECT time('12:30'), time('12:30:45.678'), time('12:30:45.678', 'subsec'), datetime('2020-01-01T10:00:00Z'), datetime('2020-01-01 10:00:00+02:00'), datetime('2020-01-01 10:00:00 -0130')",
+            "SELECT datetime('2020-01-01 10:00:00-02:00'), datetime('2020-01-01 24:00'), time('24:00'), date('2020-13-01'), date('2020-1-1'), date('20200101'), date('today'), date('abc'), date('')",
+            "SELECT strftime('%Y-%m-%d %H:%M:%S %j %w %u %W %U %V %G %g %s %J %f %e %k %l %I %p %P %R %T %F %%', '2021-01-03 15:04:05.25')",
+            "SELECT unixepoch('2020-01-01'), unixepoch('2020-01-01 00:00:00.5', 'subsec'), unixepoch(0), julianday(0.0), julianday('2020-01-01', 'subsec')",
+            "SELECT timediff('2020-03-01', '2020-01-15'), timediff('2020-01-15', '2020-03-01 10:00:00.5'), timediff('2021-02-28', '2020-02-29'), timediff(2451545, 2451544.5)",
+            "SELECT date('2020-01-01', NULL), date(NULL), date('2020-01-01', 'bogus'), date('2020-01-01', '+1 fortnight'), date('2020-01-01', 'unixepoch')",
+            "SELECT datetime(2451545, 'julianday', 'julianday'), datetime(1700000000, 'start of day', 'unixepoch'), date(x'323032302d30312d3031')",
+            "SELECT datetime('2020-01-01', '+10000 years'), date('9999-12-31', '+1 day'), datetime(5373484.49999)",
+            "SELECT strftime('%Y|%F|%G', '-0005-01-01'), date('-0005-01-01'), datetime(1.5), date(100.25), julianday('1000-01-01')",
+            "SELECT strftime('%W %U %V %j', d), strftime('%G-%V', d) FROM (SELECT '2021-01-01' AS d UNION ALL SELECT '2020-12-31' UNION ALL SELECT '2024-12-30' UNION ALL SELECT '2027-01-03') ORDER BY d",
+            "SELECT datetime('2020-01-01 10:00:00.9999'), time('10:00:59.9999'), datetime('2020-01-01 10:00:00.5', '+0.5 seconds', 'subsec'), unixepoch('2020-01-01', 'subsec')",
+            "SELECT datetime('2020-02-29', '+1 year', 'ceiling'), datetime('2020-03-31', '-1 month'), datetime('2020-03-31', '-1 month', 'floor')",
+        };
+        AssertAllMatch(sql);
+    }
+
+    [Fact]
+    public void DateTimeFunctions_NowIsConsistentAcrossFunctions()
+    {
+        _db.AssertSameRows("SELECT typeof(julianday('now')), length(datetime('now', 'subsec')), length(current_timestamp), length(current_time)");
+        _db.AssertSameRows("SELECT datetime(datetime('2020-06-15 12:00', 'localtime'), 'utc'), datetime('2020-06-15 12:00', 'utc', 'localtime')");
+    }
+
     [Theory]
     [InlineData("SELECT abs(-9223372036854775808)", "integer overflow")]
     [InlineData("SELECT substr()", "wrong number of arguments to function substr()")]
