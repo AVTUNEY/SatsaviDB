@@ -43,7 +43,7 @@ internal static partial class DmlCompiler
         for (int ci = 0; ci < table.Columns.Count; ci++)
         {
             var col = table.Columns[ci];
-            if (!col.NotNull || col.IsGenerated) continue;
+            if (!col.NotNull) continue;
             int okLabel = b.MakeLabel();
             b.AddOp2(Opcode.NotNull, baseReg + ci, okLabel);
             if (ignoreLabel is int skipNotNull)

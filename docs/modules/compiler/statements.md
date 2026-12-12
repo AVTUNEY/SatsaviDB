@@ -248,10 +248,15 @@ All "observed" items were reproduced with the built library.
   autoindexes (no root page) are skipped; `REINDEX collation-name` is a
   no-op. `Clear` counts the removed entries as changes only when its P3 is
   not 0 (SQLite's rule), and REINDEX emits P3 = 0.
-- Generated columns (observed against SQLite): NOT NULL, CHECK and UNIQUE on a generated column are
-  not enforced (`DmlCompiler.Constraints` skips generated columns), a STORED column keeps its old value
-  after UPDATE of the columns it depends on, and `PRAGMA table_info` lists generated columns (SQLite
-  hides them; `table_xinfo` reports `hidden` 2/3).
+- Generated columns (`DmlCompiler.GeneratedColumns.cs`): every row image a DML statement builds (INSERT
+  rows, REPLACE victims, UPSERT targets, UPDATE OLD/NEW and victims, DELETE and its RETURNING) computes STORED
+  and VIRTUAL values into the row registers in dependency order (`GeneratedColumnOrder`), with column
+  affinity, so NOT NULL, CHECK, UNIQUE and index keys see them like SQLite. The record keeps NULL for VIRTUAL
+  columns (`EmitStoredRecord`; the file format is unchanged). UPDATE maintains indexes on generated columns
+  whose inputs change (`AddDependentGeneratedColumns`). `PRAGMA table_info` hides generated columns and
+  numbers the rest without them; `table_xinfo` lists all with `hidden` 2 (VIRTUAL) or 3 (STORED); `pk` is the
+  position in the PRIMARY KEY; the standard type names (ANY, BLOB, INT, INTEGER, REAL, TEXT) are shown in upper
+  case. Type text after the first word, such as `(10)` in `varchar(10)`, is not kept (SQLite keeps it).
 - `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).
@@ -263,8 +268,7 @@ All "observed" items were reproduced with the built library.
   in the ADR.
 - Boolean PRAGMA flags parse values like SQLite (`PragmaBooleanValue`: integers, `on`/`yes`/`true`/`full`/`extra`;
   anything else is off).
-- PRAGMA gaps: `table_info` returns `pk` as 0/1 instead of the key position; `table_xinfo` is identical to `table_info`;
-  `temp_store`, `incremental_vacuum`, `data_store_directory` and the
+- PRAGMA gaps: `temp_store`, `incremental_vacuum`, `data_store_directory` and the
   `analysis_limit`... `wal_hook` group are no-ops.
 - `ANALYZE` ignores its target (`MetadataCompiler.Compile(AnalyzeStmt)`
   passes only the schema name). `ATTACH` with a non-literal file name

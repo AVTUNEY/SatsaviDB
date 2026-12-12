@@ -25,7 +25,8 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   behave as the SELECT does on its own) and loops over the rows. Parameters inside the SELECT are copied into
   the nested statement (see `docs/modules/execution/opcodes.md`).
 - Row order: load values; DEFAULT for every column that is not a target (an explicit NULL stays NULL);
-  stored generated columns; column affinity; STRICT checks; rowid; NOT NULL and CHECK; foreign-key insert check; rowid conflict;
+  column affinity; STRICT checks; rowid; every generated column (after the rowid, so an expression over the
+  INTEGER PRIMARY KEY sees the new key); NOT NULL and CHECK; foreign-key insert check; rowid conflict;
   unique-index conflicts; BEFORE triggers; `Insert`; index inserts; RETURNING; AFTER triggers.
 - Column affinity (`ExprCompiler.EmitStorageAffinity`, `Opcode.Affinity` with P3 = 1) converts every value
   before constraints, triggers, the record and the index keys see it, with SQLite's rules

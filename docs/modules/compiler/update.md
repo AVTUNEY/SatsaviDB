@@ -18,8 +18,8 @@ tables, the scan loops and the two fast paths), `DmlCompiler.UpdateRow.cs` (`Upd
   (`'7'` and `8.0` are accepted), otherwise the statement halts with `datatype mismatch` (SQLITE_MISMATCH), NULL
   included, as SQLite does. The alias column of the new row is set to the new rowid.
 - Row body order (`UpdateRowCompilation.EmitRow`), following SQLite's `sqlite3Update`: read OLD (the alias
-  column is taken from the rowid, never from the record); evaluate SET; build NEW; new rowid; stored generated
-  columns; BEFORE triggers (then re-seek the old rowid and skip the row if a trigger deleted it); NOT NULL and
+  column is taken from the rowid, never from the record); evaluate SET; build NEW; new rowid; generated
+  columns (VIRTUAL ones are also computed for OLD and for REPLACE victims); BEFORE triggers (then re-seek the old rowid and skip the row if a trigger deleted it); NOT NULL and
   CHECK; STRICT type checks; rowid conflict; unique-index conflicts; foreign-key RESTRICT checks; re-seek; delete
   the old index entries; write the row; insert the new index entries; foreign-key child checks, actions and NO
   ACTION checks; AFTER triggers; RETURNING (with the new rowid).
