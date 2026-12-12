@@ -1,5 +1,6 @@
 using System.Buffers;
 using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Storage;
 
 namespace SatsaviDB.Execution;
 
@@ -15,7 +16,25 @@ internal sealed partial class VdbeExecutor
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = (op.P5 & VdbeOpFlags.TriggerStatement) != 0
             ? ExecuteTriggerProgramStatement(in op, aMem, connection)
             : ExecuteNestedActionStatement(in op, aMem, connection);
+        InvalidateCursorsAfterNestedStatement();
         failure?.Throw();
+    }
+
+    private void InvalidateCursorsAfterNestedStatement()
+    {
+        var cursors = _v.ApCsr;
+        for (int i = 0; i < cursors.Length; i++)
+        {
+            var cursor = cursors[i];
+            if (cursor?.PBtCursor == null)
+                continue;
+            if (cursor.PBtCursor.EState == CursorState.Valid)
+                cursor.PBtCursor.EState = CursorState.Invalid;
+            InvalidateCursorRowCache(cursor);
+            ClearRowidExistsCaches(cursor.PgnoRoot);
+        }
+
+        _v.CacheCtr++;
     }
 
     private System.Runtime.ExceptionServices.ExceptionDispatchInfo? ExecuteNestedActionStatement(in VdbeOp op,

@@ -69,6 +69,8 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   types, UPDATE triggers, foreign keys, generated columns and rowid moves therefore behave exactly like UPDATE.
   The write does not change `last_insert_rowid()`. Never give upsert its own row-write code again: the previous
   copy skipped constraints and triggers.
+- The ON CONFLICT target must be the rowid key or a unique index on the same columns (`CheckUpsertTarget`); a partial
+  index matches only when the target's WHERE is the index's WHERE. The target WHERE is never a run-time filter.
 - BEFORE INSERT triggers (`EmitBeforeTriggers`) run before the rowid is allocated and before any constraint or
   conflict check, so they fire for rows that are then ignored or turned into an update, and they may insert into
   the same table. They read a copy of the row in which a NULL rowid alias is -1.

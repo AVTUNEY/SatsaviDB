@@ -97,7 +97,7 @@ public sealed partial class SatsaviConnection : IDisposable
     public bool QueryOnly { get; internal set; }
     public bool ParserTrace { get; internal set; }
     public bool CaseSensitiveLike { get; internal set; }
-    public bool RecursiveTriggers { get; internal set; }
+    public bool RecursiveTriggers => Schema.RecursiveTriggers;
     public bool WritableSchema
     {
         get => Schema.WritableSchema;

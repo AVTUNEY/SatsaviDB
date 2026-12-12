@@ -26,6 +26,11 @@ Handlers test fields in a fixed order rather than switching on `ECurType`: `PVCu
 - Every movement of a B-tree cursor calls `InvalidateCursorRowCache` (`ARow = null`, `CacheStatus = uint.MaxValue`, clears cached payload rowid and persistent-index flags) and, in `ExecuteNext`, `_v.CacheCtr++`.
 - `ARowBuf` is the cursor-owned buffer for payloads read in `ExecuteColumn`; `ARow` may instead point at an ephemeral row, a rowid payload cache entry, or `ARowBuf`.
 - `ExecuteBtreeCursorOpen` and `ExecuteIndexCursorOpen` go through `OpenOrRewindBtreeCursor`. It rewinds the existing `PBtCursor` (`BTree.MoveToRootPub`) only when it belongs to the same `BTree`, root page, write flag and `KeyInfo`, is not faulted, and the B-tree's `Pager.ContentVersion` equals `BtCursorContentVersion` recorded when the cursor was opened. Otherwise it closes the old cursor into `Vdbe.CursorPool` and opens a new one. A `BtCursor` kept across a statement reset therefore never walks pages that changed after it was positioned.
+- After a nested statement (trigger body, foreign-key action) every B-tree cursor of the program is invalidated
+  (`InvalidateCursorsAfterNestedStatement`), because the nested write may have moved cells on its page. Code emitted
+  after `VCallStmt` must re-seek before it reads. `BTree.MoveToRoot` also drops the cursor's cached cell
+  (`HasCachedCellInfo`); keeping it made a re-sought cursor decode the old cell and return NULLs or skip the row
+  (`Sql/ReplaceAndBeforeUpdateDifferentialTests.cs`).
 - For `schema.table` names, `ResolveCursorBtree` picks `SatsaviConnection.GetAttachedBtree(schemaPrefix)` instead of `Vdbe.Btree`; the same open/rewind rule applies, so the cursor it replaces is closed.
 - `OpenIndex` uses the materialised `IndexInfo.Entries` (`UseMaterializedIndex`) only when the connection is not in a write transaction and `IndexInfo.StorageCurrent` is true; otherwise it seeks the persistent index B-tree natively. `ExecuteSeekGreaterOrEqual` switches to `PersistentIndexStore.LoadBounded` after 32 two-column integer seeks.
 - `NewRowid` on a table b-tree takes the connection's next-rowid cache (`SatsaviConnection.TryGetCachedNextRowid`),

@@ -171,8 +171,12 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.66 | Expressions differing only in string-literal case were merged (`v = 'a' AND v = 'A'`, GROUP BY, HAVING, aggregates, windows) | known-issues review | done (`ExpressionText`) |
 | W5.67 | `RAISE(IGNORE)` did not skip the row, `RAISE(ROLLBACK)` did not parse, RAISE reported codes 2/3 instead of 1811; WHEN re-evaluated per body statement | known-issues review | done |
 | W5.68 | DML on views: UPDATE wrote values into the wrong columns and looped forever on an empty view; INSERT ignored column lists and SELECT sources | known-issues review | done |
+| W5.71 | REPLACE did not run foreign-key ON DELETE actions or checks (orphaned children), nor DELETE triggers with `recursive_triggers` on | known-issues review | done |
+| W5.72 | A trigger that rewrote the row being updated left the outer cursor on a stale cell: later rows were skipped and columns read as NULL; changes made by BEFORE UPDATE triggers were overwritten | known-issues review | done |
+| W5.73 | Upsert accepted an ON CONFLICT target without a matching unique constraint; `NULL IN ()` returned NULL | known-issues review | done |
+| W5.74 | Parser gaps found by comparison: multi-word CAST types, `CREATE VIEW v(cols)`, parenthesized joins, aliases on DELETE and INSERT, several ON CONFLICT clauses, `group_concat(x ORDER BY y)`, CTE column lists over VALUES; invalid blob literals and `^` accepted | known-issues review | not started |
 | W5.69 | `COUNT(DISTINCT x)` with GROUP BY is about 3.4x slower than SQLite, a materialized plain CTE count about 3.5x, covering-index residual filter 2x (10k rows, 2026-12-12) | engine comparison | not started |
-| W5.70 | `tools/perf-summary.ps1` starts scenarios that need more rows than requested and discards every result when one fails | engine comparison | not started |
+| W5.70 | `tools/perf-summary.ps1` starts scenarios that need more rows than requested and discards every result when one fails | engine comparison | done (skips undersized scenarios, writes results as they arrive) |
 | W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | done (wave 2) |
 | W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | done (wave 2, ADR-0019: `satsavi_sequence`; main database only) |
 | W5.7 | A subquery that fails at run time returns partial results without an error | schema review | done (wave 2) |

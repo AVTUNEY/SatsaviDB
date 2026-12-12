@@ -40,6 +40,7 @@ internal static partial class DmlCompiler
             : null;
         CheckInsertValueCount(ins, targets, selectSql, schema);
 
+        CheckUpsertTarget(ins, table, schema);
         var insert = new InsertCompilation(ins, table, targets, b, schema);
         insert.OpenCursors();
 
@@ -125,6 +126,50 @@ internal static partial class DmlCompiler
 
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
+    }
+
+    private static bool HasUpsertTarget(InsertStmt ins) => ins.UpsertConflictCols is { Count: > 0 };
+
+    private static bool UpsertTargetIsRowid(InsertStmt ins, string keyName)
+        => ins.UpsertConflictCols!.Count == 1 &&
+           (SqlIdentifier.Equals(ins.UpsertConflictCols[0], keyName) || IsRowidName(ins.UpsertConflictCols[0]));
+
+    private static bool UpsertTargetIsIndex(InsertStmt ins, IndexInfo index)
+    {
+        var target = ins.UpsertConflictCols!;
+        if (!index.Unique || index.Columns.Count != target.Count)
+            return false;
+        foreach (string column in index.Columns)
+        {
+            if (!target.Exists(name => SqlIdentifier.Equals(name, column)))
+                return false;
+        }
+
+        return index.WhereExpr == null ||
+               (ins.UpsertConflictWhere != null && ExpressionText.Same(index.WhereExpr, ins.UpsertConflictWhere));
+    }
+
+    private static void CheckUpsertTarget(InsertStmt ins, TableInfo table, DatabaseSchema schema)
+    {
+        if (!HasUpsertTarget(ins))
+            return;
+        foreach (string column in ins.UpsertConflictCols!)
+        {
+            if (table.ColumnIndex(column) < 0 && (table.WithoutRowid || !IsRowidName(column)))
+                throw new SatsaviException($"no such column: {column}");
+        }
+
+        int rowidAlias = RowidAliasColumn(table);
+        if (!table.WithoutRowid &&
+            UpsertTargetIsRowid(ins, rowidAlias >= 0 ? table.Columns[rowidAlias].Name : "rowid"))
+            return;
+        foreach (var index in schema.IndexesForTable(table))
+        {
+            if (UpsertTargetIsIndex(ins, index))
+                return;
+        }
+
+        throw new SatsaviException("ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint");
     }
 
     private static string QualifiedTableName(string? schemaName, string tableName)

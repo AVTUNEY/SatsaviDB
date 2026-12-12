@@ -33,6 +33,7 @@ internal static partial class DmlCompiler
         private readonly int _tableCursor;
         private readonly IReadOnlyList<IndexInfo>? _sharedIndexes;
         private readonly int _indexCursorBase;
+        private readonly ReplacedRowEmitter? _replacedRows;
         private int _oldBase;
         private int _newBase;
         private int _valueBase;
@@ -70,6 +71,11 @@ internal static partial class DmlCompiler
             _hasBeforeTriggers = schema.TriggersForTable(table, TriggerEvent.Update, TriggerTiming.Before,
                 updatedColumns).Any();
             SelectIndexes();
+            if (DeletesConflictingRows)
+            {
+                _replacedRows = new ReplacedRowEmitter(table, upd.Table, b, ctx, schema, _tableCursor,
+                    (rowBase, rowidReg) => EmitIndexWrites(Opcode.IdxDelete, rowBase, rowidReg, maintainedOnly: false));
+            }
         }
 
         private int IndexCursor(int openIndex)
@@ -87,7 +93,10 @@ internal static partial class DmlCompiler
 
         internal bool MovesRows => _rowidSet >= 0;
 
-        internal bool NeedsTwoPass => MovesRows || DeletesConflictingRows;
+        internal bool NeedsTwoPass => MovesRows || DeletesConflictingRows || RunsNestedStatements;
+
+        private bool RunsNestedStatements
+            => _foreignKeys != null || _schema.HasTriggerForTable(_table, TriggerEvent.Update);
 
         internal int OpenIndexCount => _openIndexes.Count;
 
@@ -244,7 +253,11 @@ internal static partial class DmlCompiler
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.Before, _schema, _b, skipLabel,
                 newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns);
             if (_hasBeforeTriggers)
+            {
                 _b.AddOp3(Opcode.NotExists, _tableCursor, skipLabel, _oldRowid);
+                EmitReloadOfUnassignedColumns();
+            }
+
             EmitNotNullAndCheckConstraints(skipLabel);
             if (_table.IsStrict)
                 EmitStrictTypeChecks(_table, _newBase, _b);
@@ -255,7 +268,7 @@ internal static partial class DmlCompiler
             if (MovesRows || DeletesConflictingRows)
                 _b.AddOp3(Opcode.NotExists, _tableCursor, skipLabel, _oldRowid);
 
-            EmitIndexWrites(Opcode.IdxDelete, _oldBase, _oldRowid, maintainedOnly: true);
+            EmitIndexWrites(Opcode.IdxDelete, EmitCurrentRowForIndexDeletes(), _oldRowid, maintainedOnly: true);
             EmitStoredRecord(_table, _newBase, _columnCount, _record, _ctx);
             EmitTableWrite();
             EmitIndexWrites(Opcode.IdxInsert, _newBase, _newRowid, maintainedOnly: true);
@@ -266,6 +279,7 @@ internal static partial class DmlCompiler
                 _foreignKeys.EmitParentActions(_table, _oldBase, _newBase, onDelete: false, _foreignKeyColumns);
                 _foreignKeys.EmitParentRestrictChecks(_table, _oldBase, _newBase, restrictOnly: false, onDelete: false,
                     _foreignKeyColumns);
+                _replacedRows?.EmitNoActionChecks(_newBase);
             }
 
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.After, _schema, _b, skipLabel,
@@ -334,6 +348,7 @@ internal static partial class DmlCompiler
                 return;
 
             int noConflict = _b.MakeLabel();
+            var replacedRow = _replacedRows?.BeginSite();
             _b.AddOp3(Opcode.Eq, _newRowid, noConflict, _oldRowid);
             _b.AddOp3(Opcode.NotExists, _tableCursor, noConflict, _newRowid);
             if (Mode == ConflictClause.Ignore)
@@ -342,7 +357,7 @@ internal static partial class DmlCompiler
             }
             else if (Mode == ConflictClause.Replace)
             {
-                EmitDeleteCurrentRow(_newRowid);
+                _replacedRows!.EmitDelete(replacedRow!.Value, _newRowid);
             }
             else
             {
@@ -366,6 +381,7 @@ internal static partial class DmlCompiler
                     continue;
 
                 int keyCount = index.Columns.Count;
+                var replacedRow = _replacedRows?.BeginSite();
                 int notInIndex = EmitSkipUnlessRowInIndex(index, _newBase, _ctx, _table, _upd.Table);
                 int keyReg = EmitIndexKeyFromRow(index, _newBase, _columnCount, _newRowid, _ctx, _table, _upd.Table);
                 int conflict = _b.MakeLabel();
@@ -382,7 +398,7 @@ internal static partial class DmlCompiler
                 else if (Mode == ConflictClause.Replace)
                 {
                     _b.AddOp3(Opcode.NotExists, _tableCursor, next, keyReg + keyCount);
-                    EmitDeleteCurrentRow(keyReg + keyCount);
+                    _replacedRows!.EmitDelete(replacedRow!.Value, keyReg + keyCount);
                 }
                 else
                 {
@@ -396,23 +412,34 @@ internal static partial class DmlCompiler
             }
         }
 
-        private void EmitDeleteCurrentRow(int rowidReg)
+        private void EmitReloadOfUnassignedColumns()
         {
-            int victimBase = _ctx.AllocTemp(Math.Max(_columnCount, 1));
-            int victimRowid = _ctx.AllocTemp();
-            _b.AddOp2(Opcode.SCopy, rowidReg, victimRowid);
-            for (int ci = 0; ci < _columnCount; ci++)
+            for (int i = 0; i < _columnCount; i++)
             {
-                if (ci == _rowidAlias)
-                    _b.AddOp2(Opcode.SCopy, victimRowid, victimBase + ci);
-                else
-                    ExprCompiler.EmitTableColumnRead(_b, _tableCursor, ci, _table, victimBase + ci);
+                if (i != _rowidAlias && Array.IndexOf(_setColumns, i) < 0 && !_table.Columns[i].IsGenerated)
+                    ExprCompiler.EmitTableColumnRead(_b, _tableCursor, i, _table, _newBase + i);
             }
 
-            EmitGeneratedColumns(_table, victimBase, _upd.Table, _ctx, virtualOnly: true);
+            EmitGeneratedColumns(_table, _newBase, _upd.Table, _ctx, virtualOnly: false);
+            ExprCompiler.EmitStorageAffinity(_b, _table, _newBase, _columnCount);
+        }
 
-            EmitIndexWrites(Opcode.IdxDelete, victimBase, victimRowid, maintainedOnly: false);
-            int delete = _b.AddOp2(Opcode.Delete, _tableCursor, 0);
+        private int EmitCurrentRowForIndexDeletes()
+        {
+            if (!_hasBeforeTriggers && _replacedRows is not { RunsNestedStatements: true })
+                return _oldBase;
+
+            int currentBase = _ctx.AllocTemp(Math.Max(_columnCount, 1));
+            for (int i = 0; i < _columnCount; i++)
+            {
+                if (i == _rowidAlias)
+                    _b.AddOp2(Opcode.SCopy, _oldRowid, currentBase + i);
+                else
+                    ExprCompiler.EmitTableColumnRead(_b, _tableCursor, i, _table, currentBase + i);
+            }
+
+            EmitGeneratedColumns(_table, currentBase, _upd.Table, _ctx, virtualOnly: true);
+            return currentBase;
         }
 
         private void EmitTableWrite()

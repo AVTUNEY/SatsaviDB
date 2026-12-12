@@ -58,6 +58,7 @@ internal sealed partial class BTree
         for (int i = 0; i < cur.IPage; i++) ReleasePage(cur.ApPage[i]);
         cur.IPage = -1;
         cur.Ix = 0;
+        cur.HasCachedCellInfo = false;
 
         if (cur.PgnoRoot == 0)
         {

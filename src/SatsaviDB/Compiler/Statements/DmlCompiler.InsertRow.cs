@@ -25,6 +25,7 @@ internal static partial class DmlCompiler
         private readonly TableInfo? _sequence;
         private readonly int _sequenceNameReg;
         private readonly int _sequenceRowidReg;
+        private readonly ReplacedRowEmitter? _replacedRows;
 
         internal InsertCompilation(InsertStmt ins, TableInfo table, List<int> targets, VdbeBuilder b, DatabaseSchema schema)
         {
@@ -44,6 +45,12 @@ internal static partial class DmlCompiler
             _recordReg = Context.AllocTemp();
             _explicitRowidReg = Context.AllocTemp();
             _existingRowidReg = Context.AllocTemp();
+            if (ins.OnConflict == ConflictClause.Replace && !table.IsFts5 && !table.IsRTree)
+            {
+                _replacedRows = new ReplacedRowEmitter(table, ins.Table, b, Context, schema, InsertTableCursor,
+                    (rowBase, rowidReg) => EmitIndexWrites(Opcode.IdxDelete, rowBase, rowidReg));
+            }
+
             if (table.Autoincrement && _rowidAlias >= 0)
             {
                 _sequence = AutoincrementSequence.Find(schema);
@@ -167,6 +174,7 @@ internal static partial class DmlCompiler
             EmitIndexWrites(Opcode.IdxInsert, _baseReg, _rowidReg);
             if (_schema.ForeignKeysEnabled && _table.ForeignKeys.Count > 0)
                 new ForeignKeyEmitter(_b, Context, _schema).EmitChildChecks(_table, _baseReg, null);
+            _replacedRows?.EmitNoActionChecks(_baseReg);
             if (_ins.Returning is { Count: > 0 })
                 EmitReturningFromRegs(_ins.Returning, _baseReg, _columnCount, _rowidReg, _table, Context, _b);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.After, _schema, _b, rowDone,
@@ -294,32 +302,11 @@ internal static partial class DmlCompiler
             _ => ConstraintAction.Abort,
         };
 
-        private bool UpsertCovers(IReadOnlyList<string> columns)
-        {
-            if (!HasUpsert)
-                return false;
-            var target = _ins.UpsertConflictCols;
-            if (target == null || target.Count == 0)
-                return true;
-            if (target.Count != columns.Count)
-                return false;
-            foreach (string column in columns)
-            {
-                bool found = false;
-                foreach (string name in target)
-                {
-                    if (SqlIdentifier.Equals(name, column))
-                    {
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found)
-                    return false;
-            }
+        private bool UpsertCoversRowid(string keyName)
+            => HasUpsert && (!HasUpsertTarget(_ins) || UpsertTargetIsRowid(_ins, keyName));
 
-            return true;
-        }
+        private bool UpsertCovers(IndexInfo index)
+            => HasUpsert && (!HasUpsertTarget(_ins) || UpsertTargetIsIndex(_ins, index));
 
         private void EmitPrimaryKeyConflict(int rowDone, int upsertLabel)
         {
@@ -328,8 +315,9 @@ internal static partial class DmlCompiler
 
             string keyName = _rowidAlias >= 0 ? _table.Columns[_rowidAlias].Name : "rowid";
             int noConflict = _b.MakeLabel();
+            var replacedRow = _replacedRows?.BeginSite();
             _b.AddOp3(Opcode.NotFound, InsertTableCursor, noConflict, _rowidReg);
-            if (UpsertCovers(new[] { keyName }))
+            if (UpsertCoversRowid(keyName))
             {
                 if (_ins.UpsertDoNothing)
                 {
@@ -347,7 +335,7 @@ internal static partial class DmlCompiler
             }
             else if (Mode == ConflictClause.Replace)
             {
-                EmitDeleteCurrentRow(_rowidReg);
+                _replacedRows!.EmitDelete(replacedRow!.Value, _rowidReg);
             }
             else
             {
@@ -364,11 +352,12 @@ internal static partial class DmlCompiler
                 var index = Indexes[i];
                 if (!index.Unique)
                     continue;
-                bool covered = UpsertCovers(index.Columns);
+                bool covered = UpsertCovers(index);
                 if (!covered && Mode is not (ConflictClause.Ignore or ConflictClause.Replace or ConflictClause.Fail or ConflictClause.Rollback))
                     continue;
 
                 int keyCount = index.Columns.Count;
+                var replacedRow = _replacedRows?.BeginSite();
                 int notInIndex = EmitSkipUnlessRowInIndex(index, _baseReg, Context, _table, _ins.Table);
                 int keyReg = EmitIndexKeyFromRow(index, _baseReg, _columnCount, _rowidReg, Context, _table, _ins.Table);
                 int conflict = _b.MakeLabel();
@@ -393,7 +382,7 @@ internal static partial class DmlCompiler
                 else if (Mode == ConflictClause.Replace)
                 {
                     _b.AddOp3(Opcode.NotExists, InsertTableCursor, next, keyReg + keyCount);
-                    EmitDeleteCurrentRow(keyReg + keyCount);
+                    _replacedRows!.EmitDelete(replacedRow!.Value, keyReg + keyCount);
                 }
                 else
                 {
@@ -406,29 +395,6 @@ internal static partial class DmlCompiler
             }
         }
 
-        private void EmitDeleteCurrentRow(int rowidReg)
-        {
-            int oldBase = Context.AllocTemp(_columnCount);
-            int oldRowid = Context.AllocTemp();
-            _b.AddOp2(Opcode.SCopy, rowidReg, oldRowid);
-            EmitStoredRowRead(oldBase, oldRowid);
-            EmitIndexWrites(Opcode.IdxDelete, oldBase, oldRowid);
-            int delete = _b.AddOp2(Opcode.Delete, InsertTableCursor, 0);
-        }
-
-        private void EmitStoredRowRead(int baseReg, int rowidReg)
-        {
-            for (int i = 0; i < _table.Columns.Count; i++)
-            {
-                if (i == _rowidAlias)
-                    _b.AddOp2(Opcode.SCopy, rowidReg, baseReg + i);
-                else
-                    ExprCompiler.EmitTableColumnRead(_b, InsertTableCursor, i, _table, baseReg + i);
-            }
-
-            EmitGeneratedColumns(_table, baseReg, _ins.Table, Context, virtualOnly: true);
-        }
-
         private void EmitIndexWrites(Opcode opcode, int baseReg, int rowidReg)
         {
             for (int i = 0; i < Indexes.Count; i++)
@@ -438,7 +404,6 @@ internal static partial class DmlCompiler
         private void EmitUpsertUpdate(int rowDone)
         {
             _b.AddOp3(Opcode.NotExists, InsertTableCursor, rowDone, _existingRowidReg);
-            EmitSkipUnlessTrue(_ins.UpsertConflictWhere, Context, rowDone);
             var excludedCtx = new CompileContext(Context)
             {
                 RowBaseReg = _baseReg,

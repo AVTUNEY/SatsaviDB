@@ -19,6 +19,7 @@ internal class DatabaseSchema
 
     public int SchemaVersion { get; private set; }
     public bool ForeignKeysEnabled { get; set; }
+    public bool RecursiveTriggers { get; set; }
     public bool WritableSchema { get; set; }
     public int StatisticsVersion { get; private set; }
 

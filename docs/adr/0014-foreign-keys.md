@@ -43,6 +43,7 @@ returned nothing (an empty table filter skipped every table) and at most one row
 - NO ACTION is checked per row after the row's actions, not once at the end of the statement: a statement that
   removes a referenced parent and the referencing child in a later row still fails where SQLite succeeds.
 - Parent-key comparisons do not apply the parent column's affinity or collation.
-- Actions on rows removed by `INSERT OR REPLACE` and by UPSERT are not run.
+- Rows removed by REPLACE run the same RESTRICT checks and ON DELETE actions as DELETE; their NO ACTION checks run
+  after the new row is written, so a replacement that keeps the key passes (`ReplacedRowEmitter`).
 - A nested action statement is compiled per parent row (trigger bodies bake OLD/NEW values in as literals), so
   cascades over many rows are slow.

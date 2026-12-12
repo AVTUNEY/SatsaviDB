@@ -178,6 +178,14 @@ public sealed partial class SatsaviConnection
         ClearQueryPlanCache();
     }
 
+    internal void SetRecursiveTriggers(bool enabled)
+    {
+        if (Schema.RecursiveTriggers == enabled)
+            return;
+        Schema.RecursiveTriggers = enabled;
+        ClearQueryPlanCache();
+    }
+
     internal void NoteSchemaChanged()
     {
         if (InExplicitTransaction || _currentTransaction?.IsActive == true)

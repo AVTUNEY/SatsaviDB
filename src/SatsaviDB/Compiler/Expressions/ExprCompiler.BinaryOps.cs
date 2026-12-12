@@ -562,6 +562,12 @@ internal static partial class ExprCompiler
         var args = expr.Args!;
         var b = ctx.Builder;
         int nVals = args.Count - 1;
+        if (nVals == 0)
+        {
+            b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
+            return;
+        }
+
         bool allConst = nVals >= 4 && !InListNeedsCollation(expr, ctx);
         if (allConst)
         {

@@ -217,8 +217,6 @@ from SQLite.
 - `MATCH` on a non-FTS operand compiles to constant 1 (observed
   `'a' MATCH 'b'` -> 1). Unknown binary operators (e.g. `^`) and unknown
   `ExprKind`s compile to NULL.
-- `NULL IN ()` returns NULL (observed; SQLite 0): the empty list still
-  takes the `IsNull lhs` path. Non-NULL `x IN ()` correctly returns 0.
 - Blob literals with invalid hex decode to zero nibbles (`CharToHex`
   default 0); odd lengths are left-padded.
 - `ExprKind.Star` outside COUNT compiles to NULL. In a result list the

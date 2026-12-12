@@ -32,8 +32,13 @@ tables, the scan loops and the two fast paths), `DmlCompiler.UpdateRow.cs` (`Upd
   IGNORE/REPLACE/FAIL/ROLLBACK; an entry that belongs to the row being updated is not a conflict. ABORT relies on
   `IdxInsert` raising the failure. NOT NULL under IGNORE skips the row, under REPLACE stores the column DEFAULT;
   CHECK under IGNORE skips the row.
-- Two-pass execution (`UpdateRowCompilation.NeedsTwoPass`): a statement that moves rows, or REPLACE that can delete
-  other rows, first collects the target rowids (`RowidListAdd`; the WHERE is evaluated in that pass) and then
+- BEFORE triggers may change the row: after re-seeking it, `EmitReloadOfUnassignedColumns` reloads every column the
+  statement does not assign, and index deletes read the row as it is stored now (`EmitCurrentRowForIndexDeletes`), not
+  OLD. Deleting index entries by OLD values after a nested write corrupts the index.
+- Rows removed by REPLACE (INSERT and UPDATE) go through `ReplacedRowEmitter`: foreign-key RESTRICT checks, actions and
+  NO ACTION checks as for DELETE, and DELETE triggers when `recursive_triggers` is on.
+- Two-pass execution (`UpdateRowCompilation.NeedsTwoPass`): a statement that moves rows, REPLACE that can delete
+  other rows, or a table with UPDATE triggers or foreign keys (nested statements may change the scanned table), first collects the target rowids (`RowidListAdd`; the WHERE is evaluated in that pass) and then
   updates each one after `SeekRowid`, skipping rowids that no longer exist. A moved row is therefore never visited
   twice, and the scan cursor is never stepped after a delete. `UPDATE ... FROM` collects `(rowid, SET values)` per
   target row in sorter 201 instead, because the SET values depend on the FROM row. Index scans collect first also
@@ -72,9 +77,7 @@ the stale record value for legacy rows (`Sql/RowidAliasFastPathTests.cs`).
 
 ## Known issues and risks
 
-- REPLACE deletions do not fire DELETE triggers and do not run foreign-key actions for the deleted row (SQLite runs
-  the FK actions, and the triggers when `recursive_triggers` is on).
-- With BEFORE triggers the unchanged columns of NEW are not reloaded after the trigger (SQLite reloads them).
+- `UPDATE ... ORDER BY`/`FROM` on a view is not applied; INSTEAD OF triggers see every matching view row.
 
 ## Tests
 

@@ -422,6 +422,12 @@ internal static partial class ExprCompiler
                 {
 
                     int nVals = expr.Args!.Count - 1;
+                    if (nVals == 0)
+                    {
+                        b.AddOp2(Opcode.Integer, expr.Negated ? 1 : 0, targetReg);
+                        break;
+                    }
+
                     bool allConst = nVals >= 4 && !InListNeedsCollation(expr, ctx);
                     if (allConst)
                     {
