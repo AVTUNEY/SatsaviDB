@@ -22,7 +22,7 @@ internal static partial class PhysicalSelectCompiler
         if (groups.Count == 0 || !NeedsWindowSplit(select, groups.Count) || !CanSplitWindowSpecs(select))
             return;
 
-        var columns = ExpandSplitResultColumns(select, schema);
+        var columns = ExpandStarColumns(select, schema, select.Ctes);
         if (columns == null)
             return;
 
@@ -196,7 +196,7 @@ internal static partial class PhysicalSelectCompiler
             {
                 text.Append(StatementSerializer.ExprToSql(item.Expr))
                     .Append(item.Desc ? " DESC" : "")
-                    .Append(item.NullsLast ? " NULLS LAST," : ",");
+                    .Append(item.ReversesNulls ? " NULLS REVERSED," : ",");
             }
         }
         return text.ToString();
@@ -264,7 +264,11 @@ internal static partial class PhysicalSelectCompiler
         return ContainsSubquery(over.FrameStartOffset) || ContainsSubquery(over.FrameEndOffset);
     }
 
-    private static List<ResultColumn>? ExpandSplitResultColumns(Select select, DatabaseSchema schema)
+    internal static bool HasStarColumn(List<ResultColumn> columns)
+        => columns.Exists(static column => column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star);
+
+    internal static List<ResultColumn>? ExpandStarColumns(
+        Select select, DatabaseSchema schema, IReadOnlyList<CteDefinition>? ctes)
     {
         var columns = new List<ResultColumn>(select.Columns.Count);
         foreach (var column in select.Columns)
@@ -285,7 +289,7 @@ internal static partial class PhysicalSelectCompiler
                 string? sourceName = item.Alias ?? item.TableName ?? item.FuncName;
                 if (qualifier != null && !SqlIdentifier.Equals(sourceName, qualifier))
                     continue;
-                var names = DerivedTableColumns.SourceColumns(item, schema, select.Ctes);
+                var names = DerivedTableColumns.SourceColumns(item, schema, ctes);
                 if (names == null || sourceName == null)
                     return null;
                 foreach (var name in names)

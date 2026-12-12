@@ -111,7 +111,7 @@ internal sealed partial class NameResolver
             if (column.Expression != null && !column.IsStar)
                 ResolveExpr(column.Expression, scope, allowAliases: false);
             if (column.Alias != null)
-                scope.Aliases.Add(column.Alias);
+                scope.Aliases.TryAdd(column.Alias, column.Expression);
         }
 
         ResolveExpr(select.Where, scope, allowAliases: true);
@@ -648,8 +648,12 @@ internal sealed partial class NameResolver
             }
             if (matches == 1 || open || (rowidSource && IsRowidAlias(name)))
                 return;
-            if (allowAliases && current == scope && current.Aliases.Contains(name))
+            if (allowAliases && current == scope && current.Aliases.TryGetValue(name, out Expr? aliased))
+            {
+                if (aliased != null)
+                    ReplaceAlias(expr, aliased);
                 return;
+            }
         }
 
         if (!_reportErrors)
@@ -664,6 +668,13 @@ internal sealed partial class NameResolver
         }
 
         throw NoSuchColumn(name);
+    }
+
+    private static void ReplaceAlias(Expr reference, Expr aliased)
+    {
+        string? collation = reference.Collation;
+        reference.ReplaceWith(AstCloner.Clone(aliased));
+        reference.Collation = collation ?? reference.Collation;
     }
 
     private static void QualifyCoalescedReference(Expr expr, Source right, string name)
@@ -706,7 +717,7 @@ internal sealed partial class NameResolver
     }
 
     private static bool IsBareAliasReference(Expr expr, Scope scope)
-        => expr.Kind == ExprKind.Column && expr.TableName == null && expr.Name != null && scope.Aliases.Contains(expr.Name);
+        => expr.Kind == ExprKind.Column && expr.TableName == null && expr.Name != null && scope.Aliases.ContainsKey(expr.Name);
 
     private static bool IsRowidAlias(string name)
         => SqlIdentifier.Equals(name, "rowid") ||
@@ -726,7 +737,7 @@ internal sealed partial class NameResolver
 
         public List<Source> Sources { get; } = new();
 
-        public HashSet<string> Aliases { get; } = new(SqlIdentifier.Comparer);
+        public Dictionary<string, Expr?> Aliases { get; } = new(SqlIdentifier.Comparer);
 
         public Dictionary<string, CteDefinition> Ctes { get; } = new(SqlIdentifier.Comparer);
 

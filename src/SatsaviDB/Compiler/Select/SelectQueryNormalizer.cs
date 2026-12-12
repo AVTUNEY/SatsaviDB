@@ -20,7 +20,7 @@ internal static class SelectNormalizer
 
     public static void ResolveOrdinalsOverStar(Select select, DatabaseSchema schema)
     {
-        if (select.OrderBy == null || select.Prior != null || !HasOrdinal(select.OrderBy) || !HasStar(select.Columns))
+        if (select.OrderBy == null || select.Prior != null || !HasOrdinal(select.OrderBy) || !PhysicalSelectCompiler.HasStarColumn(select.Columns))
             return;
 
         var outputs = new List<Expr>();
@@ -58,6 +58,8 @@ internal static class SelectNormalizer
             if (item.Expr.Kind == ExprKind.Lit_Int && item.Expr.IntVal >= 1 && item.Expr.IntVal <= outputs.Count)
                 item.Expr = outputs[(int)item.Expr.IntVal - 1];
         }
+
+        NullsOrdering.Expand(select);
     }
 
     private static bool HasOrdinal(List<OrderByItem> orderBy)
@@ -68,11 +70,4 @@ internal static class SelectNormalizer
         return false;
     }
 
-    private static bool HasStar(List<ResultColumn> columns)
-    {
-        foreach (var column in columns)
-            if (column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star)
-                return true;
-        return false;
-    }
 }

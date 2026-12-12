@@ -754,6 +754,7 @@ internal static class StatementSerializer
             if (i > 0) sb.Append(", ");
             AppendExpr(sb, items[i].Expr);
             if (items[i].Desc) sb.Append(" DESC");
+            if (items[i].NullsFirst) sb.Append(" NULLS FIRST");
             if (items[i].NullsLast) sb.Append(" NULLS LAST");
         }
     }

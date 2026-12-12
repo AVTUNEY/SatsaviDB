@@ -83,6 +83,7 @@ internal sealed partial class Parser
             sel = right;
         }
 
+        NullsOrdering.Expand(sel);
         return sel;
     }
 
@@ -445,8 +446,15 @@ internal sealed partial class Parser
 
             if (_tok.TryConsume(TokenType.Nulls))
             {
-                if (_tok.TryConsume(TokenType.Last2)) item.NullsLast = true;
-                else _tok.TryConsume(TokenType.First);
+                if (_tok.TryConsume(TokenType.Last2))
+                {
+                    item.NullsLast = !item.Desc;
+                }
+                else
+                {
+                    _tok.Expect(TokenType.First);
+                    item.NullsFirst = item.Desc;
+                }
             }
             list.Add(item);
         } while (_tok.TryConsume(TokenType.Comma));

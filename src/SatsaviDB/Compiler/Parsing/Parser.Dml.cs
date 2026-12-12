@@ -219,7 +219,7 @@ internal sealed partial class Parser
         {
             _tok.Next();
             _tok.Expect(TokenType.By);
-            stmt.OrderBy = ParseOrderByList();
+            stmt.OrderBy = NullsOrdering.Expand(ParseOrderByList(), []);
             CheckColumnCount(stmt.OrderBy.Count);
         }
 
@@ -255,7 +255,7 @@ internal sealed partial class Parser
         {
             _tok.Next();
             _tok.Expect(TokenType.By);
-            stmt.OrderBy = ParseOrderByList();
+            stmt.OrderBy = NullsOrdering.Expand(ParseOrderByList(), []);
             CheckColumnCount(stmt.OrderBy.Count);
         }
 

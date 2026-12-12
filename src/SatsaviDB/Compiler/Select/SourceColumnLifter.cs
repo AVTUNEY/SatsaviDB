@@ -195,6 +195,7 @@ internal sealed class SourceColumnLifter
                 {
                     Expr = Rewrite(item.Expr, replacements),
                     Desc = item.Desc,
+                    NullsFirst = item.NullsFirst,
                     NullsLast = item.NullsLast,
                 });
             }

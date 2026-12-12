@@ -941,6 +941,7 @@ internal static class QueryOptimizer
             {
                 Expr = CloneExpr(o.Expr),
                 Desc = o.Desc,
+                NullsFirst = o.NullsFirst,
                 NullsLast = o.NullsLast
             }).ToList(),
             Limit = select.Limit == null ? null : CloneExpr(select.Limit),
@@ -1726,6 +1727,7 @@ internal static class QueryOptimizer
             {
                 Expr = RewriteExprWithDerivedMap(item.Expr, derivedAlias, outputMap, allowUnqualified)!,
                 Desc = item.Desc,
+                NullsFirst = item.NullsFirst,
                 NullsLast = item.NullsLast
             });
         }
