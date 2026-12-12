@@ -105,7 +105,7 @@ internal static partial class ExprCompiler
             return e.OuterCollation;
         if (e.Kind != ExprKind.Column)
             return null;
-        var info = ctx.ResolveColumnFull(e.TableName, e.Name ?? "").colInfo;
+        ColumnInfo? info = ReadColumn(e, ctx);
         return info == null ? null : info.Collation ?? "BINARY";
     }
 
@@ -837,9 +837,12 @@ internal static partial class ExprCompiler
         e = CollatedOperand(e);
         if (e.Collation != null) return e.Collation;
         if (e.Kind == ExprKind.Column)
-            return ctx.ResolveColumnFull(e.TableName, e.Name ?? "").colInfo?.Collation;
+            return ReadColumn(e, ctx)?.Collation;
         return null;
     }
+
+    private static ColumnInfo? ReadColumn(Expr e, CompileContext ctx)
+        => TriggerRowColumn(e, ctx) ?? ctx.ResolveColumnFull(e.TableName, e.Name ?? "").colInfo;
 
     internal static string? GetOrderByCollation(Expr e, CompileContext ctx) => GetCollation(e, ctx);
 

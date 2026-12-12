@@ -9,6 +9,7 @@ Exit code 1 means at least one difference. A seed stops at its first difference,
 When a BEFORE trigger changes its own table SQLite does not define the result, and only integrity checks are compared.
 Known SQLite defects are avoided: NOT IN over a DESC index with NULLs, REPLACE into a child with ON DELETE SET NULL, and
 rows kept after "datatype mismatch", and SET NULL together with triggers on the same tables.
+Foreign keys are not switched on over rows that already violate them, because SQLite then offsets old against new violations.
 Statements whose result depends on the order in which rows are visited are avoided or only checked for integrity.
 total_changes() and last_insert_rowid() are not compared once a statement failed: SQLite leaves them where its program stopped.
 """
@@ -78,7 +79,8 @@ class Generator:
         return f"{column} {self.pick('', 'NOT ')}IN (SELECT {self.pick(*other.columns)} FROM {other.name})"
 
     def create(self):
-        self.setup += [f"PRAGMA foreign_keys = {self.pick(0, 1, 1)}", f"PRAGMA recursive_triggers = {self.pick(0, 0, 1)}"]
+        self.foreign_keys = self.pick(0, 1, 1)
+        self.setup += [f"PRAGMA foreign_keys = {self.foreign_keys}", f"PRAGMA recursive_triggers = {self.pick(0, 0, 1)}"]
         parent_key = self.pick("", " NOT NULL")
         self.setup.append(
             f"CREATE TABLE p(id INTEGER PRIMARY KEY{self.pick('', ' AUTOINCREMENT')}, k INTEGER{parent_key} UNIQUE, "
@@ -137,6 +139,7 @@ class Generator:
             self.undefined |= other is table and (timing == "BEFORE" or table.name == "w")
             body.append(f"DELETE FROM {other.name} WHERE {self.pick(*other.columns)} = {row}.{self.pick(*table.columns)} AND {self.condition(other, 2)};")
         if self.chance(.12):
+            self.undefined |= table.name == "w"
             body.append(f"SELECT RAISE({self.pick('ABORT', 'FAIL', 'ROLLBACK')}, 'stopped') WHERE {row}.{self.pick(*table.columns)} = {self.random.randint(0, 8)};")
         if timing == "BEFORE" and self.chance(.12):
             body.append(f"SELECT RAISE(IGNORE) WHERE {row}.{self.pick(*table.columns)} = {self.random.randint(0, 8)};")
@@ -237,7 +240,7 @@ class Generator:
         if kind < .3: return self.create_index(table)
         if kind < .5: return f"DROP INDEX IF EXISTS i{self.random.randint(1, max(1, self.indexes))}"
         if kind < .62: return self.pick("REINDEX", "ANALYZE", "VACUUM")
-        if kind < .72: return f"PRAGMA foreign_keys = {self.pick(0, 1)}"
+        if kind < .72: return f"PRAGMA foreign_keys = {self.foreign_keys}"
         if kind < .82 and table.name != "g" and self.added < 2:
             self.added += 1
             column = f"extra{self.added}"

@@ -41,6 +41,8 @@ returned nothing (an empty table filter skipped every table) and at most one row
 
 - Existing callers that relied on enforcement without enabling the pragma lose it; `ForeignKeyTests` now enables
   it explicitly.
+- SQLite counts violations, so removing an orphan that existed before enforcement was enabled can hide a new one in
+  the same statement or transaction. Here every recorded key is checked, and the new violation is reported.
 - Parent-key comparisons do not apply the parent column's affinity or collation.
 - Rows removed by REPLACE run the same RESTRICT checks and ON DELETE actions as DELETE; their NO ACTION checks run
   after the new row is written, so a replacement that keeps the key passes (`ReplacedRowEmitter`).

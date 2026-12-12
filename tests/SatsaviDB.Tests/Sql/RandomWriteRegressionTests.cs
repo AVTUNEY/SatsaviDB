@@ -187,4 +187,12 @@ public sealed class RandomWriteRegressionTests
         => Same(
             "PRAGMA foreign_keys = 0", "CREATE TABLE p(id INTEGER PRIMARY KEY)", "CREATE TABLE w(x REFERENCES p(id), PRIMARY KEY (x)) WITHOUT ROWID",
             "INSERT INTO w VALUES (1)", "PRAGMA foreign_key_check", "SELECT rowid FROM w", "PRAGMA integrity_check");
+
+    [Fact]
+    public void TriggerRows_KeepTheCollationOfTheirColumns()
+        => Same(
+            "CREATE TABLE p(id INTEGER PRIMARY KEY, s TEXT COLLATE NOCASE)", "CREATE TABLE log(e)",
+            "CREATE TRIGGER pi AFTER INSERT ON p WHEN new.s IS NOT 'B' BEGIN INSERT INTO log VALUES (new.s = 'A'); INSERT INTO log SELECT new.s = 'A' COLLATE BINARY; " +
+            "INSERT INTO log SELECT id FROM p WHERE 'A' = new.s AND new.s IN ('A') AND new.s BETWEEN 'A' AND 'A' AND s = new.s; END",
+            "INSERT INTO p VALUES (1, 'a'), (2, 'b'), (3, 'c')", "SELECT * FROM log");
 }
