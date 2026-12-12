@@ -43,6 +43,27 @@ public sealed class WalCrossConnectionRefreshTests : IDisposable
         Assert.Equal("400", DbHelper.Scalar(observer, "SELECT count(*) FROM t"));
     }
 
+    [Theory]
+    [InlineData("wal")]
+    [InlineData("delete")]
+    public void Prepare_AfterAnotherConnectionCreatedATable_SeesTheTable(string journalMode)
+    {
+        using SatsaviConnection creator = DbHelper.OpenFile(_path);
+        Assert.Equal(journalMode, DbHelper.Scalar(creator, $"PRAGMA journal_mode={journalMode}"));
+        DbHelper.Exec(creator, "CREATE TABLE first(x)");
+
+        using SatsaviConnection other = DbHelper.OpenFile(_path);
+        Assert.Equal("0", DbHelper.Scalar(other, "SELECT count(*) FROM first"));
+
+        DbHelper.Exec(creator, "CREATE TABLE second(x)");
+        DbHelper.Exec(creator, "INSERT INTO second VALUES(7)");
+
+        using SatsaviCommand command = other.CreateCommand();
+        command.CommandText = "SELECT x FROM second";
+        command.Prepare();
+        Assert.Equal(7L, command.ExecuteScalar());
+    }
+
     private SatsaviConnection OpenWalWriter()
     {
         SatsaviConnection writer = DbHelper.OpenFile(_path);

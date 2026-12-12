@@ -129,9 +129,33 @@ public sealed class SatsaviCommand : IDisposable
         ThrowIfDisposed();
         EnsureConnection();
         ReleaseReader();
+        var connection = Connection!;
+        int lease = BypassOperationLease ? 0 : connection.EnterOperation();
+        try
+        {
+            RefreshSnapshotForCompilation(connection);
+            Compile();
+        }
+        finally
+        {
+            connection.ExitOperation(lease);
+        }
+    }
+
+    private void Compile()
+    {
+        ReleaseReader();
         ReleaseCompiled();
         _compiled = Connection!.Prepare(CommandText, Traits);
         _compiledPlanGeneration = Connection.PlanGeneration;
+    }
+
+    private static bool RefreshSnapshotForCompilation(SatsaviConnection connection)
+    {
+        var snapshotRc = connection.RefreshReadSnapshot(out bool schemaChanged);
+        if (snapshotRc != ResultCode.OK)
+            throw new SatsaviException($"cannot refresh database snapshot: {snapshotRc}", snapshotRc);
+        return schemaChanged;
     }
 
     /// <summary>
@@ -663,13 +687,11 @@ public sealed class SatsaviCommand : IDisposable
     private void EnsureCompiled()
     {
         EnsureConnection();
-        var snapshotRc = Connection!.RefreshReadSnapshot(out var schemaChanged);
-        if (snapshotRc != ResultCode.OK)
-            throw new SatsaviException($"cannot refresh database snapshot: {snapshotRc}", snapshotRc);
-        if (schemaChanged || _compiledPlanGeneration != Connection.PlanGeneration)
+        bool schemaChanged = RefreshSnapshotForCompilation(Connection!);
+        if (schemaChanged || _compiledPlanGeneration != Connection!.PlanGeneration)
             ReleaseCompiled();
         if (_compiled == null)
-            Prepare();
+            Compile();
     }
 
     /// <summary>

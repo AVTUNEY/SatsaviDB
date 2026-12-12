@@ -8,7 +8,7 @@ writer role. Moved here from [../api.md](../api/README.md).
 ## Schema refresh
 
 `SatsaviConnection.SchemaCoordination.cs`: `RefreshReadSnapshot` runs before
-each command execution, except inside an explicit transaction or for
+each command execution and in `SatsaviCommand.Prepare`, except inside an explicit transaction or for
 `:memory:` (a private memory database cannot receive commits from another
 connection, and its own DDL updates its schema synchronously). It acquires a
 statement snapshot (SHARED and, in WAL mode, the reader slot; the statement
