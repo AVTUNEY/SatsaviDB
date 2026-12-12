@@ -122,34 +122,33 @@ internal sealed partial class VdbeExecutor
     private bool ExecuteSavepoint(in VdbeOp op)
     {
         string? name = op.P4.Z;
-        if (name == null || _v.Btree == null)
+        if (name == null || _v.Btree == null || _v.Db is not SatsaviConnection connection)
             return true;
 
-        var attachedConnection = _v.Db as SatsaviConnection;
-        switch (op.P1)
+        try
         {
-            case 0:
-                _v.Btree.BeginSavepoint(name);
-                attachedConnection?.BeginAttachedSavepoint(name);
-                return true;
-            case 1:
-                _v.Btree.ReleaseSavepoint(name);
-                attachedConnection?.ReleaseAttachedSavepoint(name);
-                return true;
-            case 2:
-                var rc = _v.Btree.RollbackSavepoint(name);
-                if (rc == ResultCode.OK && attachedConnection != null)
-                    rc = attachedConnection.RollbackAttachedSavepoint(name);
-                if (rc != ResultCode.OK)
-                {
-                    SetExecutionError(rc, $"cannot roll back savepoint: {rc}");
-                    return false;
-                }
-
-                attachedConnection?.ReloadIndexesAfterStorageRollback();
-                return true;
-            default:
-                return true;
+            switch (op.P1)
+            {
+                case 0:
+                    connection.OpenUserSavepoint(name);
+                    break;
+                case 1:
+                    connection.ReleaseUserSavepoint(name);
+                    break;
+                case 2:
+                    connection.RollbackToUserSavepoint(name);
+                    break;
+            }
+            return true;
+        }
+        catch (SatsaviException exception)
+        {
+            _v.ZErrMsg = exception.Message;
+            _v.Rc = exception.SatsaviExtendedErrorCode != 0
+                ? exception.SatsaviExtendedErrorCode
+                : exception.SatsaviErrorCode;
+            _v.EVdbeState = VdbeState.Halt;
+            return false;
         }
     }
 

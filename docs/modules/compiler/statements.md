@@ -152,7 +152,15 @@ Called by `SqlStatementCompiler.Compile`.
   every row's trigger with the first row's values.
 - TCL: `BEGIN` -> `Transaction` (mode 0/1/2) + `AutoCommit 0`; `COMMIT` ->
   `AutoCommit 1`; `ROLLBACK` -> `AutoCommit 1,1` or `Savepoint 2 name`;
-  `SAVEPOINT` -> `Savepoint 0`; `RELEASE` -> `Savepoint 1`.
+  `SAVEPOINT` -> `Savepoint 0`; `RELEASE` -> `Savepoint 1`. The `Savepoint` op calls
+  `SatsaviConnection.OpenUserSavepoint` / `ReleaseUserSavepoint` / `RollbackToUserSavepoint`
+  (`Api/Connection/SatsaviConnection.Savepoints.cs`), which follow SQLite: SAVEPOINT outside a transaction
+  begins a deferred one (`TransactionContext.StartedBySavepoint`) and RELEASE of its outermost savepoint
+  commits; ROLLBACK TO keeps the savepoint and the transaction; RELEASE releases the named savepoint and
+  every later one; names match case-insensitively, the most recent first, and nest when repeated; an unknown
+  name fails with "no such savepoint: X". The names live in `TransactionContext`; the pager and attached
+  databases see a per-depth name (`StorageSavepointName`), so a repeated name is a new pager savepoint
+  (`Sql/SavepointDifferentialTests.cs`).
 
 ## Key types
 
