@@ -189,6 +189,21 @@ internal sealed partial class BTree
     internal void PrepareWriterBegin(bool cacheSafe)
         => _writerCacheSafeForBegin = cacheSafe;
 
+    internal ResultCode RefreshWriterCacheBeforeBegin()
+    {
+        var bt = Bt!;
+        if (_writerCacheSafeForBegin || !bt.Pager!.UsesWal ||
+            bt.InTransaction != TransactionState.None)
+            return ResultCode.OK;
+        var rc = RefreshReadSnapshot(forceCacheReload: true);
+        if (rc == ResultCode.OK)
+            _writerCacheSafeForBegin = true;
+        return rc;
+    }
+
+    internal void EndWriterTurn()
+        => _writerCacheSafeForBegin = false;
+
     public ResultCode AcquireStatementSnapshot()
     {
         _statementSnapshotReady = false;

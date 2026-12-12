@@ -15,6 +15,7 @@ public sealed class ApiAllocationBaselineTests
             ["typed_parameter_updates"] = MeasureTypedParameterUpdates(),
             ["prepared_non_query"] = MeasurePreparedNonQuery(),
             ["prepared_scalar"] = MeasurePreparedScalar(),
+            ["alternating_wal_autocommit"] = MeasureAlternatingWalAutocommit(),
             ["reader_typed_getters"] = MeasureReaderTypedGetters(),
             ["reader_blob_span"] = MeasureReaderBlobSpan(),
             ["transaction_rollback"] = MeasureTransactionRollback(),
@@ -29,6 +30,7 @@ public sealed class ApiAllocationBaselineTests
             ["typed_parameter_updates"] = 0,
             ["prepared_non_query"] = 300,
             ["prepared_scalar"] = 24,
+            ["alternating_wal_autocommit"] = 900,
             ["reader_typed_getters"] = 0,
             ["reader_blob_span"] = 0,
             ["transaction_rollback"] = 400,
@@ -88,6 +90,49 @@ public sealed class ApiAllocationBaselineTests
             if (command.ExecuteNonQuery() != 1)
                 throw new InvalidOperationException("Prepared update changed an unexpected row count.");
         }, iterations: 100);
+    }
+
+    private static long MeasureAlternatingWalAutocommit()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string path = Path.Combine(directory, "alternating.satsavi");
+            using SatsaviConnection first = OpenWalNormal(path);
+            using SatsaviConnection second = OpenWalNormal(path);
+            first.ExecuteNonQuery("CREATE TABLE api_alternating(id INTEGER PRIMARY KEY, writer INTEGER)");
+            _ = second.ExecuteScalar("SELECT count(*) FROM api_alternating");
+            using SatsaviCommand insertFirst = first.CreateCommand(
+                "INSERT INTO api_alternating(id, writer) VALUES (?1, 1)");
+            using SatsaviCommand insertSecond = second.CreateCommand(
+                "INSERT INTO api_alternating(id, writer) VALUES (?1, 2)");
+            SatsaviParameter firstId = insertFirst.Parameters.AddWithValue("?1", 0L);
+            SatsaviParameter secondId = insertSecond.Parameters.AddWithValue("?1", 0L);
+            insertFirst.Prepare();
+            insertSecond.Prepare();
+            long sequence = 0;
+            return MeasureMedian(() =>
+            {
+                firstId.SetInt64(++sequence);
+                secondId.SetInt64(++sequence);
+                if (insertFirst.ExecuteNonQuery() + insertSecond.ExecuteNonQuery() != 2)
+                    throw new InvalidOperationException("Alternating inserts changed an unexpected row count.");
+            }, iterations: 50) / 2;
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
+    private static SatsaviConnection OpenWalNormal(string path)
+    {
+        var connection = new SatsaviConnection(path);
+        connection.Open();
+        _ = connection.ExecuteScalar("PRAGMA journal_mode=WAL");
+        connection.ExecuteNonQuery("PRAGMA synchronous=NORMAL");
+        return connection;
     }
 
     private static long MeasurePreparedScalar()
