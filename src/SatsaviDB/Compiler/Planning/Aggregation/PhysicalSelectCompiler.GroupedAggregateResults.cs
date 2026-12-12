@@ -260,9 +260,6 @@ internal static partial class PhysicalSelectCompiler
                 b.ResolveLabel(filterSkip.Value);
         }
 
-        foreach (var (ci, slot) in drain.GroupedStoredNonAggInfoList)
-            b.AddOp2(Opcode.SCopy, drain.DataRegBase + drain.TotalAggSlots + slot, drain.ResultBase + ci);
-
         foreach (var (fn, register) in drain.HiddenHavingAggs)
             b.AddOp4Str(Opcode.AggStep, 0, 0, register, fn);
 
@@ -273,6 +270,73 @@ internal static partial class PhysicalSelectCompiler
                 : drain.DataRegBase + drain.TotalAggSlots + drain.TotalStoredNonAggSlots + argSlot;
             b.AddOp4Str(Opcode.AggStep, argCount, argBase, register, fn);
         }
+
+        EmitGroupedSorterBareColumnLoad(drain);
+    }
+
+    private static void EmitGroupedSorterBareColumnLoad(GroupedSorterDrainContext drain)
+    {
+        var b = drain.Builder;
+        int load = b.MakeLabel();
+        int skip = b.MakeLabel();
+        b.AddOp2(Opcode.If, drain.BareColumnLoadReg, load);
+        if (drain.BareColumnDeciderReg >= 0)
+            b.AddOp2(Opcode.AggSkipsBareColumns, drain.BareColumnDeciderReg, skip);
+        else
+            b.AddOp2(Opcode.Goto, 0, skip);
+        b.ResolveLabel(load);
+        foreach (var (ci, slot) in drain.GroupedStoredNonAggInfoList)
+            b.AddOp2(Opcode.Copy, drain.DataRegBase + drain.TotalAggSlots + slot, drain.ResultBase + ci);
+        foreach (var (ci, groupKeySlot) in drain.GroupedNonAggGroupKeyMap)
+            b.AddOp2(Opcode.Copy, drain.CurKeyBase + groupKeySlot, drain.ResultBase + ci);
+        b.AddOp2(Opcode.Integer, 0, drain.BareColumnLoadReg);
+        b.ResolveLabel(skip);
+    }
+
+    private static int FindBareColumnDecider(GroupedSorterDrainContext drain)
+    {
+        string? decider = LastMinMaxAggregateKey(drain.Sel);
+        if (decider == null)
+            return -1;
+        foreach (var (ci, _, _, _, _) in drain.AggInfoList)
+        {
+            if (string.Equals(StatementSerializer.ExprToSql(drain.ResultExprs[ci].Expression), decider,
+                    StringComparison.OrdinalIgnoreCase))
+                return drain.ResultBase + ci;
+        }
+        foreach (var (_, _, _, _, register, aggExpr) in drain.HiddenWrappedAggs)
+        {
+            if (string.Equals(StatementSerializer.ExprToSql(aggExpr), decider, StringComparison.OrdinalIgnoreCase))
+                return register;
+        }
+        return -1;
+    }
+
+    private static string? LastMinMaxAggregateKey(Select select)
+    {
+        var calls = new List<Expr>();
+        foreach (ResultColumn column in select.Columns)
+        {
+            if (column.Expression != null)
+                CollectAggCalls(column.Expression, calls);
+        }
+        if (select.OrderBy != null)
+        {
+            foreach (OrderByItem item in select.OrderBy)
+                CollectAggCalls(item.Expr, calls);
+        }
+        if (select.Having != null)
+            CollectAggCalls(select.Having, calls);
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? last = null;
+        foreach (Expr call in calls)
+        {
+            string key = StatementSerializer.ExprToSql(call);
+            if (seen.Add(key) && call.Args is { Count: 1 } && call.Name?.ToUpperInvariant() is "MIN" or "MAX")
+                last = key;
+        }
+        return last;
     }
 
     private static void EmitGroupedSorterDrain(GroupedSorterDrainContext drain)
@@ -287,12 +351,14 @@ internal static partial class PhysicalSelectCompiler
         drain.PrevKeyBase = ctx.AllocTemp(drain.NGroupBy);
         drain.CurKeyBase = ctx.AllocTemp(drain.NGroupBy);
         drain.FirstRowFlagReg = ctx.AllocTemp();
+        drain.BareColumnLoadReg = ctx.AllocTemp();
         drain.DataRegBase = ctx.AllocTemp(Math.Max(drain.TotalDataCols, 1));
         for (int k = 0; k < drain.NGroupBy; k++)
             b.AddOp2(Opcode.Null, 0, drain.PrevKeyBase + k);
         b.AddOp2(Opcode.Integer, 1, drain.FirstRowFlagReg);
 
         PrepareGroupedSorterDrainState(drain);
+        drain.BareColumnDeciderReg = FindBareColumnDecider(drain);
 
         EmitGroupedSorterDrainLoop(drain);
 
@@ -324,10 +390,9 @@ internal static partial class PhysicalSelectCompiler
 
         b.ResolveLabel(grpNewLabel);
         b.AddOp2(Opcode.Integer, 0, drain.FirstRowFlagReg);
+        b.AddOp2(Opcode.Integer, 1, drain.BareColumnLoadReg);
         for (int k = 0; k < drain.NGroupBy; k++)
             b.AddOp2(Opcode.SCopy, drain.CurKeyBase + k, drain.PrevKeyBase + k);
-        foreach (var (ci, groupKeySlot) in drain.GroupedNonAggGroupKeyMap)
-            b.AddOp2(Opcode.SCopy, drain.PrevKeyBase + groupKeySlot, drain.ResultBase + ci);
 
         b.ResolveLabel(grpAccLabel);
 

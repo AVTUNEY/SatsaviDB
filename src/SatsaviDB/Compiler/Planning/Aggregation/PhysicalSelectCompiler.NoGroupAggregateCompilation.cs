@@ -112,6 +112,7 @@ internal static partial class PhysicalSelectCompiler
     }
 
     private static void EmitNoGroupAggregateRowSteps(
+        Select sel,
         VdbeBuilder b,
         CompileContext ctx,
         List<ResultColumn> resultExprs,
@@ -122,21 +123,7 @@ internal static partial class PhysicalSelectCompiler
         int[] noGrpHidRegs,
         Dictionary<(int Cursor, int Column), int>? columnRegs = null)
     {
-        for (int i = 0; i < nCols; i++)
-        {
-            var expr = resultExprs[i].Expression;
-            if (IsAggCall(expr))
-            {
-                EmitAggStepForExpression(expr!, resultBase + i, ctx, b, columnRegs);
-            }
-            else if (!wrappedAggColSet.Contains(i))
-            {
-                if (columnRegs != null)
-                    ExprCompiler.CompileWithColumnCache(expr!, resultBase + i, ctx, columnRegs);
-                else
-                    ExprCompiler.Compile(expr!, resultBase + i, ctx);
-            }
-        }
+        EmitNoGroupAggregateVisibleAggSteps(b, ctx, resultExprs, resultBase, nCols, columnRegs);
 
         for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
         {
@@ -154,6 +141,61 @@ internal static partial class PhysicalSelectCompiler
             }
             b.AddOp4Str(Opcode.AggStep, wArgCount, argReg, noGrpHidRegs[wh], wfn);
         }
+
+        bool hasBareColumns = false;
+        for (int i = 0; i < nCols; i++)
+            hasBareColumns |= !IsAggCall(resultExprs[i].Expression) && !wrappedAggColSet.Contains(i);
+        if (!hasBareColumns)
+            return;
+
+        int load = b.MakeLabel();
+        int skip = b.MakeLabel();
+        int check = b.MakeLabel();
+        b.AddOp2(Opcode.Once, b.Vdbe.NOp, check);
+        b.AddOp2(Opcode.Goto, 0, load);
+        b.ResolveLabel(check);
+        int decider = NoGroupBareColumnDecider(sel, resultExprs, resultBase, nCols, hiddenWrappedAggs, noGrpHidRegs);
+        if (decider >= 0)
+            b.AddOp2(Opcode.AggSkipsBareColumns, decider, skip);
+        else
+            b.AddOp2(Opcode.Goto, 0, skip);
+        b.ResolveLabel(load);
+        for (int i = 0; i < nCols; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (IsAggCall(expr) || wrappedAggColSet.Contains(i))
+                continue;
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(expr!, resultBase + i, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(expr!, resultBase + i, ctx);
+        }
+        b.ResolveLabel(skip);
+    }
+
+    private static int NoGroupBareColumnDecider(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        int resultBase,
+        int nCols,
+        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> hiddenWrappedAggs,
+        int[] noGrpHidRegs)
+    {
+        string? decider = LastMinMaxAggregateKey(sel);
+        if (decider == null)
+            return -1;
+        for (int i = 0; i < nCols; i++)
+        {
+            if (IsAggCall(resultExprs[i].Expression) &&
+                string.Equals(StatementSerializer.ExprToSql(resultExprs[i].Expression), decider, StringComparison.OrdinalIgnoreCase))
+                return resultBase + i;
+        }
+        for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
+        {
+            if (string.Equals(StatementSerializer.ExprToSql(hiddenWrappedAggs[wh].aggExpr), decider, StringComparison.OrdinalIgnoreCase))
+                return noGrpHidRegs[wh];
+        }
+        return -1;
     }
 
     private static void EmitNoGroupAggregateVisibleAggSteps(
@@ -619,6 +661,7 @@ internal static partial class PhysicalSelectCompiler
         var loopInputs = EmitNoGroupAggregatePredicates(execution, skipLabel, ctx, b, out var loopFrame);
 
         EmitNoGroupAggregateRowSteps(
+            execution.Sel,
             b,
             ctx,
             execution.ResultExprs,

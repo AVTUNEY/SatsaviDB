@@ -37,6 +37,8 @@ internal static partial class PhysicalSelectCompiler
         public int PrevKeyBase;
         public int CurKeyBase;
         public int FirstRowFlagReg;
+        public int BareColumnLoadReg;
+        public int BareColumnDeciderReg = -1;
         public int DataRegBase;
         public Dictionary<string, int> HavingMap = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<Expr, int> HavingExprMap = [];

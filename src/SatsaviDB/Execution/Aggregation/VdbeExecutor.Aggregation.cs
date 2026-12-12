@@ -1366,16 +1366,20 @@ internal sealed partial class VdbeExecutor
     private static bool TryStepFastNumericMinMax(SatsaviAggContext agg, in Mem arg, bool isMax)
     {
         if ((arg.Flags & MemFlags.Null) != 0)
+        {
+            agg.SkipBareColumnLoad = agg.Bool1 || agg.UserData is FastMinMaxState { HasBest: true };
             return true;
+        }
 
         if (agg.UserData is FastMinMaxState state)
         {
-            StepFastMinMaxState(state, in arg, isMax);
+            agg.SkipBareColumnLoad = !StepFastMinMaxState(state, in arg, isMax);
             return true;
         }
 
         if ((arg.Flags & MemFlags.Real) != 0)
         {
+            agg.SkipBareColumnLoad = false;
             if (!agg.Bool1)
             {
                 agg.Bool1 = true;
@@ -1390,11 +1394,16 @@ internal sealed partial class VdbeExecutor
                 agg.Bool0 = true;
                 agg.Double0 = arg.R;
             }
+            else
+            {
+                agg.SkipBareColumnLoad = true;
+            }
             return true;
         }
 
         if ((arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
         {
+            agg.SkipBareColumnLoad = false;
             if (!agg.Bool1)
             {
                 agg.Bool1 = true;
@@ -1409,6 +1418,10 @@ internal sealed partial class VdbeExecutor
                 agg.Bool0 = false;
                 agg.Long0 = arg.I;
             }
+            else
+            {
+                agg.SkipBareColumnLoad = true;
+            }
             return true;
         }
 
@@ -1422,23 +1435,27 @@ internal sealed partial class VdbeExecutor
                 state.Best.SetInt64(agg.Long0);
         }
 
-        StepFastMinMaxState(state, in arg, isMax);
+        agg.SkipBareColumnLoad = !StepFastMinMaxState(state, in arg, isMax);
         agg.UserData = state;
         return true;
     }
 
-    private static void StepFastMinMaxState(FastMinMaxState state, in Mem arg, bool isMax)
+    private static bool StepFastMinMaxState(FastMinMaxState state, in Mem arg, bool isMax)
     {
         if (!state.HasBest)
         {
             state.HasBest = true;
             BuiltinFunctions.Copy(arg, ref state.Best);
-            return;
+            return true;
         }
 
         int cmp = BuiltinFunctions.MemCompare(arg, state.Best);
         if ((isMax && cmp > 0) || (!isMax && cmp < 0))
+        {
             BuiltinFunctions.Copy(arg, ref state.Best);
+            return true;
+        }
+        return false;
     }
 
     private sealed class FastMinMaxState : IDisposable

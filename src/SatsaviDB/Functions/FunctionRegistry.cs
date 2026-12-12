@@ -56,6 +56,7 @@ internal sealed class SatsaviAggContext
     public bool Bool0;
     public bool Bool1;
     public bool Bool2;
+    public bool SkipBareColumnLoad;
     public SumAccumulator Sum;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -71,6 +72,7 @@ internal sealed class SatsaviAggContext
         Bool0 = false;
         Bool1 = false;
         Bool2 = false;
+        SkipBareColumnLoad = false;
         Sum = default;
     }
 }

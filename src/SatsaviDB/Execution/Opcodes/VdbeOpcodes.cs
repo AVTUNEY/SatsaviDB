@@ -323,6 +323,7 @@ internal enum Opcode
     RowidListAdd = 377,
     RowidListRead = 378,
     PatchRecord = 379,
+    AggSkipsBareColumns = 380,
 }
 
 internal enum P4Type : sbyte

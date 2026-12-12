@@ -929,6 +929,14 @@ internal sealed partial class VdbeExecutor
                     ExecuteAggregateFinal(ref op, aMem);
                     break;
 
+                case Opcode.AggSkipsBareColumns:
+                    if (!TryGetAgg(op.P1, out var minMaxAggregate) || minMaxAggregate!.SkipBareColumnLoad)
+                    {
+                        pc = op.P2;
+                        continue;
+                    }
+                    break;
+
                 case Opcode.Once:
                     {
                         int onceIdx = op.P1 >= 0 ? op.P1 : pc;
