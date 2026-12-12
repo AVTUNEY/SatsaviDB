@@ -105,6 +105,8 @@ Byte layouts of the WAL header, frames and `-shm` are in
 - **W8. Torn `-shm` headers are detected.** Two header copies, written with a
   zeroed-checksum-first protocol (`PublishChecksummedBlock`) and read only if
   the checksum is stable and valid (`CopyStableChecksummedBlock`).
+- `Wal.Checkpoint` refreshes its snapshot after it holds the writer lock, never before, and does not reset the WAL
+  while a reader is registered or a staged commit is live (ADR-0031). Refreshing first lost commits.
 
 ## Commit flow (FULL, single process)
 

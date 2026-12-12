@@ -784,19 +784,16 @@ internal sealed class Wal
     public ResultCode Checkpoint(IVirtualFile dbFile, int mode, out int nLog, out int nCkpt,
         bool ownsWriterRole = false)
     {
-        nLog = (int)_nFrames;
-        nCkpt = 0;
+        nLog = nCkpt = 0;
+        using var checkpointWriter = TryAcquireReconciliationWriter(ownsWriterRole);
+        if (checkpointWriter == null) return ResultCode.Busy;
 
-        IDisposable? checkpointWriter = null;
-        try
-        {
-            if (!ownsWriterRole)
-                checkpointWriter = _sharedIndex?.AcquireWriter(0, default);
-        }
-        catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
-        {
-            return ResultCode.Busy;
-        }
+        var refreshRc = RefreshSnapshot();
+        if (refreshRc != ResultCode.OK) return refreshRc;
+        if (PublishedSequence != _snapshotSequence) return ResultCode.Busy;
+        nLog = (int)_nFrames;
+        bool hasStagedCommit =
+            _sharedIndex!.HasLiveStagedCommit(_connectionProbe?.ProcessCommitInFlight == true);
 
         _indexLock.EnterWriteLock();
         long lockHeldStarted = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -862,7 +859,7 @@ internal sealed class Wal
                 if (syncRc != ResultCode.OK) return syncRc;
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointDbSync);
 
-                if (hasReaders)
+                if (hasReaders || hasStagedCommit)
                     return mode == (int)SatsaviCheckpointMode.Passive
                         ? ResultCode.OK
                         : ResultCode.Busy;
@@ -905,7 +902,6 @@ internal sealed class Wal
         {
             _indexLock.ExitWriteLock();
             RecordTicks(ref _writeLockTicks, lockHeldStarted);
-            checkpointWriter?.Dispose();
         }
     }
 

@@ -50,6 +50,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0028](0028-persisted-autoindexes.md) | Autoindexes for UNIQUE and PRIMARY KEY stay in memory until a format gate exists | proposed |
 | [0029](0029-identifier-spelling-and-ascii-case-folding.md) | Identifiers keep their spelling; names compare with ASCII case folding | accepted |
 | [0030](0030-persistent-rtree-tables.md) | R-tree tables keep their definition and rows in the database file | accepted |
+| [0031](0031-checkpoint-refresh-under-writer-lock.md) | Refresh the checkpointer's WAL view only under the writer lock | accepted |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 

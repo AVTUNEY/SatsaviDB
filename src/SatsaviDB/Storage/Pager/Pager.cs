@@ -937,8 +937,6 @@ internal sealed partial class Pager : IDisposable
             if (_connectionProbe?.SharedWithLocalConnections == true || _wal.HasLiveForeignProcess)
                 return ResultCode.Busy;
 
-            rc = _wal.RefreshSnapshot();
-            if (rc != ResultCode.OK) return rc;
             rc = _wal.Checkpoint(_fd!, (int)SatsaviCheckpointMode.Truncate, out _, out _);
             if (rc != ResultCode.OK) return rc;
 
@@ -970,17 +968,14 @@ internal sealed partial class Pager : IDisposable
         }
         try
         {
-            rc = _wal.RefreshSnapshot();
-            if (rc != ResultCode.OK) return rc;
-            var walDbSize = _wal.DbSize;
             rc = _wal.Checkpoint(_fd!, mode, out nLog, out nCkpt, ownsWalWriter);
             if (rc == ResultCode.OK)
             {
                 Interlocked.Increment(ref _checkpointCompletions);
                 Interlocked.Add(ref _checkpointPages, nCkpt);
             }
-            if (rc == ResultCode.OK && walDbSize > _dbSize)
-                _dbSize = walDbSize;
+            if (rc == ResultCode.OK && _wal.DbSize > _dbSize)
+                _dbSize = _wal.DbSize;
             if (rc == ResultCode.OK && _fd!.FileSize(out var fileSize) == ResultCode.OK)
             {
                 uint filePages = (uint)((fileSize + _pageSize - 1) / _pageSize);
@@ -1021,8 +1016,6 @@ internal sealed partial class Pager : IDisposable
         {
             if (_wal != null)
             {
-                rc = _wal.RefreshSnapshot();
-                if (rc != ResultCode.OK) return rc;
                 rc = _wal.Checkpoint(_fd, 0, out _, out _);
                 if (rc != ResultCode.OK) return rc;
             }
