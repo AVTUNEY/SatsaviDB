@@ -97,6 +97,17 @@ internal class DatabaseSchema
 
     public const string TempSchemaName = "temp";
 
+    internal Action? TempSchemaProvider { get; set; }
+
+    public string EnsureTempSchema()
+    {
+        if (!HasSchema(TempSchemaName))
+            TempSchemaProvider?.Invoke();
+        if (!HasSchema(TempSchemaName))
+            throw new SatsaviException("temporary objects are not available on this connection", ResultCode.Error);
+        return TempSchemaName;
+    }
+
     public string? SearchSchemaOf(string tableName)
     {
         foreach (string schemaName in SearchOrder())

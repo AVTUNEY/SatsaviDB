@@ -77,7 +77,7 @@ internal static class SchemaSqlRewriter
             {
                 case TokenType.Temp:
                 case TokenType.Temporary:
-                    return TrimStatementText(sql);
+                    break;
                 case TokenType.Unique:
                     unique = true;
                     break;

@@ -18,12 +18,13 @@ internal static partial class DdlCompiler
 
     private static void CompileAlterTable(AlterTableStmt alt, VdbeBuilder b, DatabaseSchema schema)
     {
-        RejectTempTarget(alt.Schema, "table", alt.Table);
         var table = alt.Schema != null && !schema.HasSchema(alt.Schema)
             ? null
             : schema.FindTable(alt.Table, alt.Schema ?? "main");
         if (table == null)
-            throw new SatsaviException($"No such table: {alt.Table}");
+            throw new SatsaviException(alt.Schema == null
+                ? $"No such table: {alt.Table}"
+                : $"no such table: {alt.Schema}.{alt.Table}", ResultCode.Error);
         if (string.Equals(table.Name, CatalogWriter.MasterTable, StringComparison.OrdinalIgnoreCase) ||
             AutoincrementSequence.IsSequenceTable(table.Name))
             throw new SatsaviException($"table {table.Name} may not be altered", ResultCode.Error);

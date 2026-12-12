@@ -23,25 +23,20 @@ internal static partial class DdlCompiler
         => CompileAlterTable(alt, b, schema);
 
     internal static bool IsTempSchema(string? schemaName)
-        => string.Equals(schemaName, "temp", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(schemaName, "temporary", StringComparison.OrdinalIgnoreCase);
+        => string.Equals(schemaName, DatabaseSchema.TempSchemaName, StringComparison.OrdinalIgnoreCase);
 
-    internal static void RejectTemp(bool temp, string? schemaName, string kind)
+    internal static string CreationSchema(bool temp, string? schemaName, string kind, DatabaseSchema schema)
     {
-        if (temp || IsTempSchema(schemaName))
-            throw new SatsaviException($"temporary {kind} are not supported", ResultCode.Error);
-    }
-
-    internal static void RejectTempTarget(string? schemaName, string kind, string name)
-    {
-        if (IsTempSchema(schemaName))
-            throw new SatsaviException($"no such {kind}: {schemaName}.{name}", ResultCode.Error);
+        if (!temp && !IsTempSchema(schemaName))
+            return schema.CanonicalSchema(schemaName);
+        if (temp && schemaName != null && !IsTempSchema(schemaName))
+            throw new SatsaviException($"temporary {kind} name must be unqualified", ResultCode.Error);
+        return schema.EnsureTempSchema();
     }
 
     private static void CompileCreateTable(CreateTableStmt ct, VdbeBuilder b, DatabaseSchema schema)
     {
-        RejectTemp(ct.Temp, ct.Schema, ct.IsView ? "views" : "tables");
-        string targetSchema = schema.CanonicalSchema(ct.Schema);
+        string targetSchema = CreationSchema(ct.Temp, ct.Schema, ct.IsView ? "view" : "table", schema);
         bool createsTable = EnsureTableNameAvailable(ct, targetSchema, schema);
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
@@ -91,7 +86,6 @@ internal static partial class DdlCompiler
 
     private static void CompileDropTable(DropTableStmt dt, VdbeBuilder b, DatabaseSchema schema)
     {
-        RejectTempTarget(dt.Schema, dt.IsView ? "view" : "table", dt.Table);
         var table = dt.Schema != null && !schema.HasSchema(dt.Schema)
             ? null
             : schema.FindTable(dt.Table, dt.Schema ?? "main");
@@ -185,8 +179,9 @@ internal static partial class DdlCompiler
 
     private static void CompileCreateIndex(CreateIndexStmt ci, VdbeBuilder b, DatabaseSchema schema)
     {
-        RejectTemp(false, ci.Schema, "indexes");
-        string targetSchema = schema.CanonicalSchema(ci.Schema);
+        string targetSchema = ci.Schema != null && !schema.HasSchema(ci.Schema) && IsTempSchema(ci.Schema)
+            ? throw new SatsaviException($"no such table: {ci.Schema}.{ci.Table}", ResultCode.Error)
+            : schema.CanonicalSchema(ci.Schema);
         if (!EnsureIndexNameAvailable(ci, targetSchema, schema))
         {
             b.AddOp0(Opcode.Halt);
@@ -281,7 +276,6 @@ internal static partial class DdlCompiler
 
     private static void CompileDropIndex(DropIndexStmt di, VdbeBuilder b, DatabaseSchema schema)
     {
-        RejectTempTarget(di.Schema, "index", di.Index);
         var existingIndex = di.Schema != null && !schema.HasSchema(di.Schema)
             ? null
             : schema.FindIndex(di.Index, di.Schema ?? "main");

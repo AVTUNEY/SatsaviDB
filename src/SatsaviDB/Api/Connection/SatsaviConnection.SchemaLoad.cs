@@ -8,12 +8,17 @@ public sealed partial class SatsaviConnection
 {
     private readonly record struct CatalogRow(string Type, string Name, int RootPage, string Sql);
 
-    private void LoadSchema(string schemaName = "main")
+    private void AddCatalogTables(string schemaName)
     {
-        var schemaStrings = new SchemaStringCache();
-        Schema.AddTable(new TableInfo
+        Schema.AddTable(CatalogTable(SchemaTableNames.Master, schemaName));
+        if (DdlCompiler.IsTempSchema(schemaName))
+            Schema.AddTable(CatalogTable(SchemaTableNames.TempMaster, schemaName));
+    }
+
+    private static TableInfo CatalogTable(string name, string schemaName)
+        => new()
         {
-            Name = "satsavi_master",
+            Name = name,
             Schema = schemaName,
             RootPage = 1,
             Columns =
@@ -24,7 +29,12 @@ public sealed partial class SatsaviConnection
                 new ColumnInfo { Name = "rootpage", TypeName = "INTEGER", Index = 3 },
                 new ColumnInfo { Name = "sql",      TypeName = "TEXT",    Index = 4 },
             },
-        });
+        };
+
+    private void LoadSchema(string schemaName = "main")
+    {
+        var schemaStrings = new SchemaStringCache();
+        AddCatalogTables(schemaName);
 
         var indexRows = new List<CatalogRow>();
         var viewRows = new List<CatalogRow>();
@@ -63,7 +73,7 @@ public sealed partial class SatsaviConnection
         var rows = new List<CatalogRow>();
         using var cmd = new SatsaviCommand { Connection = this, BypassOperationLease = true };
         cmd.CommandText = DatabaseSchema.IsMainSchema(schemaName)
-            ? "SELECT type, name, tbl_name, rootpage, sql FROM satsavi_master"
+            ? "SELECT type, name, tbl_name, rootpage, sql FROM main.satsavi_master"
             : $"SELECT type, name, tbl_name, rootpage, sql FROM {QuoteIdentifier(schemaName)}.satsavi_master";
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
@@ -177,14 +187,17 @@ public sealed partial class SatsaviConnection
 
         if (definition == null)
             throw new SatsaviException($"Malformed schema row for trigger '{row.Name}'.", ResultCode.Corrupt);
-        var table = Schema.FindTable(definition.Table, schemaName)
+        string tableSchema = DdlCompiler.IsTempSchema(schemaName)
+            ? definition.TableSchema ?? Schema.SearchSchemaOf(definition.Table) ?? schemaName
+            : schemaName;
+        var table = Schema.FindTable(definition.Table, tableSchema)
             ?? throw new SatsaviException(
                 $"Malformed schema row for trigger '{row.Name}': table '{definition.Table}' does not exist.",
                 ResultCode.Corrupt);
         if (Schema.FindTrigger(definition.Name, schemaName) != null)
             throw new SatsaviException($"Malformed schema: duplicate trigger '{row.Name}'.", ResultCode.Corrupt);
 
-        var trigger = SchemaObjectFactory.CreateTrigger(definition, row.Sql, schemaName);
+        var trigger = SchemaObjectFactory.CreateTrigger(definition, row.Sql, schemaName, table.Schema);
         trigger.Table = table.Name;
         if (!string.Equals(trigger.Name, row.Name, StringComparison.Ordinal))
             trigger.CatalogName = row.Name;

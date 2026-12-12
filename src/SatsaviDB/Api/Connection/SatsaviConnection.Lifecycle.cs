@@ -21,6 +21,7 @@ public sealed partial class SatsaviConnection
         ConnectionString = connectionString;
         ResourceLimits = new SatsaviResourceLimits(ClearQueryPlanCache);
         _executionMemory = new ExecutionMemoryBudget(ResourceLimits);
+        Schema.TempSchemaProvider = CreateTempDatabase;
     }
 
     private string ConnectionString { get; set; } = string.Empty;

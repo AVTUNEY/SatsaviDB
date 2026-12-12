@@ -37,7 +37,10 @@ internal static class SchemaObjectFactory
 
         if (ct.IsView && ct.AsSelect != null)
         {
-            SchemaQualifier.Qualify(ct.AsSelect, table.Schema);
+            if (!DdlCompiler.IsTempSchema(table.Schema))
+                SchemaQualifier.Qualify(ct.AsSelect, table.Schema);
+            else
+                SchemaQualifier.QualifyBySearchOrder(ct.AsSelect, schema);
             table.ViewSql = StatementSerializer.SelectToSql(ct.AsSelect);
         }
         if (ct.AsSelect != null && ct.Columns.Count == 0)
@@ -108,17 +111,21 @@ internal static class SchemaObjectFactory
         indexes.Add(CreateAutoIndex(tableName, table, columns));
     }
 
-    internal static TriggerInfo CreateTrigger(CreateTriggerStmt ct, string? sql, string schema = "main")
+    internal static TriggerInfo CreateTrigger(CreateTriggerStmt ct, string? sql, string schema = "main",
+        string? tableSchema = null)
     {
         string fixedSchema = DatabaseSchema.IsMainSchema(schema) ? "main" : schema;
-        SchemaQualifier.QualifyExpression(ct.When, fixedSchema);
-        foreach (var statement in ct.Body)
-            SchemaQualifier.Qualify(statement, fixedSchema);
+        if (!DdlCompiler.IsTempSchema(fixedSchema))
+        {
+            SchemaQualifier.QualifyExpression(ct.When, fixedSchema);
+            foreach (var statement in ct.Body)
+                SchemaQualifier.Qualify(statement, fixedSchema);
+        }
         return new TriggerInfo
         {
             Name = ct.Name,
-            Schema = DatabaseSchema.IsMainSchema(schema) ? "main" : schema,
-            TableSchema = DatabaseSchema.IsMainSchema(schema) ? "main" : schema,
+            Schema = fixedSchema,
+            TableSchema = DatabaseSchema.IsMainSchema(tableSchema ?? fixedSchema) ? "main" : tableSchema ?? fixedSchema,
             Timing = ct.Timing,
             Event = ct.Event,
             Table = ct.Table,

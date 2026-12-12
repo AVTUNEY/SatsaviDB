@@ -4,6 +4,7 @@ internal sealed class SchemaQualifier
 {
     private readonly Func<string, string?> _schemaOf;
     private readonly bool _bindQualifiedColumns;
+    private DatabaseSchema? _ensureTemp;
     private readonly List<string> _ctes = new();
     private readonly List<List<FromItem>> _scopes = new();
 
@@ -19,11 +20,22 @@ internal sealed class SchemaQualifier
     internal static void QualifyExpression(Expr? expression, string schema)
         => new SchemaQualifier(_ => schema, bindQualifiedColumns: false).VisitExpr(expression);
 
+    internal static void QualifyBySearchOrder(Select select, DatabaseSchema schema)
+        => new SchemaQualifier(name => NonMain(schema.SearchSchemaOf(name)), bindQualifiedColumns: false)
+            .VisitSelect(select);
+
     internal static void ResolveSearchOrder(Statement statement, DatabaseSchema schema)
     {
-        if (schema.AttachedSchemaNames.Count == 0 && !statement.HasSchemaQualifiedColumns)
+        bool mentionsTemp = statement.OriginalSql?.Contains(DatabaseSchema.TempSchemaName,
+            StringComparison.OrdinalIgnoreCase) == true;
+        if (schema.AttachedSchemaNames.Count == 0 && !statement.HasSchemaQualifiedColumns && !mentionsTemp)
             return;
-        var qualifier = new SchemaQualifier(name => schema.SearchSchemaOf(name), bindQualifiedColumns: true);
+        var qualifier = new SchemaQualifier(name => schema.SearchSchemaOf(name), bindQualifiedColumns: true)
+        {
+            _ensureTemp = mentionsTemp && !schema.HasSchema(DatabaseSchema.TempSchemaName) ? schema : null,
+        };
+        if (qualifier._ensureTemp != null)
+            EnsureTempWhenReferenced(statement, schema);
         switch (statement)
         {
             case CreateTableStmt { IsView: false, AsSelect: { } select }:
@@ -64,6 +76,35 @@ internal sealed class SchemaQualifier
     private static string? NonMain(string? schemaName)
         => DatabaseSchema.IsMainSchema(schemaName) ? null : schemaName;
 
+    private static void EnsureTempWhenReferenced(Statement statement, DatabaseSchema schema)
+    {
+        string? target = statement switch
+        {
+            DropTableStmt drop => drop.Schema,
+            DropIndexStmt drop => drop.Schema,
+            DropTriggerStmt drop => drop.Schema,
+            AlterTableStmt alter => alter.Schema,
+            ReindexStmt reindex => reindex.Schema,
+            PragmaStmt pragma => pragma.Schema,
+            CreateIndexStmt index => index.Schema,
+            _ => null,
+        };
+        if (DdlCompiler.IsTempSchema(target))
+            schema.EnsureTempSchema();
+    }
+
+    private void EnsureTempFor(string? schemaName, string tableName)
+    {
+        if (_ensureTemp == null)
+            return;
+        if (DdlCompiler.IsTempSchema(schemaName) ||
+            (schemaName == null && string.Equals(tableName, SchemaTableNames.TempMaster, StringComparison.OrdinalIgnoreCase)))
+        {
+            _ensureTemp.EnsureTempSchema();
+            _ensureTemp = null;
+        }
+    }
+
     private static void ResolvePragmaTarget(PragmaStmt pragma, DatabaseSchema schema)
     {
         if (pragma.Schema != null || pragma.Value is not { Kind: ExprKind.Lit_String or ExprKind.Column } value)
@@ -100,6 +141,7 @@ internal sealed class SchemaQualifier
 
     private string? TargetSchema(string? current, string table)
     {
+        EnsureTempFor(current, table);
         if (current != null)
             return current;
         string? resolved = _schemaOf(table);
@@ -223,9 +265,9 @@ internal sealed class SchemaQualifier
             return;
         foreach (var item in items)
         {
-            if (item.TableName != null && item.SchemaName == null && item.SubSelect == null &&
-                item.FuncName == null && item.ValuesList == null && !IsCte(item.TableName))
-                item.SchemaName = TargetSchema(null, item.TableName);
+            if (item.TableName != null && item.SubSelect == null && item.FuncName == null &&
+                item.ValuesList == null && !IsCte(item.TableName))
+                item.SchemaName = TargetSchema(item.SchemaName, item.TableName);
             VisitSelect(item.SubSelect);
         }
     }

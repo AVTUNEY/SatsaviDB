@@ -1303,7 +1303,7 @@ public sealed partial class SatsaviConnection : IDisposable
             string.Equals(schemaName, "main", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(schemaName, "temp", StringComparison.OrdinalIgnoreCase))
             throw new SatsaviException($"database {schemaName} is already in use", ResultCode.Error);
-        if (_attachedDatabases.Count >= ResourceLimits.MaxAttached)
+        if (AttachedDatabaseCount() >= ResourceLimits.MaxAttached)
             throw new SatsaviException(
                 $"too many attached databases - max {ResourceLimits.MaxAttached}", ResultCode.TooBig);
 
@@ -1336,7 +1336,8 @@ public sealed partial class SatsaviConnection : IDisposable
 
     internal void DetachDatabase(string schemaName)
     {
-        if (DatabaseSchema.IsMainSchema(schemaName))
+        if (DatabaseSchema.IsMainSchema(schemaName) ||
+            (DdlCompiler.IsTempSchema(schemaName) && FindAttachedDatabase(schemaName) != null))
             throw new SatsaviException($"cannot detach database {schemaName}", ResultCode.Error);
         AttachedDatabase database = FindAttachedDatabase(schemaName) ??
             throw new SatsaviException($"no such database: {schemaName}", ResultCode.Error);

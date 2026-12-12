@@ -58,12 +58,15 @@ Called by `SqlStatementCompiler.Compile`.
   (`CompileCreateTable`, `CompileCreateIndex`, `CompileDropTable`,
   `CompileDropIndex`, `CompileAlterTable` via `AlterPlan.SchemaChanges`,
   `TriggerCompiler.Compile`, `MetadataCompiler.Compile(CreateVirtualTableStmt)`).
-- TEMP schema objects are not implemented and are rejected before anything
-  is written: `CREATE TEMP|TEMPORARY TABLE/VIEW/TRIGGER` and `temp.`-qualified
-  CREATE (`DdlCompiler.RejectTemp`) fail with "temporary ... are not
-  supported"; `temp.`-qualified DROP/ALTER fail with "no such ...: temp.x"
-  (`RejectTempTarget`) instead of resolving to the main object.
-  `SchemaTypes`/`DatabaseSchema` have no temp namespace (`TempSchemaTests`).
+- The target database of DDL comes from `DdlCompiler.CreationSchema` (CREATE: `TEMP`/`TEMPORARY` or
+  `temp.` select the per-connection temp database, created on first use through
+  `DatabaseSchema.EnsureTempSchema`; "temporary X name must be unqualified" for `CREATE TEMP ... main.x`;
+  other names go through `DatabaseSchema.CanonicalSchema`, "unknown database X") or from the object found
+  (DROP, ALTER). Catalog rows, cookies, new B-trees and destroyed pages go to that database
+  (`CatalogWriter` and `SchemaRouting`, [../api/attached-databases.md](../api/attached-databases.md)).
+  Temp triggers may target any database (`CreateTriggerStmt.TableSchema`, search order when unqualified);
+  other triggers must be in the database of their table. Temp virtual tables are rejected
+  ("temporary virtual tables are not supported"; SQLite allows them). Tests: `Sql/TempSchemaTests.cs`.
 - Failed or rolled-back DDL: `SqlStatementCompiler.Compile` sets
   `Vdbe.ChangesSchema` for CREATE/DROP/ALTER of tables, views, indexes,
   triggers and virtual tables. When such a program ends in an error or throws,

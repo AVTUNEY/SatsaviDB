@@ -7,8 +7,8 @@ internal static class TriggerCompiler
 {
     internal static void Compile(CreateTriggerStmt ct, VdbeBuilder b, DatabaseSchema schema)
     {
-        DdlCompiler.RejectTemp(ct.Temp, ct.Schema, "triggers");
-        string targetSchema = schema.CanonicalSchema(ct.Schema);
+        bool temp = ct.Temp || DdlCompiler.IsTempSchema(ct.Schema);
+        string targetSchema = DdlCompiler.CreationSchema(ct.Temp, ct.Schema, "trigger", schema);
         if (schema.TriggerExists(ct.Name, targetSchema))
         {
             if (!ct.IfNotExists)
@@ -18,8 +18,13 @@ internal static class TriggerCompiler
             return;
         }
 
-        var table = schema.FindTable(ct.Table, targetSchema)
-            ?? throw new SatsaviException($"no such table: {targetSchema}.{ct.Table}", ResultCode.Error);
+        string tableSchema = ct.TableSchema != null
+            ? schema.HasSchema(ct.TableSchema) ? schema.CanonicalSchema(ct.TableSchema) : ct.TableSchema
+            : temp ? schema.SearchSchemaOf(ct.Table) ?? targetSchema : targetSchema;
+        if (!temp && !string.Equals(tableSchema, targetSchema, StringComparison.OrdinalIgnoreCase))
+            throw new SatsaviException($"trigger {ct.Name} cannot reference objects in database {tableSchema}", ResultCode.Error);
+        var table = schema.FindTable(ct.Table, tableSchema)
+            ?? throw new SatsaviException($"no such table: {tableSchema}.{ct.Table}", ResultCode.Error);
         if (string.Equals(table.Name, CatalogWriter.MasterTable, StringComparison.OrdinalIgnoreCase))
             throw new SatsaviException("cannot create trigger on system table", ResultCode.Error);
         if (table.IsView && ct.Timing != TriggerTiming.InsteadOf)
@@ -32,7 +37,7 @@ internal static class TriggerCompiler
             throw new SatsaviException("CREATE TRIGGER requires its source text", ResultCode.Error);
 
         string sql = SchemaSqlRewriter.CatalogStatementText(ct.OriginalSql);
-        var trigger = SchemaObjectFactory.CreateTrigger(ct, sql, targetSchema);
+        var trigger = SchemaObjectFactory.CreateTrigger(ct, sql, targetSchema, table.Schema);
         trigger.Table = table.Name;
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
@@ -47,7 +52,6 @@ internal static class TriggerCompiler
 
     internal static void Compile(DropTriggerStmt dt, VdbeBuilder b, DatabaseSchema schema)
     {
-        DdlCompiler.RejectTempTarget(dt.Schema, "trigger", dt.Name);
         var trigger = dt.Schema != null && !schema.HasSchema(dt.Schema)
             ? null
             : schema.FindTrigger(dt.Name, dt.Schema ?? "main");

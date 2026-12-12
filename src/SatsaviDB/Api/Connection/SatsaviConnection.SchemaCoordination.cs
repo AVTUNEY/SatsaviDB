@@ -230,14 +230,14 @@ public sealed partial class SatsaviConnection
     {
         var records = CollectStatisticsRecords();
         ExecuteStatisticsNonQuery(
-            $"CREATE TABLE IF NOT EXISTS {SchemaTableNames.StatTable1}(" +
+            $"CREATE TABLE IF NOT EXISTS main.{SchemaTableNames.StatTable1}(" +
             "id INTEGER PRIMARY KEY, stat_key TEXT, row_count INTEGER, distinct_counts TEXT)");
-        ExecuteStatisticsNonQuery($"DELETE FROM {SchemaTableNames.StatTable1}");
+        ExecuteStatisticsNonQuery($"DELETE FROM main.{SchemaTableNames.StatTable1}");
 
         using var insert = CreateCommand();
         insert.BypassOperationLease = true;
         insert.CommandText =
-            $"INSERT INTO {SchemaTableNames.StatTable1} VALUES (?1, ?2, ?3, ?4)";
+            $"INSERT INTO main.{SchemaTableNames.StatTable1} VALUES (?1, ?2, ?3, ?4)";
         insert.Prepare();
         var id = insert.Parameters.AddWithValue("?1", 0L);
         var key = insert.Parameters.AddWithValue("?2", string.Empty);
@@ -296,7 +296,7 @@ public sealed partial class SatsaviConnection
         using var command = CreateCommand();
         command.BypassOperationLease = true;
         command.CommandText =
-            $"SELECT stat_key, row_count, distinct_counts FROM {SchemaTableNames.StatTable1}";
+            $"SELECT stat_key, row_count, distinct_counts FROM main.{SchemaTableNames.StatTable1}";
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {

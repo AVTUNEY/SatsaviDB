@@ -31,8 +31,10 @@ cross-connection refresh), `PersistentIndexStore` and the executor
   `(TriggerInfo.Schema, Name)`, listed per table by `(TableSchema, Table)`. `IndexesForTable`,
   `TriggersOnTable`, `TriggersForTable` and `HasTriggerForTable` take the `TableInfo` (string overloads of
   the last two take a table key), so a lookup can never mix `main.x` and `aux.x`.
-- Schemas other than `main` must be registered (`RegisterSchema` by `SatsaviConnection.AttachDatabase`;
-  `UnregisterSchema` drops every object of the schema). `CanonicalSchema` throws "unknown database X" for
+- Schemas other than `main` must be registered (`RegisterSchema(name, file)` by
+  `SatsaviConnection.AttachDatabase` and `CreateTempDatabase`; `UnregisterSchema` drops every object of the
+  schema). `temp` is registered on first use through `EnsureTempSchema` (a per-connection callback,
+  `TempSchemaProvider`). `CanonicalSchema` throws "unknown database X" for
   an unregistered name; DDL compilers call it before emitting anything.
 - Views and triggers resolve unqualified names inside their own schema (main included), as SQLite fixes
   them: `SchemaQualifier.Qualify` sets the schema on every unqualified table reference of a view body

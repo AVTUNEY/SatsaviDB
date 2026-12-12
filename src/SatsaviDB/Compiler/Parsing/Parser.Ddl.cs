@@ -256,6 +256,11 @@ internal sealed partial class Parser
             throw new SatsaviParseException("Expected ON in trigger", _tok.Peek().Pos);
         _tok.Next();
         stmt.Table = ExpectName();
+        if (_tok.TryConsume(TokenType.Dot))
+        {
+            stmt.TableSchema = stmt.Table;
+            stmt.Table = ExpectName();
+        }
 
         if (_tok.Check(TokenType.For))
         {

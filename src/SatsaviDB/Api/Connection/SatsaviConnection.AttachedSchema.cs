@@ -65,6 +65,30 @@ public sealed partial class SatsaviConnection
         }
     }
 
+    private int AttachedDatabaseCount()
+    {
+        int count = 0;
+        foreach (AttachedDatabase database in _attachedDatabases)
+        {
+            if (!DdlCompiler.IsTempSchema(database.Name))
+                count++;
+        }
+        return count;
+    }
+
+    private void CreateTempDatabase()
+    {
+        if (!_open || StorageOnly || FindAttachedDatabase(DatabaseSchema.TempSchemaName) != null)
+            return;
+        var storage = new SatsaviConnection(":memory:") { StorageOnly = true };
+        storage.Open();
+        var database = new AttachedDatabase(DatabaseSchema.TempSchemaName, "", storage);
+        _attachedDatabases.Add(database);
+        Schema.RegisterSchema(DatabaseSchema.TempSchemaName);
+        AddCatalogTables(DatabaseSchema.TempSchemaName);
+        ClearQueryPlanCache();
+    }
+
     private void ReloadAttachedSchema(AttachedDatabase database)
     {
         ClearQueryPlanCache();

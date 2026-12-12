@@ -397,9 +397,8 @@ internal static partial class DmlCompiler
     }
 
     private static string SqlTableName(TableInfo table)
-        => DatabaseSchema.IsMainSchema(table.Schema)
-            ? SchemaSqlRewriter.QuoteIdentifier(table.Name)
-            : SchemaSqlRewriter.QuoteIdentifier(table.Schema) + "." + SchemaSqlRewriter.QuoteIdentifier(table.Name);
+        => SchemaSqlRewriter.QuoteIdentifier(DatabaseSchema.IsMainSchema(table.Schema) ? "main" : table.Schema) + "." +
+           SchemaSqlRewriter.QuoteIdentifier(table.Name);
 
     private static string SqlText(string value) => "'" + value.Replace("'", "''") + "'";
 }

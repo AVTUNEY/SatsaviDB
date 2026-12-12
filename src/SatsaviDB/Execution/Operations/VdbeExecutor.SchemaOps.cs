@@ -99,6 +99,8 @@ internal sealed partial class VdbeExecutor
             var errors = new StringBuilder(512);
             foreach (var table in schema.AllTables())
             {
+                if (!SatsaviDB.Compiler.DatabaseSchema.IsMainSchema(table.Schema))
+                    continue;
                 for (int foreignKeyIndex = 0; foreignKeyIndex < table.ForeignKeys.Count; foreignKeyIndex++)
                 {
                     var foreignKey = table.ForeignKeys[foreignKeyIndex];
@@ -126,7 +128,7 @@ internal sealed partial class VdbeExecutor
                         ? table.Columns[foreignKey.LocalColIndex].Name
                         : "rowid";
                     string sql =
-                        $"SELECT 1 FROM \"{table.Name}\" AS child WHERE child.\"{childColumn}\" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM \"{foreignKey.ParentTable}\" AS parent WHERE parent.\"{parentPrimaryKey}\" = child.\"{childColumn}\") LIMIT 1";
+                        $"SELECT 1 FROM main.\"{table.Name}\" AS child WHERE child.\"{childColumn}\" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM main.\"{foreignKey.ParentTable}\" AS parent WHERE parent.\"{parentPrimaryKey}\" = child.\"{childColumn}\") LIMIT 1";
                     try
                     {
                         using var check = connection.Prepare(sql);

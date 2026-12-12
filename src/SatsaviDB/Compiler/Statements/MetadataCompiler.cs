@@ -15,7 +15,8 @@ internal static class MetadataCompiler
 
     internal static void Compile(CreateVirtualTableStmt cvt, VdbeBuilder b, DatabaseSchema schema)
     {
-        DdlCompiler.RejectTemp(false, cvt.Schema, "tables");
+        if (DdlCompiler.IsTempSchema(cvt.Schema))
+            throw new SatsaviException("temporary virtual tables are not supported", ResultCode.Error);
         if (!DatabaseSchema.IsMainSchema(cvt.Schema))
             throw new SatsaviException("virtual tables in attached databases are not supported", ResultCode.Error);
         if (schema.FindTable(cvt.Name, cvt.Schema ?? "main") != null)

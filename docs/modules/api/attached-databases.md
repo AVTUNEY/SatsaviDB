@@ -43,6 +43,16 @@ Name lookup: unqualified names search main, then attached databases in attach or
 triggers are fixed to their own schema ([../compiler/schema.md](../compiler/schema.md)).
 `pragma_table_info(t[, schema])` follows the same order.
 
+## TEMP database
+
+`temp` is an `AttachedDatabase` over a private `:memory:` storage connection, created on first reference
+by `CreateTempDatabase` (installed as `DatabaseSchema.TempSchemaProvider` by the connection constructor;
+`DatabaseSchema.EnsureTempSchema` calls it from DDL compilation and `SchemaQualifier`). It gets the
+catalog tables `temp.satsavi_master` and `satsavi_temp_master` (`AddCatalogTables`), comes first in the
+search order, is listed as seq 1, is not counted by `MaxAttached`, cannot be detached and is disposed
+with the connection. Temp triggers on main tables are stored in temp and keyed by the table's schema
+(`TriggerInfo.TableSchema`). [ADR-0021](../../adr/0021-schema-namespaces-name-search-order-and-temp.md).
+
 ## Transaction participation
 
 - **Join.** `VdbeExecutor.ExecuteTransaction` (P1 = 0) calls `JoinReferencedAttachedDatabases`, which
