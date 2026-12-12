@@ -45,13 +45,23 @@ The earlier tier-2 fast-path chain also handles `TryCompileSimpleCountStar`, `Tr
 - Collation (W5.31): GROUP BY keys group by their collation (explicit COLLATE, else the column's;
   `GroupKeyCollations`). A collated key disables the tier-1 grouped matcher (`AggregatePlanner.HasCollatedExpression`),
   streaming, hash and join-hash grouping; the sorter-based path sorts with the collations (`SorterOpen` P4.P) and
-  detects group changes with `NeNull` carrying the collation (`EmitGroupKeyChangeJump`). The output key is the
-  group's first row (`EmitGroupedSorterDrainLoop` copies the key only when a group starts), like SQLite.
+  detects group changes with `NeNull` carrying the collation (`EmitGroupKeyChangeJump`). The output key comes
+  from the same row as the bare columns (below).
   `min`/`max` and `count`/`sum`/`total`/`avg(DISTINCT ...)` over a NOCASE or RTRIM argument run as
   `min__nocase`, `__count_distinct__rtrim`, ... (`AggregateCollationSuffix`, `AggregateFunctions.RegisterCollatedVariants`),
   which compare with `VdbeMem.Compare` and hash folded text; tier 1 rejects such queries (`HasCollatedAggregate`)
   and `TryCompileSimpleTableAggregates` declines them. Aggregate ORDER BY terms (including ordinals and aliases)
   sort with the result expression's collation (`OrderByTermCollation`).
+- Bare columns (result expressions that are neither aggregates nor group keys) and projected group keys follow
+  SQLite's accumulator rule: they are loaded from the first row of the group, and afterwards from every row on
+  which the last distinct `min`/`max` aggregate (in SQLite's order: result columns, ORDER BY, HAVING;
+  `LastMinMaxAggregateKey`) did not skip. The aggregate reports that through
+  `SatsaviAggContext.SkipBareColumnLoad` (set like SQLite's `sqlite3SkipAccumulatorLoad`: not a new best, or
+  NULL once a best exists), and `Opcode.AggSkipsBareColumns` jumps over the load. The sorter drain
+  (`EmitGroupedSorterBareColumnLoad`, deep `Copy`, because the source registers are reused) and the no-group
+  path (`EmitNoGroupAggregateRowSteps`, first row via `Once`) implement it (`Sql/BareColumnAggregateDifferentialTests.cs`).
+  Not covered: a min/max that appears only in ORDER BY does not decide (the group's first row is used), and
+  with ties SQLite's choice can depend on its plan (the min/max optimisation reads one index row).
 - A GROUP BY with no aggregates reaches this area only when some group key is not projected; otherwise `QueryOptimizer.NormalizeGroupByWithoutAggregates` turns it into DISTINCT first ([access-paths.md](access-paths.md)).
 - Group boundaries in the sorter-based and streaming emitters (`EmitGroupedSorterDrainLoop`, `StreamingAggregateCompilation`) compare keys with `NeNull`, so NULL keys form their own group and NULL to non-NULL is a change.
 - OFFSET in `EmitHavingAndResult` (`ResultEmission.cs`) skips only the current group's row; LIMIT exhaustion jumps to the caller's end label.
@@ -73,6 +83,5 @@ None in this folder. Runtime aggregate state is pooled in Execution (`AggSlotPoo
 ## Known issues and risks
 
 All reproduced with the Release build.
-- **Bare columns next to min/max.** SQLite fills bare columns (and a collated group key) from the row that produced `min()`/`max()`; this engine takes the group key from the group's first row.
 - **Filtered aggregates re-check WHERE.** `FilteredAggregateEmitter.EmitWherePredicate` evaluates the whole `select.Where` per row, which is why `sum(id) WHERE n < 20` is correct while the `IndexCountRange` count above is not.
 - **Tier-1 grouped emitter ignores LIMIT only by guard.** `TryMatchGroupedAggregate` rejects LIMIT/OFFSET/HAVING/DISTINCT, and `EmitGroupedAggregate` has no code for them; loosening the matcher without adding emission would silently drop those clauses.

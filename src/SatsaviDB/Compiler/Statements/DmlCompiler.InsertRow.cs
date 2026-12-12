@@ -160,7 +160,8 @@ internal static partial class DmlCompiler
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.Before, _schema, _b,
                 newRowBase: _baseReg, nCols: _columnCount);
             _b.AddOp3(Opcode.MakeRecord, _baseReg, _columnCount, _recordReg);
-            _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
+            int insertAddr = _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
+            _b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertSetsLastRowid;
             EmitSequenceAdvance();
             EmitIndexWrites(Opcode.IdxInsert, _baseReg, _rowidReg);
             if (_schema.ForeignKeysEnabled && _table.ForeignKeys.Count > 0)
@@ -394,7 +395,6 @@ internal static partial class DmlCompiler
             EmitStoredRowRead(oldBase, oldRowid);
             EmitIndexWrites(Opcode.IdxDelete, oldBase, oldRowid);
             int delete = _b.AddOp2(Opcode.Delete, InsertTableCursor, 0);
-            _b.Vdbe.AOp[delete].P5 = VdbeOpFlags.DeleteWithoutChangeCount;
         }
 
         private void EmitStoredRowRead(int baseReg, int rowidReg)
@@ -499,9 +499,7 @@ internal static partial class DmlCompiler
             int written = _b.MakeLabel();
             _b.AddOp3(Opcode.Eq, newRowid, inPlace, _existingRowidReg);
             int delete = _b.AddOp2(Opcode.Delete, InsertTableCursor, 0);
-            _b.Vdbe.AOp[delete].P5 = VdbeOpFlags.DeleteWithoutChangeCount;
             int insert = _b.AddOp3(Opcode.Insert, InsertTableCursor, record, newRowid);
-            _b.Vdbe.AOp[insert].P5 = VdbeOpFlags.InsertKeepsLastRowid;
             _b.AddOp2(Opcode.Goto, 0, written);
             _b.ResolveLabel(inPlace);
             EmitUpsertRewrite(record);
@@ -511,7 +509,6 @@ internal static partial class DmlCompiler
         private void EmitUpsertRewrite(int record)
         {
             int insert = _b.AddOp3(Opcode.Insert, InsertTableCursor, record, _existingRowidReg);
-            _b.Vdbe.AOp[insert].P5 = VdbeOpFlags.InsertKeepsLastRowid;
         }
     }
 }

@@ -5,7 +5,7 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Functions;
 
-internal static class AggregateFunctions
+internal static partial class AggregateFunctions
 {
     internal static void RegisterAll()
     {
@@ -34,6 +34,7 @@ internal static class AggregateFunctions
 
         RegisterCollatedVariants("NOCASE", "__nocase");
         RegisterCollatedVariants("RTRIM", "__rtrim");
+        RegisterDistinctWrappers();
     }
 
     private static void RegisterCollatedVariants(string collation, string suffix)
@@ -67,7 +68,11 @@ internal static class AggregateFunctions
         agg.UserData ??= new MinMaxState { IsMax = isMax };
         var st = (MinMaxState)agg.UserData;
         if (agg.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0)
+        {
+            agg.SkipBareColumnLoad = st.HasBest;
             return;
+        }
+        agg.SkipBareColumnLoad = false;
         if (!st.HasBest)
         {
             st.HasBest = true;
@@ -77,6 +82,8 @@ internal static class AggregateFunctions
         int cmp = VdbeMem.Compare(in args[0], in st.Best, collation);
         if ((isMax && cmp > 0) || (!isMax && cmp < 0))
             BuiltinFunctions.Copy(args[0], ref st.Best);
+        else
+            agg.SkipBareColumnLoad = true;
     }
 
     private static void A(string name, int nArg, SatsaviAggStepFunc step, SatsaviAggFinalFunc final, SatsaviAggInverseFunc? inverse = null)
@@ -282,29 +289,33 @@ internal static class AggregateFunctions
     private static void MinStep(SatsaviAggContext agg, Mem[] args)
     {
         agg.UserData ??= new MinMaxState { IsMax = false };
-        AggMinMaxStep((MinMaxState)agg.UserData, args, agg.ArgCount, false);
+        agg.SkipBareColumnLoad = !AggMinMaxStep((MinMaxState)agg.UserData, args, agg.ArgCount, false);
     }
 
     private static void MaxStep(SatsaviAggContext agg, Mem[] args)
     {
         agg.UserData ??= new MinMaxState { IsMax = true };
-        AggMinMaxStep((MinMaxState)agg.UserData, args, agg.ArgCount, true);
+        agg.SkipBareColumnLoad = !AggMinMaxStep((MinMaxState)agg.UserData, args, agg.ArgCount, true);
     }
 
-    private static void AggMinMaxStep(MinMaxState st, Mem[] args, int argCount, bool isMax)
+    private static bool AggMinMaxStep(MinMaxState st, Mem[] args, int argCount, bool isMax)
     {
-        if (argCount == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        if (argCount == 0 || (args[0].Flags & MemFlags.Null) != 0)
+            return !st.HasBest;
         if (!st.HasBest)
         {
             st.HasBest = true;
             BuiltinFunctions.Copy(args[0], ref st.Best);
+            return true;
         }
-        else
+
+        int cmp = BuiltinFunctions.MemCompare(args[0], st.Best);
+        if ((isMax && cmp > 0) || (!isMax && cmp < 0))
         {
-            int cmp = BuiltinFunctions.MemCompare(args[0], st.Best);
-            if ((isMax && cmp > 0) || (!isMax && cmp < 0))
-                BuiltinFunctions.Copy(args[0], ref st.Best);
+            BuiltinFunctions.Copy(args[0], ref st.Best);
+            return true;
         }
+        return false;
     }
 
     private static void MinFinal(SatsaviAggContext agg, SatsaviContext ctx)

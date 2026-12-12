@@ -59,7 +59,20 @@
 1. Prepare: `SatsaviConnection.Prepare` either compiles (`CompileStatement` returns `new SatsaviStatement(vdbe)` from the compiler) or, for cacheable SQL, clones a cached template (`Vdbe.CloneTemplate`) and calls `RentCachedStatement`, which sets `Btree`, `Db`, `Pc`, `Rc`, `NChange`, `EVdbeState = Init`, `ZErrMsg` and calls `StatementPool.Rent`.
 2. Bind: `SatsaviCommand.BindParameters` calls `BindInt64` / `BindText` / ... on `AVar`.
 3. Step: `SatsaviDataReader.Read` or `SatsaviCommand.ExecuteNonQuery/ExecuteScalar` call `Step` until `Done` or `Error`.
-4. Reset: `SatsaviStatement.Reset` ends an implicit read transaction, calls `ExecutionFrame.ResetProgram`, and zeroes `SatsaviConnection.Changes`.
+4. Reset: `SatsaviStatement.Reset` ends an implicit read transaction and calls `ExecutionFrame.ResetProgram`. It leaves `SatsaviConnection.Changes` alone.
+
+Row-change counters follow SQLite's `sqlite3_changes`/`sqlite3_total_changes`. `SqlStatementCompiler.Compile` sets
+`Vdbe.CountedRowChanges` for INSERT and UPDATE (`Inserts`) and DELETE (`Deletes`); every other program counts nothing.
+`VdbeExecutor.NoteRowInserted`/`NoteRowDeleted` add one to `Vdbe.NChange` only for that kind of write on cursor 0 (the
+DML target), so index entries, catalog rows, `satsavi_sequence`, ephemeral rows and REPLACE deletes are not counted;
+`PatchRecord` in place counts as the update's insert. `VdbeExecutor.PublishRowChanges` sets `Changes` and adds to
+`TotalChanges` when the program halts: `NChange` on success or OR FAIL, 0 when the statement was rolled back.
+`last_insert_rowid` moves only on an Insert with `VdbeOpFlags.InsertSetsLastRowid` (the INSERT row write in
+`DmlCompiler.InsertRow`, not the upsert update). Triggers and FK actions run as nested statements that publish their
+own counts into `TotalChanges`; `ExecuteTriggerStatement` restores `Changes` and `LastInsertRowid` afterwards, like
+SQLite's frame restore. `SatsaviCommand.ExecuteNonQuery` returns `NChange` (0 for DDL, TCL and PRAGMA).
+Gap: the table row is written before its index entries, so a row that then fails a UNIQUE check has already moved
+`last_insert_rowid` (SQLite checks constraints first). Tests: `Sql/ChangeCounterDifferentialTests.cs`.
 5. Return: `SatsaviCommand.ReleaseCompiled` calls `StatementPool.Return`, which calls `PrepareForPoolStorage` and stores the statement in the `[ThreadStatic]` slot or the shared stack.
 
 Full detail, including the field-by-field survival list, is in [statement-lifecycle-and-pooling.md](statement-lifecycle-and-pooling.md).

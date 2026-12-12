@@ -7,6 +7,23 @@ internal sealed partial class VdbeExecutor
 {
     private void ExecuteTriggerStatement(in VdbeOp op, Mem[] aMem)
     {
+        if (_v.Db is not global::SatsaviDB.SatsaviConnection connection)
+            return;
+        long lastInsertRowid = connection.LastInsertRowid;
+        long changes = connection.Changes;
+        try
+        {
+            RunTriggerStatement(in op, aMem);
+        }
+        finally
+        {
+            connection.LastInsertRowid = lastInsertRowid;
+            connection.Changes = changes;
+        }
+    }
+
+    private void RunTriggerStatement(in VdbeOp op, Mem[] aMem)
+    {
         do
         {
             var encoded = op.P4.Z;

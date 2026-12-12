@@ -62,6 +62,14 @@ internal sealed partial class VdbeExecutor
         _frame.ReleaseProgramResources();
     }
 
+    private void PublishRowChanges(long changes)
+    {
+        if (_v.CountedRowChanges == RowChangeCounting.None || _v.Db is not SatsaviConnection connection)
+            return;
+        connection.Changes = changes;
+        connection.TotalChanges += changes;
+    }
+
     public StepResult Step()
     {
         if (_v.EVdbeState == VdbeState.Halt)
@@ -91,9 +99,16 @@ internal sealed partial class VdbeExecutor
         {
             StepResult result = ExecuteLoop();
             if (result == StepResult.Done)
+            {
                 CompleteStatementScope();
+                PublishRowChanges(_v.NChange);
+            }
             else if (result != StepResult.Row)
+            {
+                bool keepsChanges = _haltConstraintAction == ConstraintAction.Fail;
                 EndFailedStatementScope();
+                PublishRowChanges(keepsChanges ? _v.NChange : 0);
+            }
             return result;
         }
         catch (PagerCrashInjectionException)
@@ -105,11 +120,13 @@ internal sealed partial class VdbeExecutor
         {
             _v.EVdbeState = VdbeState.Halt;
             AbortStatementScopeAfterException();
+            PublishRowChanges(0);
             throw;
         }
         catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
         {
             AbortStatementScopeAfterException();
+            PublishRowChanges(0);
             ReleaseExecutionState();
             _frame.ResetProgram();
             throw;

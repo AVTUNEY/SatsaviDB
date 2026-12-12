@@ -142,7 +142,11 @@ Called by `SqlStatementCompiler.Compile`.
   column that does not exist fails with "no such column: X".
 - DML cursor layout: target table cursor 0, index cursors `100 + i`
   (`insIdxBase`), CTE cursors from 200 (`SetupDmlCtes`), view-trigger
-  ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`).
+  ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`). `SqlStatementCompiler.Compile` reserves
+  `DmlCompiler.TargetCursorCount` slots before compiling INSERT, UPDATE or DELETE, so inline subqueries
+  (`ExprCompiler.TryCompileExistsInline` and the scalar lookups, which take `VdbeBuilder.NextCursorSlot`)
+  never reopen cursor 0 read-only; they did, and UPDATE/DELETE with such a subquery failed with
+  "Delete failed: ReadOnly" or changed nothing (`Sql/SubqueryScopeDifferentialTests.cs`).
 - Triggers fire through `Opcode.VCallStmt` whose P4 is
   `table \x01 whenSql \x02 bodySql`, built by `TriggerCompiler.EmitTriggers`
   from `StatementSerializer` output; the executor caches one command per
@@ -153,7 +157,15 @@ Called by `SqlStatementCompiler.Compile`.
   every row's trigger with the first row's values.
 - TCL: `BEGIN` -> `Transaction` (mode 0/1/2) + `AutoCommit 0`; `COMMIT` ->
   `AutoCommit 1`; `ROLLBACK` -> `AutoCommit 1,1` or `Savepoint 2 name`;
-  `SAVEPOINT` -> `Savepoint 0`; `RELEASE` -> `Savepoint 1`.
+  `SAVEPOINT` -> `Savepoint 0`; `RELEASE` -> `Savepoint 1`. The `Savepoint` op calls
+  `SatsaviConnection.OpenUserSavepoint` / `ReleaseUserSavepoint` / `RollbackToUserSavepoint`
+  (`Api/Connection/SatsaviConnection.Savepoints.cs`), which follow SQLite: SAVEPOINT outside a transaction
+  begins a deferred one (`TransactionContext.StartedBySavepoint`) and RELEASE of its outermost savepoint
+  commits; ROLLBACK TO keeps the savepoint and the transaction; RELEASE releases the named savepoint and
+  every later one; names match case-insensitively, the most recent first, and nest when repeated; an unknown
+  name fails with "no such savepoint: X". The names live in `TransactionContext`; the pager and attached
+  databases see a per-depth name (`StorageSavepointName`), so a repeated name is a new pager savepoint
+  (`Sql/SavepointDifferentialTests.cs`).
 
 ## Key types
 
@@ -231,6 +243,10 @@ All "observed" items were reproduced with the built library.
   autoindexes (no root page) are skipped; `REINDEX collation-name` is a
   no-op. `Clear` counts the removed entries as changes only when its P3 is
   not 0 (SQLite's rule), and REINDEX emits P3 = 0.
+- Generated columns (observed against SQLite): NOT NULL, CHECK and UNIQUE on a generated column are
+  not enforced (`DmlCompiler.Constraints` skips generated columns), a STORED column keeps its old value
+  after UPDATE of the columns it depends on, and `PRAGMA table_info` lists generated columns (SQLite
+  hides them; `table_xinfo` reports `hidden` 2/3).
 - `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).

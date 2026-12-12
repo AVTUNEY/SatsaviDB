@@ -6,6 +6,17 @@ namespace SatsaviDB.Compiler;
 
 internal static class SqlStatementCompiler
 {
+    private static void ApplyResultColumnNames(List<string?>? names, VdbeBuilder b)
+    {
+        if (names == null || names.Count != b.Vdbe.NResColumn)
+            return;
+        for (int i = 0; i < names.Count; i++)
+        {
+            if (names[i] != null)
+                b.SetColName(i, 0, names[i]!);
+        }
+    }
+
     public static SatsaviStatement Compile(
         Statement stmt,
         DatabaseSchema schema,
@@ -21,16 +32,24 @@ internal static class SqlStatementCompiler
         switch (stmt)
         {
             case Select sel:
+                List<string?>? names = DerivedTableColumns.OutputNameOverrides(sel, schema);
                 PhysicalPlanCompiler.Compile(sel, b, schema, pool, caseSensitiveLike);
+                ApplyResultColumnNames(names, b);
                 break;
             case InsertStmt ins:
+                b.AllocCursor(DmlCompiler.TargetCursorCount);
                 DmlCompiler.Compile(ins, b, schema);
+                b.Vdbe.CountedRowChanges = RowChangeCounting.Inserts;
                 break;
             case UpdateStmt upd:
+                b.AllocCursor(DmlCompiler.TargetCursorCount);
                 DmlCompiler.Compile(upd, b, schema);
+                b.Vdbe.CountedRowChanges = RowChangeCounting.Inserts;
                 break;
             case DeleteStmt del:
+                b.AllocCursor(DmlCompiler.TargetCursorCount);
                 DmlCompiler.Compile(del, b, schema);
+                b.Vdbe.CountedRowChanges = RowChangeCounting.Deletes;
                 break;
             case CreateTableStmt ct:
                 DdlCompiler.Compile(ct, b, schema);

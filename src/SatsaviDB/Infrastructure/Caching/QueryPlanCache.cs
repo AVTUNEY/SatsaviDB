@@ -24,7 +24,7 @@ internal sealed class QueryPlanCache : IDisposable
     public QueryPlanCache(int maxSize = 256)
     {
         _maxSize = maxSize < 2 ? 2 : maxSize;
-        _cache = new Dictionary<string, CachedPlan>(_maxSize);
+        _cache = new Dictionary<string, CachedPlan>();
         _lruOrder = new LinkedList<string>();
     }
 
@@ -167,6 +167,9 @@ internal static class SqlNormalizer
             {
                 if (!inString)
                 {
+                    if (prevWasSpace > 0 && sb.Length > 0)
+                        sb.Append(' ');
+                    prevWasSpace = 0;
                     inString = true;
                     stringChar = c;
                     sb.Append(c);

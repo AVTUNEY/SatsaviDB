@@ -223,12 +223,11 @@ internal sealed partial class Parser
 
         }
 
+        int start = _tok.Peek().Pos;
         var expr = ParseExpr();
-
-        if (expr.Kind == ExprKind.Column && _tok.Check(TokenType.Dot))
-        {
-
-        }
+        string? sourceName = expr.Kind is ExprKind.Column or ExprKind.Star && expr.Collation == null
+            ? null
+            : SourceTextUntilCurrentToken(start);
 
         string? alias = null;
         if (_tok.TryConsume(TokenType.As))
@@ -236,7 +235,7 @@ internal sealed partial class Parser
         else if (_tok.Check(TokenType.Id))
             alias = _tok.Next().Value;
 
-        return new ResultColumn { Expression = expr, Alias = alias };
+        return new ResultColumn { Expression = expr, Alias = alias, SourceName = sourceName };
     }
 
     private List<FromItem> ParseFrom()

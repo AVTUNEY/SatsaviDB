@@ -7,6 +7,7 @@ namespace SatsaviDB.Compiler;
 
 internal static partial class DmlCompiler
 {
+    internal const int TargetCursorCount = 1;
     private const int InsertTableCursor = 0;
     private const int InsertIndexCursorBase = 100;
     private const int InsertSourceCursor = 90;

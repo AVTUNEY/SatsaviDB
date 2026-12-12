@@ -1,3 +1,4 @@
+using SatsaviDB.Functions;
 using System;
 using System.Collections.Generic;
 
@@ -175,7 +176,7 @@ internal static partial class PhysicalSelectCompiler
             return false;
         string? upper = expression.Name?.ToUpperInvariant();
         return upper is "MIN" or "MAX" ||
-               (expression.Distinct && upper is "COUNT" or "SUM" or "TOTAL" or "AVG");
+               (expression.Distinct && DistinctImplementationName(upper) != null);
     }
 
     internal static string? AggregateCollationSuffix(Expr expression, CompileContext ctx)
@@ -195,18 +196,23 @@ internal static partial class PhysicalSelectCompiler
 
     private static string AggregateImplementationName(Expr expression)
     {
-        if (expression.Distinct)
-            return expression.Name?.ToUpperInvariant() switch
-            {
-                "COUNT" => "__count_distinct",
-                "SUM" => "__sum_distinct",
-                "TOTAL" => "__total_distinct",
-                "AVG" => "__avg_distinct",
-                _ => expression.Name ?? "count",
-            };
+        if (expression.Distinct && expression.Args is { Count: 1 })
+            return DistinctImplementationName(expression.Name?.ToUpperInvariant()) ?? expression.Name ?? "count";
 
         return expression.Name ?? "count";
     }
+
+    private static string? DistinctImplementationName(string? upperName)
+        => upperName switch
+        {
+            "COUNT" => "__count_distinct",
+            "SUM" => "__sum_distinct",
+            "TOTAL" => "__total_distinct",
+            "AVG" => "__avg_distinct",
+            "GROUP_CONCAT" or "JSON_GROUP_ARRAY" or "MEDIAN" or "FIRST" or "LAST"
+                => AggregateFunctions.DistinctWrapperPrefix + upperName.ToLowerInvariant(),
+            _ => null,
+        };
 
     private static void BuildGroupedNonAggregateLayout(
         Select sel,

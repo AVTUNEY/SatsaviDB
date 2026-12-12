@@ -32,9 +32,95 @@ internal static class DerivedTableColumns
                 continue;
             }
 
-            names.Add(column.Alias ?? (column.Expression?.Kind == ExprKind.Column ? column.Expression.Name ?? $"col{names.Count}" : $"col{names.Count}"));
+            names.Add(column.Alias ?? (column.Expression?.Kind == ExprKind.Column ? column.Expression.Name : null)
+                ?? column.SourceName ?? $"col{names.Count}");
         }
         return names;
+    }
+
+    public static List<string?>? OutputNameOverrides(Select select, DatabaseSchema schema)
+    {
+        Select first = select;
+        while (first.Prior != null)
+            first = first.Prior;
+
+        IReadOnlyList<CteDefinition>? ctes = WithCtes(null, select.Ctes ?? first.Ctes);
+        if (!MayRenameResultColumns(first, schema, ctes))
+            return null;
+        var overrides = new List<string?>(first.Columns.Count);
+        var expanded = new List<string>();
+        foreach (ResultColumn column in first.Columns)
+        {
+            string? starTable = StarQualifier(column, out bool isStar);
+            if (isStar)
+            {
+                expanded.Clear();
+                if (!TryExpandStar(first, starTable, schema, ctes, 0, expanded))
+                    return null;
+                overrides.AddRange(expanded);
+                continue;
+            }
+
+            if (column.Alias != null)
+                overrides.Add(null);
+            else if (column.Expression is { Kind: ExprKind.Rowid } or { Kind: ExprKind.Column, Name: "rowid" or "oid" or "_rowid_" })
+                overrides.Add(RowidAliasName(first, column.Expression, schema) ?? column.SourceName);
+            else
+                overrides.Add(column.SourceName);
+        }
+        return overrides;
+    }
+
+    private static bool MayRenameResultColumns(Select first, DatabaseSchema schema, IReadOnlyList<CteDefinition>? ctes)
+    {
+        foreach (ResultColumn column in first.Columns)
+        {
+            if (column.Alias != null)
+                continue;
+            if (column.SourceName != null)
+                return true;
+            if (column.Expression is { Kind: ExprKind.Column, Name: "rowid" or "oid" or "_rowid_" })
+                return true;
+            StarQualifier(column, out bool isStar);
+            if (isStar && first.From != null)
+            {
+                foreach (FromItem item in first.From)
+                {
+                    if (item.TableName == null || FindCte(ctes, item.TableName) != null ||
+                        schema.FindTable(item.TableName, item.SchemaName ?? "main") is not { IsView: false })
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static string? RowidAliasName(Select select, Expr rowid, DatabaseSchema schema)
+    {
+        FromItem? source = null;
+        foreach (FromItem item in select.From)
+        {
+            if (rowid.TableName == null
+                || string.Equals(item.Alias ?? item.TableName, rowid.TableName, StringComparison.OrdinalIgnoreCase))
+            {
+                if (source != null)
+                    return null;
+                source = item;
+            }
+        }
+        if (source?.TableName == null || source.SubSelect != null)
+            return null;
+        TableInfo? table = schema.FindTable(source.TableName, source.SchemaName ?? "main");
+        if (table == null || table.IsView || table.WithoutRowid)
+            return null;
+        if (rowid.Kind == ExprKind.Column && table.ColumnIndex(rowid.Name!) >= 0)
+            return null;
+        foreach (ColumnInfo column in table.Columns)
+        {
+            if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
+                return column.Name;
+        }
+        return null;
     }
 
     private static string? StarQualifier(ResultColumn column, out bool isStar)
@@ -140,10 +226,17 @@ internal static class DerivedTableColumns
         if (table == null)
             return null;
         if (table.IsView)
-            return string.IsNullOrEmpty(table.ViewSql) ? null : OutputNames(new Parser(table.ViewSql).ParseSelect(), schema, null, depth + 1);
+            return ViewSelect(table) is { } view ? OutputNames(view, schema, null, depth + 1) : null;
         if (table.Columns.Count == 0)
             return null;
         return ColumnNames(table);
+    }
+
+    private static Select? ViewSelect(TableInfo view)
+    {
+        if (view.Sql != null && new Parser(view.Sql).ParseOne() is CreateTableStmt { IsView: true, AsSelect: { } select })
+            return select;
+        return string.IsNullOrEmpty(view.ViewSql) ? null : new Parser(view.ViewSql).ParseSelect();
     }
 
     private static List<string> ColumnNames(TableInfo table)

@@ -869,8 +869,6 @@ internal sealed class SorterState
             src.Z.AsSpan(0, src.N).CopyTo(buf);
             dst.Z = buf;
             dst.N = src.N;
-            // Sorter buffers use Dyn as an internal ownership bit. Shallow aliases
-            // deliberately omit it so every pooled payload is returned exactly once.
             dst.Flags |= MemFlags.Dyn;
         }
         if (prev != null && (prevFlags & MemFlags.Dyn) != 0)
@@ -1198,6 +1196,13 @@ internal sealed class VdbeObjectPool
     }
 }
 
+internal enum RowChangeCounting : byte
+{
+    None,
+    Inserts,
+    Deletes,
+}
+
 internal sealed class Vdbe
 {
     internal static readonly Vdbe Detached = new() { EVdbeState = VdbeState.Halt };
@@ -1235,7 +1240,7 @@ internal sealed class Vdbe
     public bool NoAutoCommit;
     public bool ReadOnly;
     public bool BIsReader;
-    public bool ChangeCntOn;
+    public RowChangeCounting CountedRowChanges;
     public bool SkipsStatementJournal;
     public bool ChangesSchema;
     public bool HasEphemeralCursors;
@@ -1316,7 +1321,7 @@ internal sealed class Vdbe
         clone.NoAutoCommit = false;
         clone.ReadOnly = ReadOnly;
         clone.BIsReader = BIsReader;
-        clone.ChangeCntOn = ChangeCntOn;
+        clone.CountedRowChanges = CountedRowChanges;
         clone.SkipsStatementJournal = SkipsStatementJournal;
         clone.ChangesSchema = ChangesSchema;
         clone.HasEphemeralCursors = HasEphemeralCursors;

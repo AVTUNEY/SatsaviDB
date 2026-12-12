@@ -426,6 +426,8 @@ internal sealed partial class Parser
                 {
                     if (_tok.Check(TokenType.Star))
                     {
+                        if (distinct)
+                            throw new SatsaviParseException("near \"*\": syntax error", _tok.Peek().Pos);
                         _tok.Next();
                         args.Add(new Expr { Kind = ExprKind.Star });
                     }

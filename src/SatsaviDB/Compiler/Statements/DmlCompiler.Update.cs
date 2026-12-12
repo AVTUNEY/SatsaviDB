@@ -578,7 +578,7 @@ internal static partial class DmlCompiler
         int rowidReg)
     {
         int insertAddr = b.AddOp3(Opcode.Insert, cursor, recordReg, rowidReg);
-        b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertUseCurrentPosition | VdbeOpFlags.InsertKeepsLastRowid;
+        b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertUseCurrentPosition;
     }
 
     private static bool CanUseRowidUpdateFastPath(UpdateStmt upd, TableInfo table, DatabaseSchema schema, IReadOnlyList<IndexInfo> allIndexes)

@@ -176,14 +176,7 @@ internal sealed partial class VdbeExecutor
                             checked((int)cur.AOffset[column]), written);
                         if (currentBytes.SequenceEqual(replacementBytes))
                         {
-                            long unchangedRowid = cur.PBtCursor.IntegerKey();
-                            _v.NChange++;
-                            if (_v.Db is SatsaviConnection unchangedConnection)
-                            {
-                                unchangedConnection.LastInsertRowid = unchangedRowid;
-                                unchangedConnection.Changes++;
-                                unchangedConnection.TotalChanges++;
-                            }
+                            NoteRowInserted(in op, cur.PBtCursor.IntegerKey());
                             return RecordPatchOutcome.UpdatedInPlace;
                         }
                         var overwriteRc = cur.PBtCursor.TryOverwriteLocalPayload(
@@ -202,13 +195,7 @@ internal sealed partial class VdbeExecutor
                             InvalidateRowidPayloadCache(cur.PgnoRoot, rowid);
                             InvalidateCursorRowCache(cur);
                             _v.CacheCtr++;
-                            _v.NChange++;
-                            if (_v.Db is SatsaviConnection connection)
-                            {
-                                connection.LastInsertRowid = rowid;
-                                connection.Changes++;
-                                connection.TotalChanges++;
-                            }
+                            NoteRowInserted(in op, rowid);
                             return RecordPatchOutcome.UpdatedInPlace;
                         }
                     }

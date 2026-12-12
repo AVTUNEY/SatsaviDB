@@ -189,7 +189,8 @@ internal static class MetadataCompiler
         {
             string colName = (columnNames != null && idx < columnNames.Count)
                 ? columnNames[idx]
-                : col.Alias ?? (col.Expression?.Kind == ExprKind.Column ? col.Expression.Name ?? $"col{idx}" : $"col{idx}");
+                : col.Alias ?? (col.Expression?.Kind == ExprKind.Column ? col.Expression.Name : null)
+                    ?? col.SourceName ?? $"col{idx}";
             ti.Columns.Add(new ColumnInfo { Name = colName, Index = idx, ResultAffinity = ResultColumnAffinity(subSel, idx, schema) });
             idx++;
         }

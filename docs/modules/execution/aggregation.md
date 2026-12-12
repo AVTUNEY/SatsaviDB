@@ -9,6 +9,11 @@
 - `ExecuteAggregateStep`: resolves `FuncDef` (cached in `op.P4.FuncCache`), finds or rents a `SatsaviAggContext` (`AggregateContextPool.Rent`, `SetAgg`), tries `TryStepAggFast` by `AggFastKind`, else copies args (bitwise) into a frame buffer and calls `Step`.
 - `ExecuteAggregateFinal`: tries `TryFinalAggFast`, else `FunctionContext.Reset(registers, result, 0)` (no `Db` passed) and `Final`; then `RemoveAgg` (returns the context to the pool). If no context exists it rents a temporary one so empty-input aggregates still produce a value. `AggValue` runs the same code but keeps the context, so running window sums can read the current value and keep stepping; the finals used with it (`sum`, `total`, `avg`) only read state.
 - `AggInverse` (inline in `ExecuteLoop`) calls `FuncDef.Inverse` for sliding windows.
+- `AggSkipsBareColumns P1 P2` (inline in `ExecuteLoop`) jumps to `P2` when the accumulator in `P1` does not exist
+  or its last step set `SatsaviAggContext.SkipBareColumnLoad`. `min`/`max` set the flag in every step path
+  (`AggregateFunctions.AggMinMaxStep`, `CollatedMinMaxStep`, `TryStepFastNumericMinMax`) the way SQLite's
+  `minmaxStep` calls `sqlite3SkipAccumulatorLoad`; `Reset` clears it. Used for bare columns
+  ([../planning/aggregation.md](../planning/aggregation.md)).
 - Cleared by `ClearAggState` on `Halt` (in `Step`'s `finally`), on every new execution and reset (`ReleaseExecutionState`), after a non-NoMem exception, and on pool return (`CleanupForReuse`).
 
 ## Hash GROUP BY (`GroupAgg*`)

@@ -73,8 +73,6 @@ internal sealed class SatsaviStatement : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         EndReadTransactionIfNeeded();
         _exec.ResetExecution();
-
-        if (_v.Db is SatsaviConnection conn) conn.Changes = 0;
     }
 
     public void FinalizeStatement() => Dispose();
@@ -299,7 +297,6 @@ internal sealed class SatsaviStatement : IDisposable
     public string? ErrMsg => Live.ZErrMsg;
     public int ErrorCode => Live.Rc & 0xFF;
     public int ExtendedErrorCode => Live.Rc;
-    public int LastInsertRowid => (int)Live.NChange;
     public long Changes => Live.NChange;
     public bool ReadOnly => Live.ReadOnly;
 }

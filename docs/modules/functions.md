@@ -68,8 +68,17 @@ the public API.
 - Compiler side: whether a call is treated as an aggregate is decided by name
   in `Compiler/SqlCompilerUtilities.AggNames`, not by the registry. DISTINCT
   aggregates are rewritten to `__count_distinct`, `__sum_distinct`,
-  `__total_distinct`, `__avg_distinct`
-  (`PhysicalSelectCompiler.AggregateShape.cs`).
+  `__total_distinct`, `__avg_distinct`, and `group_concat`, `json_group_array`,
+  `median`, `first` and `last` to the wrappers `__distinct_<name>`
+  (`AggregateFunctions.Distinct.cs`), which keep a `DistinctValueSet` (NULL counts
+  as one value, as SQLite's distinct index does) and step the inner aggregate on a
+  private `SatsaviAggContext`; `min`/`max` ignore DISTINCT
+  (`PhysicalSelectCompiler.AggregateShape.cs`, `DistinctImplementationName`). Every
+  variant has `__nocase`/`__rtrim` forms chosen from the argument's collation.
+  `NameResolver.CheckFunctionCall` rejects DISTINCT with other than one argument
+  ("DISTINCT aggregates must have exactly one argument") and with OVER ("DISTINCT is
+  not supported for window functions"); `count(DISTINCT *)` is a
+  syntax error (`Sql/AggregateDistinctDifferentialTests.cs`).
 - Connection-aware functions read `ctx.Db as SatsaviConnection`: `changes`,
   `total_changes`, `last_insert_rowid`, LIKE case sensitivity
   (`CaseSensitiveLike`), FTS helpers (`fts_match`, `highlight`, `snippet`,

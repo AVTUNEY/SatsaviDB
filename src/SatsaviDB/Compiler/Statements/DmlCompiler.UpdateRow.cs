@@ -399,7 +399,6 @@ internal static partial class DmlCompiler
 
             EmitIndexWrites(Opcode.IdxDelete, victimBase, victimRowid, maintainedOnly: false);
             int delete = _b.AddOp2(Opcode.Delete, UpdateTableCursor, 0);
-            _b.Vdbe.AOp[delete].P5 = VdbeOpFlags.DeleteWithoutChangeCount;
         }
 
         private void EmitTableWrite()
@@ -414,9 +413,7 @@ internal static partial class DmlCompiler
             int written = _b.MakeLabel();
             _b.AddOp3(Opcode.Eq, _newRowid, inPlace, _oldRowid);
             int delete = _b.AddOp2(Opcode.Delete, UpdateTableCursor, 0);
-            _b.Vdbe.AOp[delete].P5 = VdbeOpFlags.DeleteWithoutChangeCount;
             int insert = _b.AddOp3(Opcode.Insert, UpdateTableCursor, _record, _newRowid);
-            _b.Vdbe.AOp[insert].P5 = VdbeOpFlags.InsertKeepsLastRowid;
             _b.AddOp2(Opcode.Goto, 0, written);
             _b.ResolveLabel(inPlace);
             EmitPositionedUpdateInsert(_b, UpdateTableCursor, _record, _newRowid);

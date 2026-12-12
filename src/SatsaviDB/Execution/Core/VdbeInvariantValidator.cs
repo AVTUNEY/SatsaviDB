@@ -90,6 +90,7 @@ internal static class VdbeInvariantValidator
             case Opcode.Once:
             case Opcode.If:
             case Opcode.IfNot:
+            case Opcode.AggSkipsBareColumns:
             case Opcode.IfNullRow:
             case Opcode.IfPos:
             case Opcode.MustBeInt:
@@ -225,6 +226,7 @@ internal static class VdbeInvariantValidator
             case Opcode.RealAffinity:
             case Opcode.If:
             case Opcode.IfNot:
+            case Opcode.AggSkipsBareColumns:
             case Opcode.IfPos:
             case Opcode.IfNotZero:
             case Opcode.DecrJumpZero:
