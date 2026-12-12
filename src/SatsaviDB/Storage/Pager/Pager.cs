@@ -73,6 +73,8 @@ internal sealed class Pager : IDisposable
     private Wal? _wal;
     private Func<Wal, SyncFlags, ResultCode>? _walGroupCommit;
     private Func<bool>? _sharedWithLocalConnections;
+    private Func<bool>? _holdsWriterLease;
+    private Func<bool>? _processCommitInFlight;
     private bool _snapshotMovedDuringLock;
     private const int DbFileVersionLength = 20;
     private readonly byte[] _dbFileVersion = new byte[DbFileVersionLength];
@@ -795,6 +797,12 @@ internal sealed class Pager : IDisposable
         => _walGroupCommit = coordinator;
     internal void ConfigureLocalConnectionProbe(Func<bool>? sharedWithLocalConnections)
         => _sharedWithLocalConnections = sharedWithLocalConnections;
+    internal void ConfigureWalOpenProbes(Func<bool>? holdsWriterLease,
+        Func<bool>? processCommitInFlight)
+    {
+        _holdsWriterLease = holdsWriterLease;
+        _processCommitInFlight = processCommitInFlight;
+    }
     public int SetSpillSize(int n) { _pcache.SetSpillSize(n); return (int)_pageSize; }
     public void SetMmapLimit(long limit) { }
     public void Shrink() => _pcache.Shrink();
@@ -866,8 +874,15 @@ internal sealed class Pager : IDisposable
         if (_wal == null)
         {
             _wal = new Wal();
-            var rc = _wal.Open(_vfs, _filename + "-wal", (int)_pageSize);
-            if (rc != ResultCode.OK) { _wal = null; return rc; }
+            var rc = _wal.Open(_vfs, _filename + "-wal", (int)_pageSize,
+                ownsWriterRole: _holdsWriterLease?.Invoke() == true,
+                processCommitInFlight: _processCommitInFlight);
+            if (rc != ResultCode.OK)
+            {
+                _wal.Close();
+                _wal = null;
+                return rc;
+            }
             if (_wal.DbSize > _dbSize)
                 _dbSize = _wal.DbSize;
         }

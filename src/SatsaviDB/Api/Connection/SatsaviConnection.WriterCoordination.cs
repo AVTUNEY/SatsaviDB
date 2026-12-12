@@ -25,6 +25,8 @@ public sealed partial class SatsaviConnection
     internal bool OwnsWriterRole
         => _writerOwnership != null || Volatile.Read(ref _transientWriterLeases) > 0;
 
+    private bool HoldsWriterLease => Volatile.Read(ref _heldWriterLeases) > 0;
+
     internal void YieldWriterOwnership()
     {
         if (InExplicitTransaction)
@@ -158,7 +160,7 @@ public sealed partial class SatsaviConnection
             try
             {
                 ApplyWalBackpressure(waitStarted);
-                var result = new WalWriterLease(environment, writerTicket);
+                var result = new WalWriterLease(this, environment, writerTicket);
                 writerTicket = -1;
                 return result;
             }
@@ -260,9 +262,26 @@ public sealed partial class SatsaviConnection
         {
             var result = wal.SynchronizeAndPromoteOwn(flags);
             environment.RecordDirectWalCommit();
+            if (result != ResultCode.OK) wal.ForgetUnpublishedCommit();
             return result;
         }
 
+        environment.EnterGroupCommit();
+        try
+        {
+            var rc = CommitWalGroupBatch(environment, wal, flags);
+            if (rc != ResultCode.OK) wal.ForgetUnpublishedCommit();
+            return rc;
+        }
+        finally
+        {
+            environment.ExitGroupCommit();
+        }
+    }
+
+    private ResultCode CommitWalGroupBatch(DatabaseEnvironment environment, Wal wal,
+        IO.SyncFlags flags)
+    {
         uint requiredFrame = wal.StagedCommitFrame;
         ReleaseWriterForGroupCommit();
         var state = (Environment: environment, Wal: wal, Flags: flags,
@@ -307,15 +326,28 @@ public sealed partial class SatsaviConnection
         public void Dispose() { }
     }
 
-    private sealed class WalWriterLease(DatabaseEnvironment environment,
-        long writerTicket) : IDisposable
+    private sealed class WalWriterLease : IDisposable
     {
+        private readonly SatsaviConnection _connection;
+        private readonly DatabaseEnvironment _environment;
+        private readonly long _writerTicket;
         private int _disposed;
+
+        internal WalWriterLease(SatsaviConnection connection, DatabaseEnvironment environment,
+            long writerTicket)
+        {
+            _connection = connection;
+            _environment = environment;
+            _writerTicket = writerTicket;
+            Interlocked.Increment(ref connection._heldWriterLeases);
+        }
+
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            try { environment.ReleaseCrossProcessWriter(); }
-            finally { environment.ReleaseWriterTurn(writerTicket); }
+            Interlocked.Decrement(ref _connection._heldWriterLeases);
+            try { _environment.ReleaseCrossProcessWriter(); }
+            finally { _environment.ReleaseWriterTurn(_writerTicket); }
         }
     }
 

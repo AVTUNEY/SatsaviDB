@@ -114,6 +114,10 @@ internal sealed partial class BTree
     internal void ConfigureLocalConnectionProbe(Func<bool>? sharedWithLocalConnections)
         => Bt?.Pager?.ConfigureLocalConnectionProbe(sharedWithLocalConnections);
 
+    internal void ConfigureWalOpenProbes(Func<bool>? holdsWriterLease,
+        Func<bool>? processCommitInFlight)
+        => Bt?.Pager?.ConfigureWalOpenProbes(holdsWriterLease, processCommitInFlight);
+
     public ResultCode SetPagerFlags(uint flags)
     {
         Bt?.Pager?.SetFlags(flags);

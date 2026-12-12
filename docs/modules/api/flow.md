@@ -96,7 +96,7 @@ raw slot numbering).
 Cross-connection schema refresh (`SatsaviConnection.SchemaCoordination.cs`) and
 writer admission (`SatsaviConnection.WriterCoordination.cs`) are described with
 the storage locks they drive in
-[storage/concurrency-and-locking.md](../storage/concurrency-and-locking.md#connection-coordination).
+[storage/connection-coordination.md](../storage/connection-coordination.md).
 
 **Schema load** (`SatsaviConnection.SchemaLoad.cs`, `LoadSchema`): reads all
 `satsavi_master` rows with a bypassed command, then loads tables (plain rows

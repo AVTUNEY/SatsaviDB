@@ -27,6 +27,7 @@ internal sealed class DatabaseEnvironment
     private long _walBackpressureWaitMilliseconds;
     private long _walBackpressureTimeouts;
     private int _backgroundCheckpointWorker;
+    private int _groupCommitsInFlight;
 
     private DatabaseEnvironment(string key, string path)
     {
@@ -186,6 +187,10 @@ internal sealed class DatabaseEnvironment
             collectionWindowMilliseconds, maxBatchSize,
             adaptiveCollectionWindowMicroseconds);
 
+    internal void EnterGroupCommit() => Interlocked.Increment(ref _groupCommitsInFlight);
+    internal void ExitGroupCommit() => Interlocked.Decrement(ref _groupCommitsInFlight);
+    internal bool HasGroupCommitInFlight => Volatile.Read(ref _groupCommitsInFlight) > 0;
+
     internal void RecordDirectWalCommit() => _groupCommit.RecordDirectCommit();
     internal int RecommendedGroupCommitDelayMicroseconds
     {
@@ -250,8 +255,6 @@ internal sealed class DatabaseEnvironment
         {
             while (true)
             {
-                // A short window coalesces commit bursts without delaying the
-                // committing thread or holding the database writer role.
                 await Task.Delay(5).ConfigureAwait(false);
                 long currentRequests = Volatile.Read(ref _backgroundCheckpointRequests);
                 if (currentRequests != observedRequests)
@@ -286,8 +289,6 @@ internal sealed class DatabaseEnvironment
                 catch
                 {
                     Interlocked.Increment(ref _backgroundCheckpointFailures);
-                    // Checkpoint work is best-effort and must never turn an
-                    // already committed transaction into an application error.
                 }
 
                 if (checkpointBusy && busyRetriesRemaining-- > 0)
@@ -330,11 +331,6 @@ internal sealed class DatabaseEnvironment
 
         lock (_gate)
         {
-            // Writer admission is already held here. A writer must build on
-            // the newest staged commit, not only the published reader head.
-            // Otherwise the next writer cannot append while a FULL-sync group
-            // is collecting and the group leader deadlocks behind that writer.
-            // Readers continue to acquire published snapshots only.
             bool externalWalAdvance = connectionTree.WalSnapshotSequence != 0 &&
                 connectionTree.WalPublishedSequence != connectionTree.WalSnapshotSequence;
             var refreshRc = connectionTree.RefreshWriterSnapshot();
