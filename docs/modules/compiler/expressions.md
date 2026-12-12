@@ -142,6 +142,10 @@ every statement compiler and by Planning's SELECT emitters.
   (`NameResolver.CheckFunctionCall`, functions.md); code generation emits
   `Opcode.Function` with the name.
 
+- `TryEmitJumpIfFalse` handles AND and OR completely: an operand without a direct jump is compiled to a register and tested
+  (`EmitJumpIfFalse`, `EmitJumpIfTrue`), so a failed attempt never leaves jumps behind. Columns first read in the second half
+  of an OR are not added to the caller's column cache, because that code may be skipped.
+
 ## Key types
 
 | Type / member | File | Role |

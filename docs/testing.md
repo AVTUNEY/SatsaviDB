@@ -134,6 +134,12 @@ compared in order), or extend the generator.
 | `SATSAVI_SEMANTIC_SEED`, `SATSAVI_SEMANTIC_ITERATIONS` | Same for the semantic suite |
 | `SATSAVI_TRANSACTION_SEED`, `SATSAVI_TRANSACTION_STEPS` | `Concurrency/TransactionModelHardeningTests.RandomizedTransactions_MatchReferenceModel` (defaults `0x71A5A`, 1500) |
 
+### Random query comparison
+
+`tools/query-comparison/compare.py FIRST LAST` (needs Python and the `sqlite3` command) compares random schemas, queries and
+rolled back writes with SQLite, 120 statements per seed; `shrink.py SEED NUMBER` reduces a difference. Run it after
+planner or executor changes and keep every reduced case in `Sql/RandomQueryRegressionTests.cs`.
+
 ### Semantic differential
 
 `Sql/SqliteSemanticDifferentialTests.cs` targets NULL, DISTINCT, aggregate, and

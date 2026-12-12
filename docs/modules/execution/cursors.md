@@ -41,6 +41,10 @@ Handlers test fields in a fixed order rather than switching on `ECurType`: `PVCu
   fails with `SQLITE_FULL` "database or disk is full"; a cached value that wrapped to `long.MinValue` is ignored.
 - `ExecuteCursorClose` calls `ResetTransientState`, which closes the B-tree cursor, releases sorter / ephemeral / FTS / R-tree state and clears caches (field list in [statement-lifecycle-and-pooling.md](statement-lifecycle-and-pooling.md#vdbecursor-resettransientstate)).
 
+- A row served from the rowid payload cache leaves the B-tree cursor where it was. Until that cursor moves, its row is the
+  cached one (`VdbeCursor.HoldsCurrentRow`), whatever happens to `CacheCtr`; reading the B-tree position instead returned
+  another row's columns in nested joins.
+
 ## Per-cursor caches
 
 | Cache | Fields | Filled by | Valid while | Cleared by |

@@ -739,8 +739,6 @@ internal sealed partial class NameResolver
                     continue;
                 if (source.Columns == null || source.HasColumn(name) || (source.HasRowid && IsRowidAlias(name)))
                     return;
-                Fail($"no such column: {qualifier}.{name}");
-                return;
             }
         }
 

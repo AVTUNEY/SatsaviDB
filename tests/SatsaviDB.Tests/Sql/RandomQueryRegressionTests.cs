@@ -72,6 +72,13 @@ public sealed class RandomQueryRegressionTests
     [InlineData("SELECT x.p, count(*) FROM (SELECT 2 AS p, a FROM t) x GROUP BY x.p")]
     [InlineData("SELECT x.a, x.p FROM (SELECT 1 AS p, a FROM t) x ORDER BY x.p, x.a")]
     [InlineData("SELECT id FROM t WHERE v IN (SELECT y.id FROM d y WHERE y.id IS NOT NULL AND y.id LIKE '%1')")]
+    [InlineData("SELECT x.a FROM t x JOIN t y ON y.a = x.id LEFT JOIN t z ON z.v = x.c WHERE NOT EXISTS (SELECT 1 FROM t q WHERE q.b = y.id) GROUP BY x.a, z.b")]
+    [InlineData("SELECT count(*) FROM u JOIN t ON t.id = u.k WHERE (SELECT count(*) FROM d WHERE d.id = t.b) > 0")]
+    [InlineData("SELECT id FROM t WHERE id NOT IN (SELECT t.r FROM (SELECT k AS r FROM u WHERE k IS NOT NULL) t WHERE t.a = 2)")]
+    [InlineData("SELECT x.id, y.id, d.id FROM t x CROSS JOIN t y ON y.a = x.a CROSS JOIN d ON d.id > y.c")]
+    [InlineData("SELECT c FROM t UNION SELECT id FROM t")]
+    [InlineData("SELECT a FROM t UNION SELECT id - 1 FROM t WHERE id < 3")]
+    [InlineData("SELECT count(*) FILTER (WHERE y.id <> z.b) FROM t x JOIN t y ON y.id = x.id JOIN t z ON z.n = y.n")]
     public void GroupingFiltersAndRewrites(string query) => AssertSameRowsInTime(query);
 
     [Fact]

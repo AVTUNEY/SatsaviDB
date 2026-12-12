@@ -14,6 +14,7 @@ internal class IndexInfo
     public List<string> Columns = new();
     public List<int> ColumnIndexes = new();
     public List<bool> Descending = new();
+    private bool _hasDescendingKey;
     public List<Expr?> ColumnExprs = new();
     public List<string?> KeyCollations = new();
     public List<IndexEntry> Entries = new();
@@ -78,6 +79,7 @@ internal class IndexInfo
         Columns.Clear();
         ColumnIndexes.Clear();
         Descending.Clear();
+        _hasDescendingKey = false;
         ColumnExprs.Clear();
         KeyCollations.Clear();
         RefreshOrderCollations();
@@ -106,6 +108,7 @@ internal class IndexInfo
     {
         var expr = indexed.Expr;
         Descending.Add(indexed.Desc);
+        _hasDescendingKey |= indexed.Desc;
         if (expr != null && expr.Kind != ExprKind.Column)
         {
             AddExpressionColumn(expr, CanonicalCollation(indexed.Collation ?? expr.Collation));
@@ -512,7 +515,7 @@ internal class IndexInfo
         if (bn < n) n = bn;
         for (int i = 0; i < n; i++)
         {
-            int cmp = CompareKeyField(in a[i], in b[i], i);
+            int cmp = CompareInKeyOrder(in a[i], in b[i], i);
             if (cmp != 0) return cmp;
         }
         return 0;
@@ -530,7 +533,7 @@ internal class IndexInfo
         if (availableB < n) n = availableB;
         for (int i = 0; i < n; i++)
         {
-            int cmp = CompareKeyField(in a[i], in b[bBase + i], i);
+            int cmp = CompareInKeyOrder(in a[i], in b[bBase + i], i);
             if (cmp != 0) return cmp;
         }
         return 0;
@@ -538,25 +541,32 @@ internal class IndexInfo
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int CompareFirstKey(SatsaviDB.Execution.Mem[] a, in SatsaviDB.Execution.Mem b)
-        => a.Length == 0 ? 0 : CompareKeyField(in a[0], in b, 0);
+        => a.Length == 0 ? 0 : CompareInKeyOrder(in a[0], in b, 0);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int CompareTwoKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b)
     {
-        int cmp = CompareKeyFieldFast(in a[0], in b[0], 0);
-        return cmp != 0 ? cmp : CompareKeyFieldFast(in a[1], in b[1], 1);
+        int cmp = CompareInKeyOrder(in a[0], in b[0], 0);
+        return cmp != 0 ? cmp : CompareInKeyOrder(in a[1], in b[1], 1);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int CompareTwoKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b, int bBase)
     {
-        int cmp = CompareKeyFieldFast(in a[0], in b[bBase], 0);
-        return cmp != 0 ? cmp : CompareKeyFieldFast(in a[1], in b[bBase + 1], 1);
+        int cmp = CompareInKeyOrder(in a[0], in b[bBase], 0);
+        return cmp != 0 ? cmp : CompareInKeyOrder(in a[1], in b[bBase + 1], 1);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int CompareKeyField(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b, int column)
         => _collatedOrder ? CompareCollatedField(in a, in b, column) : CompareMemVal(in a, in b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int CompareInKeyOrder(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b, int column)
+    {
+        int comparison = CompareKeyFieldFast(in a, in b, column);
+        return _hasDescendingKey && column < Descending.Count && Descending[column] ? -comparison : comparison;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int CompareKeyFieldFast(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b, int column)

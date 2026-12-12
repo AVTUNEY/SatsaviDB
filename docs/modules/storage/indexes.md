@@ -80,6 +80,8 @@ reloads the legacy schema. Triggers and details: ADR-0023,
 comparer (`PersistentIndexStore.FindOutOfOrderEntry`) and reports
 `Index "x" entry N is out of order` before comparing entries with the table.
 
+- The in-memory copy (`IndexInfo.Entries`) has the same order: `CompareKeys` and `CompareFirstKey` negate descending columns.
+
 ## Operations
 
 | Method | What it does |

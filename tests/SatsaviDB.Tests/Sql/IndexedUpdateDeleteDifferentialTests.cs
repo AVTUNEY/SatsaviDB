@@ -68,6 +68,29 @@ public sealed class IndexedUpdateDeleteDifferentialTests
     }
 
     [Theory]
+    [InlineData("v DESC, a")]
+    [InlineData("a DESC, v DESC")]
+    [InlineData("a, v DESC")]
+    [InlineData("v DESC")]
+    public void DescendingIndexes_FindTheSameRowsAfterAnalyzeAndGrouping(string columns)
+    {
+        using SqliteDifferentialPair db = CreateTable($"CREATE INDEX x1 ON t({columns})");
+        db.Exec("INSERT INTO t VALUES (20, 2, 5, 1, 's', '2.0'), (21, 5, 5, 1, 's', 'b'), (22, 2, 5, 1, 's', 1.5), (23, 1, 5, 1, 's', 7)");
+        string[] filters = ["v < 4", "v <= 1", "v > 0", "v >= '2'", "v < 'b'", "a = 2 AND v < 4", "a = 2 AND v >= 1", "a < 3", "a >= 2 AND v > 0", "v IS NULL", "v = 1.5"];
+        foreach (string preparation in new[] { "SELECT v, count(*) FROM t GROUP BY v", "ANALYZE", "INSERT INTO t VALUES (30, 2, 6, 1, 's', 3), (31, 4, 6, 1, 's', NULL)" })
+        {
+            db.Exec(preparation);
+            foreach (string filter in filters)
+            {
+                db.AssertSameRows($"SELECT id, b, v FROM t WHERE {filter} ORDER BY id");
+                db.AssertSameRows($"SELECT min(b), max(v), count(*) FROM t WHERE {filter}");
+                db.AssertSameRows($"SELECT v, id FROM t WHERE {filter} ORDER BY v DESC, id");
+            }
+        }
+        db.AssertIntegrityOk();
+    }
+
+    [Theory]
     [MemberData(nameof(Filters))]
     public void UpdateAndDelete_TouchExactlyTheMatchingRows(string filter)
     {

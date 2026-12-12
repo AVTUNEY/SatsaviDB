@@ -259,9 +259,12 @@ internal static class CorrelatedSubqueryBinder
             var scope = scopes[i];
             if (tableName != null)
             {
-                foreach (var (name, _) in scope.Sources)
-                    if (SqlIdentifier.Equals(name, tableName))
+                foreach (var (name, table) in scope.Sources)
+                {
+                    if (SqlIdentifier.Equals(name, tableName) &&
+                        (columnName == null || IsRowidName(columnName) || ExposesColumn(scope, name, table, columnName, state)))
                         return true;
+                }
                 continue;
             }
 
@@ -276,6 +279,18 @@ internal static class CorrelatedSubqueryBinder
                 return true;
         }
         return false;
+    }
+
+    private static bool ExposesColumn(SourceScope scope, string name, TableInfo? table, string columnName, RewriteState state)
+    {
+        if (table != null)
+            return table.ColumnIndex(columnName) >= 0;
+        FromItem? source = scope.DerivedSources?.Find(
+            item => SqlIdentifier.Equals(item.Alias ?? item.TableName ?? item.FuncName, name));
+        if (source == null || source.FuncName != null ||
+            DerivedTableColumns.SourceColumns(source, state.Outer.Schema, state.Ctes) is not { } columns)
+            return true;
+        return columns.Exists(column => SqlIdentifier.Equals(column, columnName));
     }
 
     private static bool ResolvesOutside(string? tableName, string? columnName, CompileContext outer)
