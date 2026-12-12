@@ -141,7 +141,11 @@ Called by `SqlStatementCompiler.Compile`.
   column that does not exist fails with "no such column: X".
 - DML cursor layout: target table cursor 0, index cursors `100 + i`
   (`insIdxBase`), CTE cursors from 200 (`SetupDmlCtes`), view-trigger
-  ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`).
+  ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`). `SqlStatementCompiler.Compile` reserves
+  `DmlCompiler.TargetCursorCount` slots before compiling INSERT, UPDATE or DELETE, so inline subqueries
+  (`ExprCompiler.TryCompileExistsInline` and the scalar lookups, which take `VdbeBuilder.NextCursorSlot`)
+  never reopen cursor 0 read-only; they did, and UPDATE/DELETE with such a subquery failed with
+  "Delete failed: ReadOnly" or changed nothing (`Sql/SubqueryScopeDifferentialTests.cs`).
 - Triggers fire through `Opcode.VCallStmt` whose P4 is
   `table \x01 whenSql \x02 bodySql`, built by `TriggerCompiler.EmitTriggers`
   from `StatementSerializer` output; the executor caches one command per

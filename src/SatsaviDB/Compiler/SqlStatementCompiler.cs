@@ -24,14 +24,17 @@ internal static class SqlStatementCompiler
                 PhysicalPlanCompiler.Compile(sel, b, schema, pool, caseSensitiveLike);
                 break;
             case InsertStmt ins:
+                b.AllocCursor(DmlCompiler.TargetCursorCount);
                 DmlCompiler.Compile(ins, b, schema);
                 b.Vdbe.CountedRowChanges = RowChangeCounting.Inserts;
                 break;
             case UpdateStmt upd:
+                b.AllocCursor(DmlCompiler.TargetCursorCount);
                 DmlCompiler.Compile(upd, b, schema);
                 b.Vdbe.CountedRowChanges = RowChangeCounting.Inserts;
                 break;
             case DeleteStmt del:
+                b.AllocCursor(DmlCompiler.TargetCursorCount);
                 DmlCompiler.Compile(del, b, schema);
                 b.Vdbe.CountedRowChanges = RowChangeCounting.Deletes;
                 break;

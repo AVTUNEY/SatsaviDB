@@ -176,9 +176,8 @@ schema refresh in `tests/SatsaviDB.Tests/Concurrency/`.
 ## Known issues and risks
 
 - `FindTable(name, schema)` looks only in the named schema (`main`, null or empty mean main); search
-  order is applied before compilation (above). A correlated subquery whose FROM item shadows an outer
-  alias resolves `alias.col` to the outer table (planner scoping, also without ATTACH:
-  `SELECT v FROM u WHERE EXISTS (SELECT 1 FROM t AS u WHERE u.v = 'x')`).
+  order is applied before compilation (above). A subquery whose FROM item shadows an outer alias binds
+  `alias.col` to the inner table, as in SQLite (`Sql/SubqueryScopeDifferentialTests.cs`).
 - UNIQUE autoindexes have no catalog row (SQLite stores `sqlite_autoindex_*` rows), so
   `PRAGMA index_list` and catalog queries differ from SQLite for UNIQUE tables in every schema.
 - `AddTrigger` does not check for duplicates; `TriggerCompiler` and
