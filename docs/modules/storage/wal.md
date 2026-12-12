@@ -275,6 +275,9 @@ counts WAL syncs and can fail the next WAL syncs.
 
 ## Known issues and risks
 
+  A read of the two copies is accepted only when the first copy is unchanged afterwards (`WalIndexFile.IsCurrent`);
+  otherwise a thread paused between the copies could return an older or empty state after other commits, and a
+  commit already on disk was reported as `Busy` (`WalIndexStateReadTests`).
 - **`-shm` bypasses the VFS.** `WalIndexFile` always creates real files next to
   `Path.GetFullPath(dbPath)`, so a custom or in-memory VFS still gets on-disk
   `-shm` and lock files, and `FaultInjectingVfs`'s `FaultFileRole.WalIndex` can

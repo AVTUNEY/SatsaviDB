@@ -207,7 +207,7 @@ differential test; random comparisons and the full suite run at the end.
 
 | ID | Item | Status |
 |---|---|---|
-| W6.1 | `commit failed: Busy` seen once in `GroupCommitCoordinatorTests.ExistingWriterObservesEveryPublishedConcurrentCommit` | in progress |
+| W6.1 | `commit failed: Busy` seen once in `GroupCommitCoordinatorTests.ExistingWriterObservesEveryPublishedConcurrentCommit` | done: `WalIndexFile.ReadState` could return an older state (`WalIndexStateReadTests`) |
 | W6.2 | `INSERT INTO t(a, a) VALUES (1, 2)` stores the last value (SQLite: the first) | not started |
 | W6.3 | `LIMIT`/`OFFSET` with text, a fraction or NULL is accepted (SQLite: datatype mismatch) | not started |
 | W6.4 | `UPDATE ... SET (a, b) = (...)`, also in upserts, does not parse | not started |

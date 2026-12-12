@@ -37,6 +37,9 @@ internal sealed unsafe class WalIndexFile : IDisposable
     private readonly MemoryMappedFile _mapping;
     private readonly MemoryMappedViewAccessor _view;
     private readonly PersistentByteLock _coordinationLock;
+    private const int PublishedChecksumOffset = 56;
+    private const int StagedChecksumOffset = 68;
+    private const int EmptyStateConfirmations = 3;
     private readonly PersistentByteLock _writerLock;
     private byte* _mappedBase;
     private bool _disposed;
@@ -64,11 +67,17 @@ internal sealed unsafe class WalIndexFile : IDisposable
         ThrowIfDisposed();
         Span<byte> first = stackalloc byte[HeaderSize];
         Span<byte> second = stackalloc byte[HeaderSize];
-        bool firstValid = ReadHeader(0, first, out var a);
-        bool secondValid = ReadHeader(HeaderSize, second, out var b);
-        if (!firstValid) return secondValid ? b : WalIndexState.Empty;
-        if (!secondValid) return a;
-        return a.Sequence >= b.Sequence ? a : b;
+        for (int attempt = 1; ; attempt++)
+        {
+            uint observed = HeaderChecksum(0, PublishedChecksumOffset);
+            bool firstValid = ReadHeader(0, first, out var a);
+            bool secondValid = ReadHeader(HeaderSize, second, out var b);
+            if (!IsCurrent(observed, 0, PublishedChecksumOffset, firstValid || secondValid, attempt))
+                continue;
+            if (!firstValid) return secondValid ? b : WalIndexState.Empty;
+            if (!secondValid) return a;
+            return a.Sequence >= b.Sequence ? a : b;
+        }
     }
 
     public WalStagedState ReadStagedState()
@@ -76,12 +85,28 @@ internal sealed unsafe class WalIndexFile : IDisposable
         ThrowIfDisposed();
         Span<byte> first = stackalloc byte[StagedHeaderSize];
         Span<byte> second = stackalloc byte[StagedHeaderSize];
-        bool firstValid = ReadStagedHeader(StagedHeaderBaseOffset, first, out var a);
-        bool secondValid = ReadStagedHeader(StagedHeaderBaseOffset + StagedHeaderSize, second, out var b);
-        if (!firstValid) return secondValid ? b : WalStagedState.Empty;
-        if (!secondValid) return a;
-        return a.Sequence >= b.Sequence ? a : b;
+        for (int attempt = 1; ; attempt++)
+        {
+            uint observed = HeaderChecksum(StagedHeaderBaseOffset, StagedChecksumOffset);
+            bool firstValid = ReadStagedHeader(StagedHeaderBaseOffset, first, out var a);
+            bool secondValid = ReadStagedHeader(StagedHeaderBaseOffset + StagedHeaderSize, second, out var b);
+            if (!IsCurrent(observed, StagedHeaderBaseOffset, StagedChecksumOffset, firstValid || secondValid, attempt))
+                continue;
+            if (!firstValid) return secondValid ? b : WalStagedState.Empty;
+            if (!secondValid) return a;
+            return a.Sequence >= b.Sequence ? a : b;
+        }
     }
+
+    private bool IsCurrent(uint observedChecksum, long offset, int checksumOffset, bool foundState, int attempt)
+    {
+        Thread.MemoryBarrier();
+        return HeaderChecksum(offset, checksumOffset) == observedChecksum &&
+            (foundState || attempt >= EmptyStateConfirmations);
+    }
+
+    private uint HeaderChecksum(long offset, int checksumOffset)
+        => Volatile.Read(ref Unsafe.AsRef<uint>(_mappedBase + offset + checksumOffset));
 
     public bool TryStage(ulong expectedPublishedSequence, uint generation, uint salt1,
         uint salt2, uint committedFrame, uint databasePages,
