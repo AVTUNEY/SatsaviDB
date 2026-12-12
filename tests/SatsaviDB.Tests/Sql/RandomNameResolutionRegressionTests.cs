@@ -105,7 +105,9 @@ public sealed class RandomNameResolutionRegressionTests
 
     [Fact]
     public void GroupKeysWithACollation_AreFoundInHaving()
-        => Same("SELECT ifnull(a, 0), count(*) FROM c GROUP BY ifnull(a, 0) HAVING ifnull(a, 0) COLLATE BINARY > 1 ORDER BY 1");
+        => Same("SELECT ifnull(a, 0), count(*) FROM c GROUP BY ifnull(a, 0) HAVING ifnull(a, 0) COLLATE BINARY > 1 ORDER BY 1",
+            "SELECT id > '7.0', count(*) FROM c GROUP BY id > '7.0' HAVING id > '7.0'", "SELECT max(id) FROM c GROUP BY a HAVING a = '2.0'",
+            "SELECT sum(w) FROM (SELECT CASE WHEN id BETWEEN '20' AND '1' THEN a ELSE id END AS w, count(*) AS a FROM c GROUP BY 1) f WHERE w");
 
     [Fact]
     public void DistinctSubqueries_KeepTheirRowsInsideOtherSubqueries()

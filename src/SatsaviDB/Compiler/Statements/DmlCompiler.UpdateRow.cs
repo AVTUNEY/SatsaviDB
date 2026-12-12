@@ -151,10 +151,12 @@ internal static partial class DmlCompiler
 
         private void SelectIndexes()
         {
+            bool rowMayChangeFirst = Mode == ConflictClause.Replace ||
+                _schema.TriggersForTable(_table, TriggerEvent.Update, TriggerTiming.Before).Any();
             var changed = new HashSet<string>(SqlIdentifier.Comparer);
             for (int i = 0; i < _upd.Sets.Count; i++)
             {
-                if (!IsIdentityColumnAssignment(_upd, _upd.Sets[i].Col, _upd.Sets[i].Val))
+                if (rowMayChangeFirst || !IsIdentityColumnAssignment(_upd, _upd.Sets[i].Col, _upd.Sets[i].Val))
                     changed.Add(_upd.Sets[i].Col);
             }
             AddDependentGeneratedColumns(_table, changed);

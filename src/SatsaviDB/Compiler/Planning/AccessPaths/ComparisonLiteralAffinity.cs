@@ -20,7 +20,6 @@ internal static class ComparisonLiteralAffinity
             if (scope == null)
                 continue;
             Rewrite(branch.Where, scope);
-            Rewrite(branch.Having, scope);
             foreach (var item in branch.From)
                 Rewrite(item.JoinOn, scope);
         }

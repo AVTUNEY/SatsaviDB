@@ -210,4 +210,14 @@ public sealed class RandomWriteRegressionTests
         => Same(
             "PRAGMA foreign_keys = 1", "CREATE TABLE p(id INTEGER PRIMARY KEY, k UNIQUE)", "CREATE TABLE c(pid REFERENCES p(id) ON UPDATE RESTRICT)",
             "INSERT INTO p VALUES (1, 'a'), (2, 'b')", "INSERT INTO c VALUES (1)", "UPDATE p SET id = 5, k = 'b' WHERE id = 1", "UPDATE p SET id = 5 WHERE id = 1", "SELECT * FROM p");
+
+    [Theory]
+    [InlineData("g(m)")]
+    [InlineData("g(q)")]
+    [InlineData("g(n, m)")]
+    public void ColumnsSetToThemselves_KeepTheIndexWhenATriggerChangedTheRow(string index)
+        => Same(
+            "CREATE TABLE g(m INTEGER, n TEXT, q AS (m * 2) VIRTUAL)", $"CREATE INDEX i ON {index}", "INSERT INTO g(m, n) VALUES (1, 'a'), (3, 'b')",
+            "CREATE TRIGGER gb BEFORE UPDATE ON g BEGIN UPDATE g SET m = m + 10 WHERE n = new.n; END",
+            "UPDATE g SET m = m WHERE n = 'a'", "PRAGMA integrity_check", "UPDATE OR REPLACE g SET m = m", "PRAGMA integrity_check", "SELECT count(*) FROM g WHERE m > 0");
 }

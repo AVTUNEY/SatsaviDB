@@ -9,7 +9,7 @@ done, deferred (needs approval).
 | Check | State |
 |---|---|
 | `dotnet build SatsaviDB.slnx -c Release` | 0 errors; test project warning-free after W2.4 |
-| Full test suite | 5,802 / 5,802 on `test/wider-sqlite-comparison`; durability (173) gate passes; 0 code comments |
+| Full test suite | 5,810 / 5,810 on `test/wider-sqlite-comparison`; durability (173) gate passes; 0 code comments |
 | CI (`production-gates`) | Disabled on GitHub (`disabled_manually`); last run 2026-07-18. PRs #10–#21 merged without CI |
 | CI (`powerloss-qualification`) | Active, manual dispatch |
 | License | MIT (`LICENSE`, `PackageLicenseExpression`) |
@@ -197,7 +197,7 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.91 | Sorts larger than memory split groups (spilled rows share a buffer, `CopyFromSortedRow`); rows served by the rowid cache gave other rows' values to fast column readers (`ReadPayload`) | `compare.py` with `ROWS=240` | done |
 | W5.92 | Pages of dropped tables and of promoted index keys were never reused (`BTree.TreeRelease.cs`) | W5.89 follow-up | done |
 | W5.93 | Full-text search followed none of FTS5's tokenizer, query, ranking or option rules; every random run differed | `compare_fts.py` | done |
-| W5.94 | A join whose inner table has only a constant range (`FROM a JOIN b ON b.id < 9`) scans the whole inner table for every outer row | W5.91 follow-up | not started |
+| W5.94 | A join whose inner table has only a constant range (`FROM a JOIN b ON b.id < 9`) scans the whole inner table for every outer row; a correlated EXISTS over a join without indexes repeats the whole join (over 70 s for 240-row tables, SQLite under 1 s) | W5.91 follow-up | not started |
 | W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | done (wave 2) |
 | W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | done (wave 2, ADR-0019: `satsavi_sequence`; main database only) |
 | W5.7 | A subquery that fails at run time returns partial results without an error | schema review | done (wave 2) |
