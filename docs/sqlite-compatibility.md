@@ -19,7 +19,7 @@ Populated from the module docs' "Known issues and risks" sections; triage into `
 | G19 | `VACUUM INTO` | Rejected with an explicit error | front-end review |
 | G20 | FTS `-term` | Excludes the term (FTS3/4 style); FTS5 reads `-` as a column filter | front-end review |
 | G21 | `INDEXED BY name` | Accepted; the index name is not checked | front-end review |
-| G23 | RIGHT JOIN after another join; mixed window specs in one SELECT | Rejected with an explicit error | PLAN W1d.7, W1d.8 |
+| G23 | RIGHT JOIN after another join; window specs that cannot be split (`SplitWindowSpecs`) | Rejected with an explicit error | PLAN W1d.7, W1d.8 |
 | G24 | Large-number and collated index order in format 4–6 files | Old (double/BINARY) order until the file is upgraded to format 7 | ADR-0023 |
 | G25 | `INT PRIMARY KEY` | Treated as a rowid alias (SQLite: only `INTEGER PRIMARY KEY`) | PLAN W5.43 |
 | G26 | AUTOINCREMENT, virtual tables, ANALYZE on attached/temp databases | Rejected or unsupported | ADR-0019, PLAN W5.55 |

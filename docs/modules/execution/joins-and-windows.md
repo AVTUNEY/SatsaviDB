@@ -1,7 +1,7 @@
 # Joins and windows
 
-**Purpose.** Run-time support for hash joins, nested-loop join fast paths, and two fused window-function operators (moving SUM over ROWS frames, and LAG/LEAD differences). General window functions are compiled into sorter, aggregate and `AggInverse` ops by the compiler; only the fused operators live here.
-**Folder / namespace.** `Execution/Joins/*` (`HashJoinTable`, `HashJoinTablePool`, `HashJoinSpec`, `RowData`, `VdbeExecutor.HashJoinOps.cs`), `Execution/Cursors/VdbeExecutor.JoinFastPathOps.cs`, `Execution/Cursors/VdbeExecutor.RowidFastPathOps.cs`, `Execution/Windows/*` (`VdbeExecutor.MovingWindows.cs`, `MovingSumRowsSpec`, `LagLeadDiffRowsSpec`). Namespace `SatsaviDB.Execution`.
+**Purpose.** Run-time support for hash joins, nested-loop join fast paths, the window operators that run over a sorted partition, and two fused window-function operators (moving SUM over ROWS frames, and LAG/LEAD differences).
+**Folder / namespace.** `Execution/Joins/*` (`HashJoinTable`, `HashJoinTablePool`, `HashJoinSpec`, `RowData`, `VdbeExecutor.HashJoinOps.cs`), `Execution/Cursors/VdbeExecutor.JoinFastPathOps.cs`, `Execution/Cursors/VdbeExecutor.RowidFastPathOps.cs`, `Execution/Windows/*` (`VdbeExecutor.WindowOps.cs`, `WindowOperatorSpecs.cs`, `VdbeExecutor.MovingWindows.cs`, `MovingSumRowsSpec`, `LagLeadDiffRowsSpec`). Namespace `SatsaviDB.Execution`.
 **Depends on / used by.** Emitted by `PhysicalSelectCompiler` (hash join: `PhysicalSelectCompiler.cs`, `PhysicalSelectCompiler.GroupedAggregateStartup.cs`). Uses `ExecutionMemoryBudget`, cursor column readers from the record codec.
 
 ## Hash join
@@ -26,6 +26,17 @@ These peepholes recognise fixed op sequences after a seek and produce the row di
 - `TryReturnSimpleRowidSeekResult`, `TryReturnIndexTableResult3` (`RowidFastPathOps.cs`).
 - Rowid-join aggregates (`RowidJoinSum`, `RowidJoinGroupLabelCountSum`) are documented in [aggregation.md](aggregation.md#fused-table-and-join-aggregates).
 
+## Window operators
+All read the sorter on cursor `P1` by sorted index (`SortedRow`) and keep their state in registers the compiler allocates, so a statement restart needs no extra cleanup. `P4.P` holds an immutable spec.
+
+| Opcode | Spec | Behaviour |
+|---|---|---|
+| `WindowRow` | `WindowRowSpec` | Writes the block `WindowRowRegisters` at `P3`: sorted row index, first and last row of the partition, first and last peer, peer-group ordinal. Partition and peer ends are found once, by scanning forward with the sorter's collations. Peers are tracked only when a function or frame reads them (`TracksPeers`) |
+| `WindowFrame` | `WindowFrameSpec` | Writes the block `WindowFrameRegisters` at `P3`: first and last frame row and the excluded rows. GROUPS bounds advance two pointers over the peer groups; RANGE offset bounds are binary searches on the last sort key |
+| `WindowFrameOffset` | none | Checks the offset in register `P1` (`P2` = ending bound, `P3` = RANGE) |
+| `WindowAggregate` | `WindowAggregateSpec` | Moves accumulator `P3` to the current frame and writes the value to `P2`. Leaving rows are removed with `FuncDef.Inverse` before entering rows are stepped (after, when the frame starts FOLLOWING), as SQLite does; functions without an inverse are recomputed unless the frame starts at the partition; any EXCLUDE clause recomputes. An unchanged frame keeps the previous value |
+| `WindowValue` | `WindowValueSpec` | Ranking functions, NTILE, LAG/LEAD, FIRST/LAST/NTH_VALUE into `P2` |
+
 ## Fused window operators
 | Opcode | Spec (`P4.P`) | Behaviour |
 |---|---|---|
@@ -36,6 +47,7 @@ When the operator returns `Done`, `ExecuteLoop` jumps to `P3` (or the next op). 
 
 ## Invariants
 - Hash tables are per statement execution (`ExecutionFrame.HashTables`, keyed by `HashJoinSpec.HashTableId`) and must be released through `HashJoinTablePool.Return`.
+- A spilled sorter decodes every row into one reused buffer (`SorterState.ReusesRowBuffer`): window operators deep-copy any value they keep across another row read (`CopySortedValue`, `LastRowWithSameKeys`).
 - Fused window state is per cursor (`PVCur`) and must not be shared between cursors.
 
 ## Process-wide state
@@ -54,5 +66,4 @@ When the operator returns `Done`, `ExecuteLoop` jumps to `P3` (or the next op). 
 ## Known issues and risks
 1. Rowid 0 is indistinguishable from "no match": `ProbeFirst` / `ProbeNext` return 0 when there is no (further) match, and `ExecuteProbeHashTable` stores that value directly. Unverified: whether generated code treats 0 as end-of-matches (if so, inner rows with rowid 0 never join).
 2. `ExecuteBuildHashTable` skips building when a table with the same id already exists. Hash tables are released whenever an execution starts or is reset, so a re-executed statement never sees the previous run's rows.
-3. `MovingSumRowsRuntimeState.Sum` uses unchecked `long` addition; SQLite's `sum()` raises "integer overflow" instead.
-4. Outer hash joins: `GetUnmatchedOuterRow` is declared but unimplemented; it is marked Unsupported so it fails validation instead of reaching the `default` "Unimplemented opcode" branch at run time.
+3. Outer hash joins: `GetUnmatchedOuterRow` is declared but unimplemented; it is marked Unsupported so it fails validation instead of reaching the `default` "Unimplemented opcode" branch at run time.

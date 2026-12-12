@@ -35,7 +35,9 @@ the public API.
 - Calls are validated at prepare time by `NameResolver.CheckFunctionCall`
   through `FunctionRegistry.CheckCall`: SQLite's "no such function: X",
   "wrong number of arguments to function X()" and "misuse of window function
-  X()" (window-only functions are listed in `s_windowFunctions`).
+  X()" (window-only functions are listed in `s_windowFunctions`). A scalar
+  function with OVER is "X() may not be used as a window function"; FILTER on a
+  window-only function is rejected.
   `NameResolver.CheckFunctionCall` also rejects `likelihood(X, Y)` unless Y is
   a REAL literal in [0.0, 1.0] (not an integer, a negative, a parameter or an
   expression): "second argument to likelihood() must be a constant between 0.0

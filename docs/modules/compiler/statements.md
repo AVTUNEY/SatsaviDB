@@ -79,6 +79,9 @@ Called by `SqlStatementCompiler.Compile`.
   triggers and FTS content table, destroys index b-trees, and removes the
   same objects from memory. DROP of a missing object, DROP VIEW on a table
   and the reverse fail with SQLite's messages (`SchemaDdlErrorTests`).
+- CREATE TABLE rejects two columns with the same name in any case with
+  "duplicate column name: X" (`DdlCompiler.EnsureDistinctColumnNames`). The check
+  runs on the statement only, so files written by earlier builds still load.
 - CTAS (`CompileCreateTableAsSelect`): the SELECT is compiled once at
   compile time only to learn its result column names (so an invalid SELECT
   fails before anything changes); column types follow SQLite (`INT`, `TEXT`,

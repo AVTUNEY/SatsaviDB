@@ -87,6 +87,9 @@ every statement compiler and by Planning's SELECT emitters.
   that overflow and `MIN / -1` are computed in REAL; `x / 0` and `x % 0` are
   NULL; `%` on reals works on their int64 values; a NaN result is NULL.
   Unary minus is `0 - x` (`NegateValue`).
+- `&`, `|`, `<<`, `>>` and `~` yield NULL for a NULL operand; shifts follow
+  SQLite for negative counts (shift the other way) and counts of 64 or more
+  (`VdbeExecutor.BitwiseOp`).
 - Column reads, in order: trigger `NEW.`/`OLD.` literals from
   `DatabaseSchema.TriggerNewRow/OldRow`; `RowBaseReg` row-in-registers
   (DML); `ColumnReadOverrides`; virtual generated column (recompiled from
@@ -103,13 +106,25 @@ every statement compiler and by Planning's SELECT emitters.
   the CREATE INDEX build (`DmlCompiler.*`, `DdlCompiler.CompileCreateIndex`)
   call it too. Defaults for omitted INSERT columns are applied by
   `DmlCompiler.CompileInsert` (statements.md).
+- A qualifier names a FROM item by its alias, or by its table name when it has
+  no alias (`CompileContext.SourceMatches`, `TryAsInnerCol`, `ReferencesInner`,
+  `CorrelatedSubqueryBinder`), so `FROM t x WHERE x.id < t.id` inside a query
+  over `t` is correlated. The bare table name of an aliased item is only a
+  fallback when nothing else matches.
+- A lookup or EXISTS subquery is inlined only when it returns its matching rows
+  unchanged (`ReturnsMatchingRowsUnchanged`): no GROUP BY, HAVING, aggregate or
+  window function, and a LIMIT/OFFSET that is absent or a literal that keeps the
+  first row.
 - Subqueries: scalar, EXISTS and IN (SELECT) are either inlined
   (`TryCompileScalarLookupInline`, `TryCompileScalarSumInline`,
   `TryCompileScalarCountInline`, `TryCompileExistsInline`) or emitted as
   `Opcode.SubQueryEval` (`EmitSubqueryEval`). `CorrelatedSubqueryBinder`
   walks the subquery with its own FROM scopes (innermost first) and replaces
   every column that resolves only in the outer `CompileContext.Tables`, and
-  every parameter, by `?1..?N`; the AST is restored after serialisation.
+  every parameter, by `?1..?N`; the AST is restored after serialisation. Output
+  columns of derived tables and CTEs are known to the binder
+  (`DerivedTableColumns.SourceColumns`), and the bound value keeps the column's
+  implicit collation when it decides the comparison (`ImplicitCollationSource`).
   The outer values are compiled into registers and passed as `P3` (first
   register) and `P5` (count); the executor binds them into the nested
   statement's variables on every evaluation and skips its per-frame result
@@ -144,9 +159,10 @@ every statement compiler and by Planning's SELECT emitters.
 
 Planning or a statement compiler builds a `CompileContext` (builder,
 schema, `Tables`), registers cursors, then calls `Compile` or the jump
-helpers per expression. Window functions read registers prepared by the
-window emitter (`WindowCounterReg`, `WindowRankReg`, `WindowSorterCur`,
-`WindowAggRegs`, ...). In HAVING/aggregate contexts, `HavingResultExprMap`
+helpers per expression. Window functions are computed by the window emitter
+([../planning/windows.md](../planning/windows.md)) and read through
+`HavingResultExprMap`; `Compile` rejects any other window call. In
+HAVING/aggregate contexts, `HavingResultExprMap`
 (by reference) and `HavingResultMap` (by `GetExprSqlKey`, i.e. serialized
 SQL) short-circuit to precomputed registers.
 
@@ -159,7 +175,8 @@ child contexts created by the copy constructor).
 
 `tests/SatsaviDB.Tests/Sql/SqliteSemanticDifferentialTests.cs` (NULL,
 DISTINCT, aggregates), `SqliteDifferentialTests.cs`, `QueryTests.cs`,
-`SubqueryTests.cs`, `FunctionTests.cs`, `WindowTests.cs`, `JoinTests.cs`;
+`SubqueryTests.cs`, `CorrelatedSubqueryDifferentialTests.cs`, `BitwiseOperatorDifferentialTests.cs`,
+`FunctionTests.cs`, `WindowTests.cs`, `JoinTests.cs`;
 `tests/SatsaviDB.Tests/Compiler/PhysicalPlanCompilerTests.cs`.
 
 ## How to change it
@@ -196,8 +213,11 @@ from SQLite.
   Bare `rowid` (`ExprKind.Rowid`) and `t.rowid` / `oid` / `_rowid_` that
   name no real column resolve their cursor the same way
   (`CompileContext.TryResolveRowidCursor`).
-- `TryCompileScalarLookupInline` ignores LIMIT/OFFSET/ORDER BY/DISTINCT of
-  the subquery (observed `LIMIT 0` still returns a value).
+- A correlated outer column bound into a serialized subquery loses its
+  affinity: `(SELECT count(*) FROM (SELECT '1' AS x) WHERE t.n = x)` over an
+  INTEGER column `n` finds no row (SQLite applies `n`'s affinity to `x`).
+- `WHERE`, `NOT`, `AND`, `OR` and CASE conditions truncate a REAL or text value
+  to an integer before testing it, so `WHERE 0.5` is false (SQLite: true).
 - Hash join keys do not apply collation; hash and index join probes are
   declined when the equality's collation is not BINARY (`TryGetHashJoinKey`,
   `TryGetIndexJoinProbe`), so those joins stay correct.
@@ -208,7 +228,7 @@ from SQLite.
   SQLite itself ignores that collation when it probes a BINARY index on the
   left column; this engine does not use indexes for IN (SELECT).
 - `MATCH` on a non-FTS operand compiles to constant 1 (observed
-  `'a' MATCH 'b'` -> 1). Unknown binary operators (e.g. `^`) and unknown
+  `'a' MATCH 'b'` -> 1). Unknown binary operators and unknown
   `ExprKind`s compile to NULL.
 - `NULL IN ()` returns NULL (observed; SQLite 0): the empty list still
   takes the `IsNull lhs` path. Non-NULL `x IN ()` correctly returns 0.
