@@ -104,7 +104,7 @@ internal static partial class PhysicalSelectCompiler
             foreach (var column in select.Columns)
             {
                 if (column.Expression != null &&
-                    SqlIdentifier.Equals(StatementSerializer.ExprToSql(column.Expression), key))
+                    ExpressionText.Same(StatementSerializer.ExprToSql(column.Expression), key))
                 {
                     matchesResult = true;
                     break;
@@ -164,7 +164,7 @@ internal static partial class PhysicalSelectCompiler
         }
 
         var groups = new List<List<Expr>>();
-        var byKey = new Dictionary<string, List<Expr>>(SqlIdentifier.Comparer);
+        var byKey = new Dictionary<string, List<Expr>>(ExpressionText.Comparer);
         foreach (var function in functions)
         {
             string key = WindowPartitionAndOrderKey(function.Over!);

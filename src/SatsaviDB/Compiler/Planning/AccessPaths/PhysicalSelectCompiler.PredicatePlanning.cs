@@ -151,11 +151,11 @@ internal static partial class PhysicalSelectCompiler
     private static bool ExprSideMatchesWhereTerm(Expr expr, WhereTerm term, bool matchColumn)
     {
         if (!matchColumn)
-            return SqlIdentifier.Equals(StatementSerializer.ExprToSql(expr),
+            return ExpressionText.Same(StatementSerializer.ExprToSql(expr),
                 StatementSerializer.ExprToSql(term.ValueExpr));
 
         if (term.ExprSql != null)
-            return SqlIdentifier.Equals(StatementSerializer.ExprToSql(expr), term.ExprSql);
+            return ExpressionText.Same(StatementSerializer.ExprToSql(expr), term.ExprSql);
 
         if (expr.Kind == ExprKind.Column)
         {

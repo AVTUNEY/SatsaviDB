@@ -208,7 +208,7 @@ internal static partial class PhysicalSelectCompiler
             if (orderBy[i].Desc)
                 return false;
 
-            if (!SqlIdentifier.Equals(StatementSerializer.ExprToSql(orderBy[i].Expr),
+            if (!ExpressionText.Same(StatementSerializer.ExprToSql(orderBy[i].Expr),
                     StatementSerializer.ExprToSql(groupBy[i])))
             {
                 return false;

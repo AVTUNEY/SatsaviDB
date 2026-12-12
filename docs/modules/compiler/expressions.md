@@ -174,6 +174,13 @@ DISTINCT, aggregates), `SqliteDifferentialTests.cs`, `QueryTests.cs`,
 - Any SQLite-defined semantics change needs a case in
   `SqliteSemanticDifferentialTests.cs`.
 
+## Comparing expressions
+
+Two expressions are the same when their serialized text matches under `ExpressionText.Same` /
+`ExpressionText.Comparer` (`Compiler/Ast/ExpressionText.cs`): ASCII case is folded everywhere except inside string
+literals. Never compare or key expression text with `SqlIdentifier`: that merged `v = 'a'` with `v = 'A'` in WHERE,
+GROUP BY, HAVING, aggregates, windows and correlated arguments (`Sql/ExpressionIdentityDifferentialTests.cs`).
+
 ## Known issues and risks
 
 All "observed" items were reproduced with the built library and differ

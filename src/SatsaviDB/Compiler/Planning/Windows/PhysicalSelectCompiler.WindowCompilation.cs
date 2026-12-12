@@ -808,7 +808,7 @@ internal static partial class PhysicalSelectCompiler
             ctx.WindowValueFrames = valueFrames;
         }
 
-        var winResultMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
+        var winResultMap = new Dictionary<string, int>(ExpressionText.Comparer);
         var winResultExprMap = new Dictionary<Expr, int>();
         for (int k = 0; k < nNonWin; k++)
         {

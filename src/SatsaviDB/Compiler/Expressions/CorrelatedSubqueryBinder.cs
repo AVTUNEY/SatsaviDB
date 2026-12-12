@@ -49,7 +49,7 @@ internal static class CorrelatedSubqueryBinder
         public CompileContext Outer { get; }
         public List<SavedExpr> Saved { get; } = new();
         public List<Expr> Arguments { get; } = new();
-        public Dictionary<string, int> ArgumentByKey { get; } = new(SqlIdentifier.Comparer);
+        public Dictionary<string, int> ArgumentByKey { get; } = new(ExpressionText.Comparer);
         public HashSet<string> CteNames { get; } = new(SqlIdentifier.Comparer);
         public bool IncludeTopPrior { get; init; } = true;
     }

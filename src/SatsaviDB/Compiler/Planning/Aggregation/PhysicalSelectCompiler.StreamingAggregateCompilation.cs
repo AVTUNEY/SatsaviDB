@@ -53,7 +53,7 @@ internal static partial class PhysicalSelectCompiler
         for (int k = 0; k < nGroupBy; k++) b.AddOp2(Opcode.Null, 0, prevGbBase + k);
         b.AddOp2(Opcode.Integer, 1, firstRowFlagS);
 
-        var havingMapS = new Dictionary<string, int>(SqlIdentifier.Comparer);
+        var havingMapS = new Dictionary<string, int>(ExpressionText.Comparer);
         var havingExprMapS = new Dictionary<Expr, int>();
         foreach (var (ciH, _, _, _, _) in aggInfoList)
         {

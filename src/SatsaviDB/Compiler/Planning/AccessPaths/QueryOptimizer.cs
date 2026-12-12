@@ -104,7 +104,7 @@ internal static class QueryOptimizer
                 SqlIdentifier.Equals(expr.TableName, groupExpr.TableName);
         }
 
-        return SqlIdentifier.Equals(ExprKey(expr), ExprKey(groupExpr));
+        return ExpressionText.Same(ExprKey(expr), ExprKey(groupExpr));
     }
 
     private static Select NormalizeGroupByWithoutAggregates(Select select)
@@ -126,8 +126,8 @@ internal static class QueryOptimizer
 
         var groupedExprs = new HashSet<string>(
             select.GroupBy.Select(ExprKey),
-            SqlIdentifier.Comparer);
-        var outputExprs = new HashSet<string>(SqlIdentifier.Comparer);
+            ExpressionText.Comparer);
+        var outputExprs = new HashSet<string>(ExpressionText.Comparer);
 
         foreach (var column in select.Columns)
         {

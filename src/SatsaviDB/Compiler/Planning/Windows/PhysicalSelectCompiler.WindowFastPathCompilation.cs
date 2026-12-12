@@ -818,7 +818,7 @@ internal static partial class PhysicalSelectCompiler
         if (left is not { Count: 1 } || right is not { Count: 1 })
             return false;
         return left[0].Desc == right[0].Desc &&
-               SqlIdentifier.Equals(StatementSerializer.ExprToSql(left[0].Expr),
+               ExpressionText.Same(StatementSerializer.ExprToSql(left[0].Expr),
                    StatementSerializer.ExprToSql(right[0].Expr));
     }
 

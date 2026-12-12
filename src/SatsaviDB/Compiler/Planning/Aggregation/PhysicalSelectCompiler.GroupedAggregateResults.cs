@@ -85,7 +85,7 @@ internal static partial class PhysicalSelectCompiler
 
             foreach (var (ci, _, _, _, _) in drain.AggInfoList)
             {
-                if (!SqlIdentifier.Equals(StatementSerializer.ExprToSql(resultExprs[ci].Expression),
+                if (!ExpressionText.Same(StatementSerializer.ExprToSql(resultExprs[ci].Expression),
                         key))
                     continue;
 
@@ -108,7 +108,7 @@ internal static partial class PhysicalSelectCompiler
         {
             var havingAggExprs = new List<Expr>();
             CollectAggCalls(sel.Having, havingAggExprs);
-            var inSelectKeys = new HashSet<string>(SqlIdentifier.Comparer);
+            var inSelectKeys = new HashSet<string>(ExpressionText.Comparer);
             foreach (var (ci, _, _, _, _) in drain.AggInfoList)
                 inSelectKeys.Add(StatementSerializer.ExprToSql(resultExprs[ci].Expression));
 
@@ -138,7 +138,7 @@ internal static partial class PhysicalSelectCompiler
     {
         if (tail.UseJoinHashAgg)
         {
-            var hashHavingMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
+            var hashHavingMap = new Dictionary<string, int>(ExpressionText.Comparer);
             var hashHavingExprMap = new Dictionary<Expr, int>();
             BuildGroupedHavingResultMaps(tail.Sel, tail.ResultExprs, tail.AggInfoList, tail.GroupKeyResultColumns,
                 tail.ResultBase, hashHavingMap, hashHavingExprMap);
@@ -301,12 +301,12 @@ internal static partial class PhysicalSelectCompiler
             return -1;
         foreach (var (ci, _, _, _, _) in drain.AggInfoList)
         {
-            if (SqlIdentifier.Equals(StatementSerializer.ExprToSql(drain.ResultExprs[ci].Expression), decider))
+            if (ExpressionText.Same(StatementSerializer.ExprToSql(drain.ResultExprs[ci].Expression), decider))
                 return drain.ResultBase + ci;
         }
         foreach (var (_, _, _, _, register, aggExpr) in drain.HiddenWrappedAggs)
         {
-            if (SqlIdentifier.Equals(StatementSerializer.ExprToSql(aggExpr), decider))
+            if (ExpressionText.Same(StatementSerializer.ExprToSql(aggExpr), decider))
                 return register;
         }
         return -1;
@@ -328,7 +328,7 @@ internal static partial class PhysicalSelectCompiler
         if (select.Having != null)
             CollectAggCalls(select.Having, calls);
 
-        var seen = new HashSet<string>(SqlIdentifier.Comparer);
+        var seen = new HashSet<string>(ExpressionText.Comparer);
         string? last = null;
         foreach (Expr call in calls)
         {

@@ -139,7 +139,7 @@ internal static partial class PhysicalSelectCompiler
 
         int resultColumnCount = countAndSum ? 3 : 2;
         int resultBase = ctx.AllocTemp(resultColumnCount);
-        var havingMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
+        var havingMap = new Dictionary<string, int>(ExpressionText.Comparer);
         var havingExprMap = new Dictionary<Expr, int>();
         for (int i = 0; i < resultColumnCount; i++)
         {
@@ -190,7 +190,7 @@ internal static partial class PhysicalSelectCompiler
                 if (!IsCountStarExpr(expr) && !TryGetSimpleSumColumn(expr, out _))
                     return false;
                 return resultExprs.Any(rc =>
-                    SqlIdentifier.Equals(StatementSerializer.ExprToSql(rc.Expression), StatementSerializer.ExprToSql(expr)));
+                    ExpressionText.Same(StatementSerializer.ExprToSql(rc.Expression), StatementSerializer.ExprToSql(expr)));
 
             case ExprKind.Unary:
                 return expr.Args?.Count == 1 && CanEvaluateIndexedGroupHaving(expr.Args[0], groupExpr, resultExprs);

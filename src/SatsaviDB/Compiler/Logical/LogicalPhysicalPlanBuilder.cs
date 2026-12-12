@@ -1131,10 +1131,10 @@ internal static class LogicalPhysicalPlanBuilder
             return false;
         }
 
-        if (!SqlIdentifier.Equals(left.ExprSql ?? "", right.ExprSql ?? ""))
+        if (!ExpressionText.Same(left.ExprSql ?? "", right.ExprSql ?? ""))
             return false;
 
-        return SqlIdentifier.Equals(StatementSerializer.ExprToSql(left.ValueExpr),
+        return ExpressionText.Same(StatementSerializer.ExprToSql(left.ValueExpr),
             StatementSerializer.ExprToSql(right.ValueExpr));
     }
 

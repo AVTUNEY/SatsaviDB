@@ -420,7 +420,7 @@ internal static partial class PhysicalPlanCompiler
     private static bool ColumnMatchesTerm(Expr expr, WhereTerm term)
     {
         if (term.ExprSql != null)
-            return SqlIdentifier.Equals(StatementSerializer.ExprToSql(expr), term.ExprSql);
+            return ExpressionText.Same(StatementSerializer.ExprToSql(expr), term.ExprSql);
 
         if (expr.Kind != ExprKind.Column)
             return false;
@@ -432,7 +432,7 @@ internal static partial class PhysicalPlanCompiler
     }
 
     private static bool ExprSqlEquals(Expr left, Expr right)
-        => SqlIdentifier.Equals(StatementSerializer.ExprToSql(left),
+        => ExpressionText.Same(StatementSerializer.ExprToSql(left),
             StatementSerializer.ExprToSql(right));
 
     private static void CompileIndexEqualityKey(QueryPlan accessPath, int destReg, CompileContext ctx)

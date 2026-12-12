@@ -245,8 +245,8 @@ internal static partial class PhysicalPlanCompiler
         private static bool SameWhereTerm(WhereTerm left, WhereTerm right)
             => SqlIdentifier.Equals(left.ColName, right.ColName) &&
                SqlIdentifier.Equals(left.Op, right.Op) &&
-               SqlIdentifier.Equals(left.ExprSql ?? "", right.ExprSql ?? "") &&
-               SqlIdentifier.Equals(StatementSerializer.ExprToSql(left.ValueExpr), StatementSerializer.ExprToSql(right.ValueExpr));
+               ExpressionText.Same(left.ExprSql ?? "", right.ExprSql ?? "") &&
+               ExpressionText.Same(StatementSerializer.ExprToSql(left.ValueExpr), StatementSerializer.ExprToSql(right.ValueExpr));
 
         private static bool SameTerm(WhereTerm term, WhereTerm bound)
             => SqlIdentifier.Equals(term.ColName, bound.ColName) &&

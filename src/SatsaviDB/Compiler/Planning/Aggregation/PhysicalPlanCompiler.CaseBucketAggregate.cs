@@ -383,7 +383,7 @@ internal static partial class PhysicalPlanCompiler
 
         var projected = select.Columns[resultColumnIndex].Expression;
         return projected != null &&
-               SqlIdentifier.Equals(StatementSerializer.ExprToSql(expression),
+               ExpressionText.Same(StatementSerializer.ExprToSql(expression),
                    StatementSerializer.ExprToSql(projected));
     }
 
