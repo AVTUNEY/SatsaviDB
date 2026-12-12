@@ -259,7 +259,8 @@ public sealed partial class SatsaviConnection : IDisposable
             {
                 Connection = this,
                 CommandText = sql.ToString(),
-                BypassOperationLease = true
+                BypassOperationLease = true,
+                ReadsStoredRowids = true
             };
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
@@ -335,7 +336,8 @@ public sealed partial class SatsaviConnection : IDisposable
         {
             Connection = this,
             CommandText = sql.ToString(),
-            BypassOperationLease = true
+            BypassOperationLease = true,
+            ReadsStoredRowids = true
         };
         using var reader = cmd.ExecuteReader();
         while (reader.Read())

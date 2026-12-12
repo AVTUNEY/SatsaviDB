@@ -62,7 +62,7 @@ internal static partial class PhysicalPlanCompiler
 
             b.SetNumCols(select.Columns.Count);
             for (int i = 0; i < select.Columns.Count; i++)
-                b.SetColName(i, 0, select.Columns[i].Alias ?? StatementSerializer.ExprToSql(select.Columns[i].Expression));
+                b.SetColName(i, 0, StatementSerializer.ResultName(select.Columns[i]));
         }
 
         public void EmitFilteredAggregate(
@@ -179,7 +179,7 @@ internal static partial class PhysicalPlanCompiler
             b.AddOp0(Opcode.Halt);
             b.SetNumCols(select.Columns.Count);
             for (int i = 0; i < select.Columns.Count; i++)
-                b.SetColName(i, 0, select.Columns[i].Alias ?? StatementSerializer.ExprToSql(select.Columns[i].Expression));
+                b.SetColName(i, 0, StatementSerializer.ResultName(select.Columns[i]));
         }
 
         private static SortState EmitGroupedAggregateSortSetup(

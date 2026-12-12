@@ -58,7 +58,7 @@ internal static partial class DmlCompiler
             if (_firesDeleteTriggers)
             {
                 TriggerCompiler.EmitTriggers(_table, TriggerEvent.Delete, TriggerTiming.Before, _schema, _b, done,
-                    nCols: columnCount, oldRowBase: row.RowBase);
+                    nCols: columnCount, oldRowBase: row.RowBase, conflict: ConflictClause.Replace);
                 _b.AddOp3(Opcode.NotExists, _tableCursor, done, row.RowidReg);
             }
 
@@ -74,7 +74,7 @@ internal static partial class DmlCompiler
             if (_firesDeleteTriggers)
             {
                 TriggerCompiler.EmitTriggers(_table, TriggerEvent.Delete, TriggerTiming.After, _schema, _b, done,
-                    nCols: columnCount, oldRowBase: row.RowBase);
+                    nCols: columnCount, oldRowBase: row.RowBase, conflict: ConflictClause.Replace);
             }
 
             _b.ResolveLabel(done);

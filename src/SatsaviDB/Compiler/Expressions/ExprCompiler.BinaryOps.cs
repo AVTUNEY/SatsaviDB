@@ -89,8 +89,18 @@ internal static partial class ExprCompiler
         return IndexInfo.IsBinaryCollation(collation) ? null : collation!.ToUpperInvariant();
     }
 
+    internal static Expr CollatedOperand(Expr e)
+    {
+        while (e.Collation == null && (e.Kind == ExprKind.Cast || e is { Kind: ExprKind.Unary, Name: "+" }))
+            e = e.Args![0];
+        return e;
+    }
+
     internal static string? ColumnCollation(Expr e, CompileContext ctx)
     {
+        e = CollatedOperand(e);
+        if (e.Collation != null)
+            return e.Collation;
         if (e.Kind == ExprKind.Variable)
             return e.OuterCollation;
         if (e.Kind != ExprKind.Column)
@@ -824,6 +834,7 @@ internal static partial class ExprCompiler
 
     private static string? GetCollation(Expr e, CompileContext ctx)
     {
+        e = CollatedOperand(e);
         if (e.Collation != null) return e.Collation;
         if (e.Kind == ExprKind.Column)
             return ctx.ResolveColumnFull(e.TableName, e.Name ?? "").colInfo?.Collation;

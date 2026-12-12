@@ -153,4 +153,38 @@ public sealed class RandomWriteRegressionTests
         => Same(
             "CREATE TABLE w(x INTEGER, y TEXT, z, PRIMARY KEY (x, y))", "CREATE INDEX wx ON w(x)", "INSERT INTO w VALUES (4, 'a', 1), (4, 'b', 2)",
             "SELECT z FROM w WHERE y = 'a' AND x = 4", "SELECT z FROM w WHERE (y = 'b' AND z = 2) AND x = 4", "SELECT x FROM w WHERE x = 4 AND y = 'b'");
+
+    [Fact]
+    public void GeneratedColumns_ReadTheStoredValuesInUpdates()
+        => Same(
+            "CREATE TABLE g(m INTEGER, n TEXT, q AS (m * 2) STORED, r AS (typeof(m)) VIRTUAL)", "CREATE TABLE log(entry)",
+            "CREATE TRIGGER gu BEFORE UPDATE ON g BEGIN INSERT INTO log VALUES (new.q || ' ' || typeof(new.q) || ' ' || new.r); END",
+            "INSERT INTO g(m, n) VALUES (1, 'a')", "UPDATE g SET m = 2.0", "UPDATE g SET m = '3'", "SELECT * FROM g", "SELECT * FROM log");
+
+    [Fact]
+    public void DeleteTriggersOfReplacedRows_ReplaceConflictingRows()
+        => Same(
+            "PRAGMA recursive_triggers = 1", "CREATE TABLE a(k UNIQUE, v)", "CREATE TABLE b(k UNIQUE, v)", "INSERT INTO a VALUES (1, 1)", "INSERT INTO b VALUES (1, 'old'), (2, 'old')",
+            "CREATE TRIGGER ad AFTER DELETE ON a BEGIN UPDATE b SET k = 1 WHERE k = 2; END",
+            "REPLACE INTO a VALUES (1, 2)", "SELECT * FROM a", "SELECT * FROM b ORDER BY k");
+
+    [Fact]
+    public void InsertTriggers_RunAfterTheKeyTypeIsChecked()
+        => Same(
+            "CREATE TABLE c(id INTEGER PRIMARY KEY, a)", "CREATE TRIGGER ci BEFORE INSERT ON c BEGIN SELECT RAISE(FAIL, 'stopped') WHERE new.a = 1; END",
+            "INSERT INTO c VALUES ('b', 1)", "INSERT INTO c VALUES (NULL, 1)", "INSERT INTO c VALUES ('4', 2)", "INSERT INTO c VALUES (x'31', 2)", "SELECT * FROM c");
+
+    [Fact]
+    public void RaiseFail_StillChecksForeignKeys()
+        => Same(
+            "PRAGMA foreign_keys = 1", "CREATE TABLE p(id INTEGER PRIMARY KEY)", "CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id))",
+            "CREATE TRIGGER ci AFTER INSERT ON c BEGIN SELECT RAISE(FAIL, 'stopped') WHERE new.id = 3; END",
+            "INSERT INTO c VALUES (1, 9), (3, NULL)", "SELECT count(*) FROM c", "INSERT OR ABORT INTO c VALUES (1, 9), (3, NULL)", "SELECT count(*) FROM c",
+            "INSERT INTO c VALUES (1, NULL), (3, NULL)", "SELECT count(*) FROM c");
+
+    [Fact]
+    public void ForeignKeyCheck_HasNoRowidForTablesWithoutOne()
+        => Same(
+            "PRAGMA foreign_keys = 0", "CREATE TABLE p(id INTEGER PRIMARY KEY)", "CREATE TABLE w(x REFERENCES p(id), PRIMARY KEY (x)) WITHOUT ROWID",
+            "INSERT INTO w VALUES (1)", "PRAGMA foreign_key_check", "SELECT rowid FROM w", "PRAGMA integrity_check");
 }

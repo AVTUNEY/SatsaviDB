@@ -91,7 +91,9 @@ internal sealed class CompoundOrdering
 
         foreach ((Select branch, _) in branches)
         {
-            int column = MatchingResultColumn(term, branch);
+            int column = MatchingResultColumn(term, branch, withinTable: false);
+            if (column < 0)
+                column = MatchingResultColumn(term, branch, withinTable: true);
             if (column >= 0)
                 return column;
         }
@@ -99,7 +101,7 @@ internal sealed class CompoundOrdering
         throw new SatsaviException($"{Ordinal(position)} ORDER BY term does not match any column in the result set");
     }
 
-    private static int MatchingResultColumn(Expr term, Select branch)
+    private static int MatchingResultColumn(Expr term, Select branch, bool withinTable)
     {
         string? key = null;
         for (int i = 0; i < branch.Columns.Count; i++)
@@ -119,7 +121,8 @@ internal sealed class CompoundOrdering
             }
 
             key ??= StatementSerializer.ExprToSql(WithoutCollation(term));
-            if (key == StatementSerializer.ExprToSql(WithoutCollation(column.Expression)))
+            Expr candidate = WithoutCollation(column.Expression);
+            if (key == (withinTable ? ExpressionText.WithinTable(candidate, out _) : StatementSerializer.ExprToSql(candidate)))
                 return i;
         }
 

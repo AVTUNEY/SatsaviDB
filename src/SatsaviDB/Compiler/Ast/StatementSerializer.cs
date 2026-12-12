@@ -17,6 +17,10 @@ internal static class StatementSerializer
         _ => throw new NotSupportedException($"Cannot serialize {stmt.GetType().Name} to SQL")
     };
 
+    public static string ResultName(ResultColumn column)
+        => column.Alias ??
+           (column.Expression is { Kind: ExprKind.Column, Name: { } name } ? name : ExprToSql(column.Expression));
+
     public static string ExprToSql(Expr? e)
     {
         var sb = new StringBuilder();

@@ -47,3 +47,5 @@ packages/
 /MiniBench/
 /QuickPerf/
 /SatsaviDB.Bench/
+
+__pycache__/

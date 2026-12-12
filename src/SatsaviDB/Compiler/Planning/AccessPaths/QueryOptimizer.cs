@@ -470,7 +470,7 @@ internal static class QueryOptimizer
             return select;
         if (sub.CompoundOp != CompoundOp.None || sub.Prior != null)
             return select;
-        if (AggregatesOrWindows(select) && (ReshapesRows(sub) || sub.OrderBy != null))
+        if (sub.Distinct || (AggregatesOrWindows(select) && (ReshapesRows(sub) || sub.OrderBy != null)))
             return select;
         if ((select.Limit != null || select.Offset != null) && AggregatesOrWindows(sub) && sub.GroupBy == null)
             return select;
@@ -568,7 +568,11 @@ internal static class QueryOptimizer
             if (expandStar && (select.From.Count != 1 || outputMap.Count != from.SubSelect.Columns.Count))
                 continue;
             string? mergedAlias = from.SubSelect.From[0].Alias;
-            bool losesAlias = allowUnqualified && !string.IsNullOrEmpty(mergedAlias) && !SqlIdentifier.Equals(mergedAlias, from.Alias);
+            bool renamesSource = allowUnqualified && string.IsNullOrEmpty(mergedAlias) && !string.IsNullOrEmpty(from.Alias) &&
+                !SqlIdentifier.Equals(from.SubSelect.From[0].TableName, from.Alias);
+            bool keepsSourceName = renamesSource && DerivedTableMerge.ReadsFromSubqueries(from.SubSelect);
+            bool losesAlias = keepsSourceName ||
+                (allowUnqualified && !string.IsNullOrEmpty(mergedAlias) && !SqlIdentifier.Equals(mergedAlias, from.Alias));
             if ((losesAlias || !DerivedTableMerge.KeepsNames(outputMap)) && DerivedTableMerge.ReadsFromSubqueries(select))
                 continue;
 
@@ -577,11 +581,14 @@ internal static class QueryOptimizer
                 !DerivedTableMerge.TryQualify(select, i, exposed, ref outputMap, ref derivedWhere))
                 continue;
 
+            if (renamesSource && !keepsSourceName)
+                DerivedTableMerge.RenameSource(from.SubSelect.From[0].TableName, from.Alias!, outputMap, derivedWhere);
+
             var replacement = CloneFromItem(from.SubSelect.From[0], caseSensitiveLike);
             replacement.Join = from.Join;
             replacement.JoinUsing = from.JoinUsing != null ? new List<string>(from.JoinUsing) : null;
             replacement.JoinOn = RewriteExprWithDerivedMap(from.JoinOn, from.Alias, outputMap, false);
-            if (!string.IsNullOrEmpty(from.Alias) && (!allowUnqualified || string.IsNullOrEmpty(replacement.Alias)))
+            if (!string.IsNullOrEmpty(from.Alias) && (!allowUnqualified || (string.IsNullOrEmpty(replacement.Alias) && !keepsSourceName)))
                 replacement.Alias = from.Alias;
 
             select.Columns = RewriteResultColumns(select.Columns, from.Alias, outputMap, allowUnqualified);
@@ -735,14 +742,18 @@ internal static class QueryOptimizer
 
     private static Dictionary<string, Expr> BuildDerivedOutputMap(Select sub)
     {
+        var names = new List<string>(sub.Columns.Count);
+        for (int i = 0; i < sub.Columns.Count; i++)
+        {
+            names.Add(sub.Columns[i].Alias ?? ExprToName(sub.Columns[i].Expression) ?? $"col{i}");
+        }
+
+        names = DerivedTableColumns.UniqueNames(names);
         var map = new Dictionary<string, Expr>(SqlIdentifier.Comparer);
         for (int i = 0; i < sub.Columns.Count; i++)
         {
-            var rc = sub.Columns[i];
-            if (rc.Expression == null)
-                continue;
-            var name = rc.Alias ?? ExprToName(rc.Expression) ?? $"col{i}";
-            map[name] = rc.Expression;
+            if (sub.Columns[i].Expression is { } expression)
+                map.TryAdd(names[i], expression);
         }
         return map;
     }
@@ -768,7 +779,7 @@ internal static class QueryOptimizer
             return outputMap.ContainsKey(expr.Name ?? "");
         }
 
-        if (expr.SubSelect != null)
+        if (expr.Kind == ExprKind.Rowid || expr.SubSelect != null)
             return false;
 
         return Operands(expr).TrueForAll(
@@ -825,6 +836,7 @@ internal static class QueryOptimizer
                     return null;
                 clone.Args[i] = rewritten;
             }
+            DerivedTableMerge.KeepComparisonCollation(expr, clone);
         }
         return clone;
     }
@@ -1143,12 +1155,17 @@ internal static class QueryOptimizer
 
         var conjuncts = new List<Expr>();
         CollectConjuncts(select.Where, conjuncts);
+        if (!conjuncts.Exists(static conjunct => conjunct is { Kind: ExprKind.In_Select or ExprKind.Exists, Negated: false }) ||
+            !ColumnReferenceQualifier.TryQualify(select, schema))
+            return select;
+
         for (int i = 0; i < conjuncts.Count; i++)
         {
             if (!TryRewriteUniqueInSubqueryToJoin(select, conjuncts[i], schema, caseSensitiveLike, out var joinItem, out var replacementWhere) &&
                 !TryRewriteUniqueExistsSubqueryToJoin(select, conjuncts[i], schema, caseSensitiveLike, out joinItem, out replacementWhere))
                 continue;
 
+            KeepStarsOnOuterTable(select);
             select.From.Add(joinItem);
             if (replacementWhere != null)
                 conjuncts[i] = replacementWhere;
@@ -1159,6 +1176,19 @@ internal static class QueryOptimizer
         }
 
         return select;
+    }
+
+    private static void KeepStarsOnOuterTable(Select select)
+    {
+        string? outerName = select.From[0].Alias ?? select.From[0].TableName;
+        foreach (var column in select.Columns)
+        {
+            if (!column.IsStar && column.Expression?.Kind != ExprKind.Star)
+                continue;
+            column.IsStar = false;
+            column.Expression = null;
+            column.TableStar = outerName;
+        }
     }
 
     private static bool TryRewriteUniqueInSubqueryToJoin(
@@ -1198,7 +1228,8 @@ internal static class QueryOptimizer
             return false;
 
         var subTable = schema.FindTable(subFrom.TableName, subFrom.SchemaName ?? "main");
-        if (subTable == null || !IsUniqueSingleColumn(subTable, subExpr.Name, schema))
+        if (subTable == null || NamesCommonTable(outer, subFrom) ||
+            !MatchesAtMostOneRow(expr.Args[0], outer, subTable, subExpr.Name, schema))
             return false;
 
         string alias = MakeUniqueAlias(subFrom.Alias ?? subFrom.TableName, outer);
@@ -1261,7 +1292,7 @@ internal static class QueryOptimizer
             return false;
 
         var subTable = schema.FindTable(subFrom.TableName, subFrom.SchemaName ?? "main");
-        if (subTable == null)
+        if (subTable == null || NamesCommonTable(outer, subFrom))
             return false;
 
         string outerAlias = outer.From[0].Alias ?? outer.From[0].TableName ?? "";
@@ -1276,8 +1307,9 @@ internal static class QueryOptimizer
         for (int i = 0; i < subConjuncts.Count; i++)
         {
             var conjunct = subConjuncts[i];
-            if (!TryExtractUniqueExistsJoinPredicate(conjunct, subAlias, subTable, outerTables, schema,
-                    out var innerColumnName, out var outerExpr))
+            if (!TryExtractUniqueExistsJoinPredicate(conjunct, subAlias, subTable, outerTables,
+                    out var innerColumnName, out var outerExpr) ||
+                !MatchesAtMostOneRow(outerExpr, outer, subTable, innerColumnName, schema))
                 continue;
 
             string alias = MakeUniqueAlias(subAlias, outer, "__exists_");
@@ -1325,7 +1357,6 @@ internal static class QueryOptimizer
         string subAlias,
         TableInfo subTable,
         HashSet<string> outerTables,
-        DatabaseSchema schema,
         out string innerColumnName,
         out Expr outerExpr)
     {
@@ -1339,11 +1370,11 @@ internal static class QueryOptimizer
 
         var lhs = conjunct.Args[0];
         var rhs = conjunct.Args[1];
-        if (TryExtractUniqueExistsJoinSide(lhs, rhs, subAlias, subTable, outerTables, schema,
+        if (TryExtractUniqueExistsJoinSide(lhs, rhs, subAlias, subTable, outerTables,
                 out innerColumnName, out outerExpr))
             return true;
 
-        return TryExtractUniqueExistsJoinSide(rhs, lhs, subAlias, subTable, outerTables, schema,
+        return TryExtractUniqueExistsJoinSide(rhs, lhs, subAlias, subTable, outerTables,
             out innerColumnName, out outerExpr);
     }
 
@@ -1353,7 +1384,6 @@ internal static class QueryOptimizer
         string subAlias,
         TableInfo subTable,
         HashSet<string> outerTables,
-        DatabaseSchema schema,
         out string innerColumnName,
         out Expr outerExpr)
     {
@@ -1361,8 +1391,6 @@ internal static class QueryOptimizer
         outerExpr = null!;
 
         if (!TryGetSubqueryColumnName(innerCandidate, subAlias, subTable, out innerColumnName))
-            return false;
-        if (!IsUniqueSingleColumn(subTable, innerColumnName, schema))
             return false;
         if (ExprReferencesTable(outerCandidate, subAlias) ||
             ExprReferencesTable(outerCandidate, subTable.Name))
@@ -1390,7 +1418,7 @@ internal static class QueryOptimizer
         return true;
     }
 
-    private static void RequalifyTableColumns(Expr expr, string oldAlias, string? oldTableName, string newAlias)
+    internal static void RequalifyTableColumns(Expr expr, string oldAlias, string? oldTableName, string newAlias)
     {
         if (expr.Kind == ExprKind.Column &&
             (SqlIdentifier.Equals(expr.TableName, oldAlias) ||
@@ -1409,6 +1437,32 @@ internal static class QueryOptimizer
             RequalifyTableColumns(expr.Filter, oldAlias, oldTableName, newAlias);
         if (expr.LeftExpr != null)
             RequalifyTableColumns(expr.LeftExpr, oldAlias, oldTableName, newAlias);
+    }
+
+    private static bool NamesCommonTable(Select select, FromItem item)
+        => item.SchemaName == null && select.Ctes != null &&
+           select.Ctes.Exists(cte => SqlIdentifier.Equals(cte.Name, item.TableName));
+
+    private static bool MatchesAtMostOneRow(Expr compared, Select outer, TableInfo table, string columnName, DatabaseSchema schema)
+    {
+        var column = table.FindColumn(columnName);
+        if (column == null)
+            return false;
+        if (column.IsRowidAlias)
+            return true;
+        if (!IndexInfo.IsBinaryCollation(column.Collation) || !IsUniqueSingleColumn(table, columnName, schema))
+            return false;
+
+        var source = outer.From[0];
+        if (compared is not { Kind: ExprKind.Column, Name: { } comparedName, Collation: null } || source.TableName == null ||
+            NamesCommonTable(outer, source) || schema.FindTable(source.TableName, source.SchemaName ?? "main") is not { IsView: false } outerTable ||
+            outerTable.FindColumn(comparedName) is not { } outerColumn)
+        {
+            return false;
+        }
+
+        return IndexInfo.IsBinaryCollation(outerColumn.Collation) &&
+               ExprCompiler.ColumnComparisonAffinity(outerColumn) == ExprCompiler.ColumnComparisonAffinity(column);
     }
 
     private static bool IsUniqueSingleColumn(TableInfo table, string columnName, DatabaseSchema schema)
@@ -1730,6 +1784,7 @@ internal static class QueryOptimizer
         {
             for (int i = 0; i < clone.Args.Count; i++)
                 clone.Args[i] = RewriteExprWithDerivedMap(clone.Args[i], derivedAlias, outputMap, allowUnqualified)!;
+            DerivedTableMerge.KeepComparisonCollation(expr, clone);
         }
 
         if (clone.Filter != null)

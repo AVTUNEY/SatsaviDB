@@ -10,7 +10,7 @@ namespace SatsaviDB.Compiler;
 
 internal static class ComparisonLiteralAffinity
 {
-    private static readonly ColumnInfo s_rowid = new() { Name = "rowid", TypeName = "INTEGER", PrimaryKey = true };
+    private static readonly ColumnInfo s_rowid = new() { Name = "rowid", TypeName = "INTEGER", PrimaryKey = true, IsRowidAlias = true };
 
     public static void Apply(Select select, DatabaseSchema schema)
     {

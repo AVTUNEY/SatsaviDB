@@ -226,8 +226,16 @@ internal static partial class DmlCompiler
             int triggerRow = Context.AllocTemp(_columnCount);
             for (int i = 0; i < _columnCount; i++)
                 _b.AddOp2(Opcode.SCopy, _baseReg + i, triggerRow + i);
-            if (_rowidAlias >= 0)
+            if (RowidComesFromValue)
+            {
+                int rowid = _rowidAlias >= 0 ? triggerRow + _rowidAlias : Context.AllocTemp();
+                EmitTriggerRowid(rowid);
+                EmitIntegerCheck(rowid);
+            }
+            else if (_rowidAlias >= 0)
+            {
                 EmitTriggerRowid(triggerRow + _rowidAlias);
+            }
             EmitGeneratedColumns(_table, triggerRow, _ins.Table, Context, virtualOnly: false);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.Before, _schema, _b, rowDone,
                 newRowBase: triggerRow, nCols: _columnCount, conflict: _ins.OnConflict);
@@ -245,6 +253,17 @@ internal static partial class DmlCompiler
 
         private bool RowidComesFromValue => _explicitRowidPosition >= 0 || _rowidAlias >= 0;
 
+        private void EmitIntegerCheck(int register)
+        {
+            int mismatch = _b.MakeLabel();
+            int valid = _b.MakeLabel();
+            _b.AddOp2(Opcode.MustBeInt, register, mismatch);
+            _b.AddOp2(Opcode.Goto, 0, valid);
+            _b.ResolveLabel(mismatch);
+            _b.AddOp4Str(Opcode.Halt, (int)ResultCode.Mismatch, 0, 0, "datatype mismatch");
+            _b.ResolveLabel(valid);
+        }
+
         private void EmitRowid()
         {
             if (!RowidComesFromValue)
@@ -255,14 +274,11 @@ internal static partial class DmlCompiler
 
             int source = _explicitRowidPosition >= 0 ? _explicitRowidReg : _baseReg + _rowidAlias;
             int newRowid = _b.MakeLabel();
-            int mismatch = _b.MakeLabel();
             int done = _b.MakeLabel();
             _b.AddOp2(Opcode.IsNull, source, newRowid);
             _b.AddOp2(Opcode.SCopy, source, _rowidReg);
-            _b.AddOp2(Opcode.MustBeInt, _rowidReg, mismatch);
+            EmitIntegerCheck(_rowidReg);
             _b.AddOp2(Opcode.Goto, 0, done);
-            _b.ResolveLabel(mismatch);
-            _b.AddOp4Str(Opcode.Halt, (int)ResultCode.Mismatch, 0, 0, "datatype mismatch");
             _b.ResolveLabel(newRowid);
             EmitNewRowid();
             _b.ResolveLabel(done);

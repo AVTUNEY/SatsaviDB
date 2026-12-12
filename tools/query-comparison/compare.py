@@ -1,8 +1,10 @@
 """Compares SatsaviDB with the sqlite3 command line on random schemas and queries.
 
 Usage: compare.py FIRST_SEED LAST_SEED
-Environment: SATSAVI (console binary), RESULTS (output file), JOBS (processes), TIMEOUT (seconds per script).
-Every seed creates tables with mixed value types, indexes and 120 queries or rolled back writes.
+Environment: SATSAVI (console binary), RESULTS (output file), JOBS (processes), TIMEOUT (seconds per script),
+QUERIES (per seed, 120), ROWS (largest table, 12; values spread with the size).
+Every seed creates tables with mixed value types, indexes and random queries or rolled back writes. Some queries are
+respelled: without table qualifiers, with table names instead of aliases, or with "*" as the result columns.
 Rows are compared without order. Exit code 1 means at least one unexplained difference.
 """
 import json, os, random, re, subprocess, sys
@@ -12,6 +14,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 BIN = os.environ.get("SATSAVI", os.path.join(REPO, "src/SatsaviDB.Console/bin/Release/net10.0/satsavi"))
 RESULTS = os.environ.get("RESULTS", os.path.join(REPO, "artifacts/query-comparison.json"))
 COLS=[("a","INTEGER"),("b","INTEGER"),("c","REAL"),("s","TEXT"),("n","TEXT COLLATE NOCASE"),("v","")]
+ROWS=int(os.environ.get("ROWS","12"))
 class G:
     def __init__(g,seed):
         g.r=random.Random(seed); g.n=0
@@ -20,6 +23,14 @@ class G:
     def lit(g,kind=None):
         k=kind or g.ch("i","i","i","f","t","n","t2")
         return {"i":lambda:str(g.r.randint(-1,5)),"f":lambda:g.ch("0.5","1.5","2.0","3.0"),"t":lambda:g.ch("'a'","'A'","'b'","'ab'","'1'","'2'","''"),"n":lambda:"NULL","t2":lambda:g.ch("'2.0'","'B'","'3'")}[k]()
+    def cell(g,ty):
+        if ROWS>12 and g.p(.7): return (lambda v: str(v) if ty in ("INTEGER","REAL") else f"'{v}'" if ty else g.ch(str(v),f"'{v}'"))(g.r.randint(-1,ROWS//6))
+        return g.lit(g.ch("i","i","f") if ty in("INTEGER","REAL") else g.ch("t","t","i") if ty else None)
+    def respell(g,q):
+        if g.p(.2) and not re.search(r"\) [tu]\b|\b[tu] AS \(",q): q=re.sub(r"\b([tuw]) (x\d+)\b(.*)",lambda m:f"{m.group(1)}{re.sub(rf'{chr(92)}b{m.group(2)}{chr(92)}.',m.group(1)+'.',m.group(3))}",q,count=1)
+        if g.p(.35):
+            share=g.ch(.4,1); q=re.sub(r"\b(x\d+|[tuw])\.(\w+)",lambda m:m.group(2) if g.p(share) else m.group(0),q)
+        return q
     def schema(g):
         out=[]; g.tables=[]; g.without_rowid=set(); g.plain=set()
         for t in ["t","u","w"][:g.ch(2,3,3)]:
@@ -29,8 +40,8 @@ class G:
             out.append(f"CREATE TABLE {t}({', '.join((c+' '+ty).strip() for c,ty in cols)}){' WITHOUT ROWID' if wr else ''};")
             if wr: g.without_rowid.add(t)
             names=[c for c,_ in cols]; rows=[]
-            for i in range(g.ch(0,3,6,8,12)):
-                rows.append("("+", ".join([str(i+1)]+[("NULL" if g.p(.2) else g.lit(g.ch("i","i","f") if ty in("INTEGER","REAL") else g.ch("t","t","i") if ty else None)) for c,ty in cols[1:]])+")")
+            for i in range(g.ch(0,3,6,8,12) if ROWS==12 else g.ch(ROWS//20,ROWS//3,ROWS)):
+                rows.append("("+", ".join([str(i+1)]+[("NULL" if g.p(.2) else g.cell(ty)) for c,ty in cols[1:]])+")")
             if rows: out.append(f"INSERT INTO {t} VALUES {', '.join(rows)};")
             for i in range(g.ch(0,1,1,2,3)):
                 k=g.r.sample(names,min(len(names),g.ch(1,2,2,3)))
@@ -122,9 +133,12 @@ class G:
             a=sc[0][0]; fn=g.ch("row_number()","rank()","dense_rank()",f"sum({g.col(sc)})",f"count({g.col(sc)})",f"max({g.col(sc)})")
             allc=", ".join(f"{x}.{y}" for x,ys in sc for y in ys)
             return w+f"SELECT {cs[0]}, {fn} OVER ({'PARTITION BY '+g.col(sc)+' ' if g.p(.6) else ''}ORDER BY {allc}) FROM {f}{g.where(sc)}"
+        if g.p(.2): cs=["*"]; width=sum(len(ys) for _,ys in sc)
+        elif g.p(.05): cs=[sc[0][0]+".*"]; width=len(sc[0][1])
+        else: width=len(cs)
         q=f"SELECT {'DISTINCT ' if g.p(.15) else ''}{', '.join(cs)} FROM {f}{g.where(sc)}"
         if g.p(.45):
-            q+=" ORDER BY "+", ".join(str(i+1)+g.ch(""," DESC") for i in range(len(cs)))
+            q+=" ORDER BY "+", ".join(str(i+1)+g.ch(""," DESC") for i in range(width))
             if g.p(.5): q+=f" LIMIT {g.ch(1,2,3,5)}"+(f" OFFSET {g.ch(1,2)}" if g.p(.3) else "")
         return w+q
     def dml(g):
@@ -149,12 +163,12 @@ def chunks(out):
         if m: cur=int(m.group(1)); d[cur]=[]
         elif cur is not None: d[cur].append(l)
     return {k:(["ERR"] if any(re.match(r"(Parse |Runtime )?[Ee]rror",l) for l in v) else sorted(norm(l) for l in v if l!="")) for k,v in d.items()}
-def one(seed,N=120):
+def one(seed,N=int(os.environ.get("QUERIES","120"))):
     g=G(seed); sch=g.schema(); qs=[]
     for i in range(N):
         if g.p(.15):
             q,t=g.dml(); qs.append(f"SAVEPOINT z; {q}; SELECT changes(); SELECT * FROM {t}; ROLLBACK TO z; RELEASE z;")
-        else: qs.append(g.query()+";")
+        else: qs.append(g.respell(g.query())+";")
     sql="\n".join(sch)+"\n"+"\n".join(f"SELECT '#{i}';\n{q}" for i,q in enumerate(qs))+"\n"
     base=len(sch)
     a,ea=run(["sqlite3","-nullvalue","NULL",":memory:"],sql,False); A=chunks(a)
@@ -176,10 +190,18 @@ RAW={}
 DEPENDS_ON_SQLITE_PLAN = re.compile(r"'[0-9.]+'")
 def is_known_ambiguity(query, expected, actual):
     """Results SQLite itself does not define: affinity pushed into compound terms, and which NOCASE spelling represents a group."""
-    if not any(word in query for word in ("UNION", "INTERSECT", "EXCEPT", "GROUP BY", "DISTINCT")): return False
+    if not any(word in query for word in ("UNION", "INTERSECT", "EXCEPT", "GROUP BY", "DISTINCT", "LIMIT")): return False
     fold = lambda rows: sorted(str(row).lower() for row in rows or [])
     compound = any(word in query for word in ("UNION", "INTERSECT", "EXCEPT"))
-    return (compound and bool(DEPENDS_ON_SQLITE_PLAN.search(query))) or fold(expected) == fold(actual)
+    return (compound and (bool(DEPENDS_ON_SQLITE_PLAN.search(query)) or " IN (SELECT" in query)) or fold(expected) == fold(actual)
+
+def sqlite_contradicts_itself(difference):
+    """True when SQLite gives the SatsaviDB answer as soon as the tables have no indexes, so one of its own answers is wrong."""
+    _, _, _, query, schema, actual, _ = difference
+    if actual in (["ERR"], ["HANG"], ["CRASH"], None): return False
+    plain = [line for line in schema if not line.startswith("CREATE INDEX")]
+    output, errors = run(["sqlite3", "-nullvalue", "NULL", ":memory:"], "\n".join(plain) + "\nSELECT '#0';\n" + query + "\n", False)
+    return not errors and chunks(output).get(0) == actual
 
 if __name__ == "__main__":
     first, last = int(sys.argv[1]), int(sys.argv[2])
@@ -188,7 +210,7 @@ if __name__ == "__main__":
         for found, count in pool.map(one, range(first, last)):
             total += count
             differences += found
-    unexplained = [d for d in differences if not is_known_ambiguity(d[3], d[2], d[5])]
+    unexplained = [d for d in differences if not is_known_ambiguity(d[3], d[2], d[5]) and not sqlite_contradicts_itself(d)]
     os.makedirs(os.path.dirname(RESULTS), exist_ok=True)
     with open(RESULTS, "w") as output: json.dump(unexplained, output)
     print(f"{total} queries, {len(unexplained)} unexplained differences, {len(differences) - len(unexplained)} undefined in SQLite")

@@ -324,7 +324,7 @@ internal static class CompoundSelectCompiler
                 return expanded;
         }
 
-        return first.Columns.ConvertAll(static column => column.Alias ?? StatementSerializer.ExprToSql(column.Expression));
+        return first.Columns.ConvertAll(static column => StatementSerializer.ResultName(column));
     }
 
     private static void EnsureSameColumnCounts(List<(Select Sel, CompoundOp Op)> branches, List<CteDefinition>? ctes, DatabaseSchema schema)
@@ -534,7 +534,7 @@ internal static class CompoundSelectCompiler
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(1);
         var firstColumn = branches[0].Sel.Columns[0];
-        b.SetColName(0, 0, firstColumn.Alias ?? StatementSerializer.ExprToSql(firstColumn.Expression));
+        b.SetColName(0, 0, StatementSerializer.ResultName(firstColumn));
         return true;
     }
 
@@ -584,7 +584,7 @@ internal static class CompoundSelectCompiler
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(1);
         var firstColumn = branches[0].Sel.Columns[0];
-        b.SetColName(0, 0, firstColumn.Alias ?? StatementSerializer.ExprToSql(firstColumn.Expression));
+        b.SetColName(0, 0, StatementSerializer.ResultName(firstColumn));
         return true;
     }
 
@@ -847,7 +847,7 @@ internal static class CompoundSelectCompiler
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(1);
         var firstColumn = branches[0].Sel.Columns[0];
-        b.SetColName(0, 0, firstColumn.Alias ?? StatementSerializer.ExprToSql(firstColumn.Expression));
+        b.SetColName(0, 0, StatementSerializer.ResultName(firstColumn));
         return true;
     }
 
@@ -955,7 +955,7 @@ internal static class CompoundSelectCompiler
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(1);
         var firstColumn = branches[0].Sel.Columns[0];
-        b.SetColName(0, 0, firstColumn.Alias ?? StatementSerializer.ExprToSql(firstColumn.Expression));
+        b.SetColName(0, 0, StatementSerializer.ResultName(firstColumn));
         return true;
     }
 
@@ -1031,7 +1031,7 @@ internal static class CompoundSelectCompiler
         b.SetNumCols(1);
         var firstColumn = branches[0].Sel.Columns[0];
         b.SetColName(0, 0,
-            firstColumn.Alias ?? StatementSerializer.ExprToSql(firstColumn.Expression));
+            StatementSerializer.ResultName(firstColumn));
     }
 
     private static IndexInfo? FindLeadingColumnIndex(DatabaseSchema schema, TableInfo table, int columnIndex)

@@ -299,25 +299,10 @@ internal static class LogicalPhysicalPlanBuilder
         if (table.WithoutRowid)
             return false;
 
-        int pkIndex = table.PkColumnIndex;
-        if (pkIndex < 0)
-        {
-            for (int i = 0; i < table.Columns.Count; i++)
-            {
-                if (QueryPlanningHelpers.IsIntegerPrimaryKey(table.Columns[i]))
-                {
-                    pkIndex = i;
-                    break;
-                }
-            }
-        }
+        int pkIndex = SchemaObjectFactory.RowidAliasColumn(table);
 
-        if (pkIndex < 0 ||
-            pkIndex >= table.Columns.Count ||
-            !QueryPlanningHelpers.IsIntegerPrimaryKey(table.Columns[pkIndex]))
-        {
+        if (pkIndex < 0)
             return false;
-        }
 
         var terms = new List<RowidPredicateTerm>();
         CollectRowidPredicateTerms(predicate, scan.Table, pkIndex, terms);
@@ -542,20 +527,9 @@ internal static class LogicalPhysicalPlanBuilder
 
     private static void AddRowidOrdering(PhysicalPlanNode node, TableInfo table)
     {
-        int pkIndex = table.PkColumnIndex;
-        if (pkIndex < 0)
-        {
-            for (int i = 0; i < table.Columns.Count; i++)
-            {
-                if (QueryPlanningHelpers.IsIntegerPrimaryKey(table.Columns[i]))
-                {
-                    pkIndex = i;
-                    break;
-                }
-            }
-        }
+        int pkIndex = SchemaObjectFactory.RowidAliasColumn(table);
 
-        if (pkIndex >= 0 && pkIndex < table.Columns.Count)
+        if (pkIndex >= 0)
         {
             node.Properties.ProvidedOrdering.Add(new PhysicalOrdering
             {
@@ -611,18 +585,7 @@ internal static class LogicalPhysicalPlanBuilder
 
     private static void AddRowidCoveredColumn(PhysicalPlanNode node, TableInfo table)
     {
-        int pkIndex = table.PkColumnIndex;
-        if (pkIndex < 0)
-        {
-            for (int i = 0; i < table.Columns.Count; i++)
-            {
-                if (QueryPlanningHelpers.IsIntegerPrimaryKey(table.Columns[i]))
-                {
-                    pkIndex = i;
-                    break;
-                }
-            }
-        }
+        int pkIndex = SchemaObjectFactory.RowidAliasColumn(table);
 
         if (pkIndex < 0)
             return;

@@ -146,7 +146,7 @@ internal static partial class DmlCompiler
         }
 
         return index.WhereExpr == null ||
-               (ins.UpsertConflictWhere != null && ExpressionText.Same(index.WhereExpr, ins.UpsertConflictWhere));
+               (ins.UpsertConflictWhere != null && ExpressionText.Same(index.WhereExpr, ExpressionText.WithinTable(ins.UpsertConflictWhere, out _)));
     }
 
     private static void CheckUpsertTarget(InsertStmt ins, TableInfo table, DatabaseSchema schema)

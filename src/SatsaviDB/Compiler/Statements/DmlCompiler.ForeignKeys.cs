@@ -368,7 +368,7 @@ internal static partial class DmlCompiler
                 {
                     if (sql.Length > 0)
                         sql.Append(" UNION ALL ");
-                    sql.Append("SELECT ").Append(SqlText(child.Name)).Append(", r, ").Append(SqlText(foreignKey.ParentTable))
+                    sql.Append("SELECT ").Append(SqlText(child.Name)).Append(child.WithoutRowid ? ", NULL, " : ", r, ").Append(SqlText(foreignKey.ParentTable))
                         .Append(", ").Append(id).Append(" FROM ").Append(ChildKeySource(child, foreignKey)).Append(" WHERE k0 IS NOT NULL");
                     for (int i = 1; i < foreignKey.ChildColumns.Count; i++)
                         sql.Append(" AND k").Append(i).Append(" IS NOT NULL");
@@ -388,7 +388,7 @@ internal static partial class DmlCompiler
                 if (sql.Length > 0)
                     sql.Append(" UNION ALL ");
                 string source = ChildKeySource(child, foreignKey);
-                sql.Append("SELECT ").Append(SqlText(child.Name)).Append(", r, ").Append(SqlText(foreignKey.ParentTable))
+                sql.Append("SELECT ").Append(SqlText(child.Name)).Append(child.WithoutRowid ? ", NULL, " : ", r, ").Append(SqlText(foreignKey.ParentTable))
                     .Append(", ").Append(id).Append(" FROM ").Append(source).Append(" WHERE ");
                 for (int i = 0; i < foreignKey.ChildColumns.Count; i++)
                     sql.Append('k').Append(i).Append(" IS NOT NULL AND ");

@@ -201,8 +201,8 @@ internal static partial class ExprCompiler
 
             if (ctx.HavingResultMap != null)
             {
-                string key = ctx.GetExprSqlKey(expr);
-                if (ctx.HavingResultMap.TryGetValue(key, out precompReg))
+                if (ctx.HavingResultMap.TryGetValue(ctx.GetExprSqlKey(expr), out precompReg) ||
+                    (expr.Collation != null && ctx.HavingResultMap.TryGetValue(KeyWithoutCollation(expr), out precompReg)))
                 {
                     b.AddOp2(Opcode.SCopy, precompReg, targetReg);
                     return targetReg;
@@ -720,9 +720,16 @@ internal static partial class ExprCompiler
         ctx.Builder.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintTrigger, action, 0, expr.StrVal ?? "");
     }
 
+    private static string KeyWithoutCollation(Expr expr)
+    {
+        Expr value = expr.ShallowCopy();
+        value.Collation = null;
+        return StatementSerializer.ExprToSql(value);
+    }
+
     private static bool TryCompileLikePrefix(Expr expr, int targetReg, CompileContext ctx)
     {
-        if (expr.Args == null || expr.Args.Count != 2)
+        if (expr.Args == null || expr.Args.Count != 2 || ctx.HavingResultMap != null || ctx.HavingResultExprMap != null)
             return false;
 
         var lhs = expr.Args[0];

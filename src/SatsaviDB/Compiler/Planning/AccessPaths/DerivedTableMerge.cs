@@ -5,6 +5,9 @@ namespace SatsaviDB.Compiler;
 
 internal static class DerivedTableMerge
 {
+    private static readonly HashSet<string> ComparisonOperators =
+        new(System.StringComparer.OrdinalIgnoreCase) { "=", "==", "<>", "!=", "<", "<=", ">", ">=", "IS", "IS NOT" };
+
     private const JoinType NullExtendingJoins = JoinType.Right | JoinType.Full;
 
     internal static bool MayBeNullExtended(Select select, FromItem item)
@@ -41,6 +44,34 @@ internal static class DerivedTableMerge
         outputs = qualified;
         return true;
     }
+
+    internal static void RenameSource(string? sourceName, string alias, Dictionary<string, Expr> outputs, Expr? where)
+    {
+        if (sourceName == null)
+            return;
+        foreach (Expr output in outputs.Values)
+        {
+            QueryOptimizer.RequalifyTableColumns(output, sourceName, sourceName, alias);
+        }
+
+        if (where != null)
+            QueryOptimizer.RequalifyTableColumns(where, sourceName, sourceName, alias);
+    }
+
+    internal static void KeepComparisonCollation(Expr original, Expr merged)
+    {
+        bool compares = merged.Kind == ExprKind.Between ||
+            (merged is { Kind: ExprKind.Binary, Name: { } name } && ComparisonOperators.Contains(name));
+        if (!compares || original.Args![0].Kind != ExprKind.Column || merged.Args!.Exists(HasCollation))
+            return;
+
+        if (ExprCompiler.CollatedOperand(merged.Args[0]).Kind != ExprKind.Column &&
+            merged.Args.Exists(static operand => ExprCompiler.CollatedOperand(operand).Kind == ExprKind.Column))
+            merged.Args[0].Collation = "BINARY";
+    }
+
+    private static bool HasCollation(Expr expression)
+        => expression.Collation != null || expression.Args?.Exists(HasCollation) == true;
 
     internal static bool KeepsNames(Dictionary<string, Expr> outputs)
     {

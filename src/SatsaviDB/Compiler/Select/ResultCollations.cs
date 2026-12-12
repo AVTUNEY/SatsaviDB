@@ -29,15 +29,15 @@ internal static class ResultCollations
                 select, column, schema, ctes, out Expr? expression, out FromItem? starSource, out int sourceColumn))
             return null;
         return starSource != null
-            ? SourceColumnCollation(starSource, sourceColumn, schema, ctes, depth) ?? Binary
+            ? ReferenceCollation(starSource, sourceColumn, schema, ctes, depth)
             : ExpressionCollation(expression, select, schema, ctes, depth);
     }
 
     private static string? ExpressionCollation(
         Expr? expr, Select select, DatabaseSchema schema, IReadOnlyList<CteDefinition>? ctes, int depth)
     {
-        while (expr is { Collation: null } && (expr.Kind == ExprKind.Cast || expr is { Kind: ExprKind.Unary, Name: "+" }))
-            expr = expr.Args![0];
+        if (expr != null)
+            expr = ExprCompiler.CollatedOperand(expr);
         if (expr?.Collation != null)
             return expr.Collation;
         if (expr?.Kind == ExprKind.Variable)
@@ -52,11 +52,21 @@ internal static class ResultCollations
             List<string>? columns = DerivedTableColumns.SourceColumns(item, schema, ctes);
             int index = columns?.FindIndex(candidate => SqlIdentifier.Equals(candidate, name)) ?? -1;
             if (index >= 0)
-                return SourceColumnCollation(item, index, schema, ctes, depth) ?? Binary;
+                return ReferenceCollation(item, index, schema, ctes, depth);
         }
 
         return null;
     }
+
+    private static string? ReferenceCollation(
+        FromItem item, int column, DatabaseSchema schema, IReadOnlyList<CteDefinition>? ctes, int depth)
+        => IsRowidAlias(item, column, schema, ctes) ? null : SourceColumnCollation(item, column, schema, ctes, depth) ?? Binary;
+
+    private static bool IsRowidAlias(FromItem item, int column, DatabaseSchema schema, IReadOnlyList<CteDefinition>? ctes)
+        => item is { SubSelect: null, TableName: { } name } &&
+           (item.SchemaName != null || DerivedTableColumns.FindCte(ctes, name) == null) &&
+           schema.FindTable(name, item.SchemaName ?? "main") is { IsView: false } table &&
+           column < table.Columns.Count && table.Columns[column].IsRowidAlias;
 
     private static string? SourceColumnCollation(
         FromItem item, int column, DatabaseSchema schema, IReadOnlyList<CteDefinition>? ctes, int depth)

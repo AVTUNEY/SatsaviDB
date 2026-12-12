@@ -20,6 +20,9 @@ def shrink(wanted):
         i = 2
         while i < len(statements):
             shorter = statements[:i] + statements[i + size:]
+            if any(text.startswith("CREATE TABLE") and "IF NOT" not in text for text in statements[i:i + size]):
+                i += 1 if size == 1 else size
+                continue
             moved = [b - size if b > i else b for b in breaks]
             if same_difference(wanted, shorter, moved, journal): statements, breaks = shorter, moved
             else: i += size

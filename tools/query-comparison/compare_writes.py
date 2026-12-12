@@ -8,7 +8,8 @@ all tables are compared. Half of the seeds use a file that is closed and reopene
 Exit code 1 means at least one difference. A seed stops at its first difference, because later states depend on it.
 When a BEFORE trigger changes its own table SQLite does not define the result, and only integrity checks are compared.
 Known SQLite defects are avoided: NOT IN over a DESC index with NULLs, REPLACE into a child with ON DELETE SET NULL, and
-rows kept after "datatype mismatch".
+rows kept after "datatype mismatch", and SET NULL together with triggers on the same tables.
+Statements whose result depends on the order in which rows are visited are avoided or only checked for integrity.
 total_changes() and last_insert_rowid() are not compared once a statement failed: SQLite leaves them where its program stopped.
 """
 import json, os, random, re, shutil, sqlite3, subprocess, sys, tempfile
@@ -20,6 +21,9 @@ BIN = os.environ.get("SATSAVI", os.path.join(REPO, "src/SatsaviDB.Console/bin/Re
 RESULTS = os.environ.get("RESULTS", os.path.join(REPO, "artifacts/write-comparison.json"))
 STATEMENTS = int(os.environ.get("STATEMENTS", "60"))
 TIMEOUT = int(os.environ.get("TIMEOUT", "60"))
+
+
+KEYS = {"p": ("id", "k"), "c": ("id", "a", "b"), "w": ("x", "y"), "g": ("m",)}
 
 
 class Table:
@@ -82,6 +86,7 @@ class Generator:
         self.tables.append(Table("p", ["id", "k", "s", "v"], conflict_targets=["id", "k"]))
         action = lambda: self.pick("", "CASCADE", "SET NULL", "SET DEFAULT", "RESTRICT", "NO ACTION")
         clause = "".join(f" ON {event} {name}" for event in ("DELETE", "UPDATE") if (name := action()))
+        self.sets_null = "SET NULL" in clause
         deferred = self.pick("", "", " DEFERRABLE INITIALLY DEFERRED")
         check = self.pick("", "", ", CHECK (a IS NULL OR a < 8)", ", CONSTRAINT small CHECK (b <> 3)")
         self.setup.append(
@@ -102,6 +107,7 @@ class Generator:
         for table in list(self.tables):
             for timing in ("BEFORE", "AFTER"):
                 for event in ("INSERT", "UPDATE", "DELETE"):
+                    if self.sets_null and table.name in ("p", "c"): continue
                     if self.chance(.16): self.setup.append(self.create_trigger(table, timing, event))
         if self.chance(.4): self.create_view()
         for table in list(self.tables):
@@ -111,7 +117,7 @@ class Generator:
         self.indexes += 1
         columns = self.random.sample(table.columns, self.pick(1, 1, 2))
         unique = "UNIQUE " if self.chance(.12) else ""
-        partial = f" WHERE {self.pick(*table.columns)} IS NOT NULL" if self.chance(.15) else ""
+        partial = f" WHERE {self.pick(*table.columns)} IS NOT NULL" if not unique and self.chance(.15) else ""
         parts = ", ".join(c + self.pick("", "", " DESC" if c != columns[0] else "", " COLLATE NOCASE") for c in columns)
         return f"CREATE {unique}INDEX i{self.indexes} ON {table.name}({parts}){partial}"
 
@@ -122,8 +128,9 @@ class Generator:
         row = self.pick(*rows)
         if self.chance(.3):
             other = self.pick(*self.tables)
-            self.undefined |= other is table and (timing == "BEFORE" or table.name == "w")
             target = self.pick(*other.writable())
+            self.undefined |= other is table and (timing == "BEFORE" or table.name == "w")
+            self.undefined |= self.changes_depend_on_order(other, target) or table.name == "w"
             body.append(f"UPDATE {other.name} SET {target} = {target} + 1 WHERE {self.pick(*other.columns)} = {row}.{self.pick(*table.columns)};")
         if self.chance(.15):
             other = self.pick(*self.tables)
@@ -136,6 +143,11 @@ class Generator:
         when = f" WHEN {row}.{self.pick(*table.columns)} {self.pick('>', '<', 'IS NOT')} {self.value()}" if self.chance(.3) else ""
         columns = f" OF {self.pick(*table.writable())}" if event == "UPDATE" and self.chance(.3) else ""
         return f"CREATE TRIGGER {table.name}_{timing}_{event} {timing} {event}{columns} ON {table.name}{when} BEGIN {' '.join(body)} END"
+
+    def changes_depend_on_order(self, table, column):
+        """A trigger that changes a unique value fails or not depending on which row fired it first."""
+        return column in KEYS[table.name] or any(
+            "UNIQUE" in text and re.search(rf" ON {table.name}\(.*\b{column}\b", text) for text in self.setup if text.startswith("CREATE UNIQUE INDEX"))
 
     def create_view(self):
         self.setup.append("CREATE VIEW both AS SELECT c.id AS cid, c.a AS a, p.s AS s FROM c JOIN p ON p.id = c.pid")
@@ -182,10 +194,12 @@ class Generator:
         assignments = ", ".join(values)
         conflict = self.conflict()
         where = f" WHERE {self.condition(table)}" if self.chance(.9) else ""
-        depends_on_order = {"id", "k", "a", "b", "x", "y", "m"}.intersection(columns)
+        depends_on_order = any(self.changes_depend_on_order(table, column) for column in columns)
         if conflict in (" OR IGNORE", " OR REPLACE", " OR FAIL") or depends_on_order:
             where = f" WHERE {table.columns[0]} = {self.random.randint(0, 8)}"
-        if not conflict and self.chance(.1):
+            if table.name == "w": where += f" AND y = {self.value()}"
+            if table.name == "g": where = " WHERE rowid = (SELECT max(rowid) FROM g)"
+        if not conflict and not depends_on_order and self.chance(.1):
             source = self.pick(*self.tables)
             if source is not table:
                 return (f"UPDATE {table.name} SET {columns[0]} = f.m FROM (SELECT {source.columns[0]} AS j, max({self.pick(*source.columns)}) AS m "
@@ -250,7 +264,7 @@ def run_sqlite(sessions, path):
         connection = sqlite3.connect(path, isolation_level=None)
         for text in session:
             try:
-                outputs.append(sorted(normalize("|".join(show(v) for v in row)) for row in connection.execute(text).fetchall() if any(show(v) for v in row)))
+                outputs.append(sorted(normalize("|".join(show(v) for v in row)) for row in connection.execute(text).fetchall() if len(row) > 1 or show(row[0])))
             except sqlite3.Error as error:
                 outputs.append(["ERROR " + str(error)])
         connection.close()

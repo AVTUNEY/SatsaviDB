@@ -249,8 +249,8 @@ internal static partial class DmlCompiler
             }
 
             EmitNewRowid();
-            EmitGeneratedColumns(_table, _newBase, _upd.Table, _ctx, virtualOnly: false);
             ExprCompiler.EmitStorageAffinity(_b, _table, _newBase, _columnCount);
+            EmitGeneratedColumns(_table, _newBase, _upd.Table, _ctx, virtualOnly: false);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.Before, _schema, _b, skipLabel,
                 newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns, conflict: _upd.OnConflict);
             if (_hasBeforeTriggers)
@@ -421,8 +421,8 @@ internal static partial class DmlCompiler
                     ExprCompiler.EmitTableColumnRead(_b, _tableCursor, i, _table, _newBase + i);
             }
 
-            EmitGeneratedColumns(_table, _newBase, _upd.Table, _ctx, virtualOnly: false);
             ExprCompiler.EmitStorageAffinity(_b, _table, _newBase, _columnCount);
+            EmitGeneratedColumns(_table, _newBase, _upd.Table, _ctx, virtualOnly: false);
         }
 
         private int EmitCurrentRowForIndexDeletes()

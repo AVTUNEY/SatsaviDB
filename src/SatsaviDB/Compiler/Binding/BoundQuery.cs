@@ -171,22 +171,8 @@ internal sealed class BindingScope
         if (table.Table.WithoutRowid)
             return false;
 
-        var columnIndex = table.Table.PkColumnIndex;
+        int columnIndex = SchemaObjectFactory.RowidAliasColumn(table.Table);
         if (columnIndex < 0)
-        {
-            for (int i = 0; i < table.Table.Columns.Count; i++)
-            {
-                if (QueryPlanningHelpers.IsIntegerPrimaryKey(table.Table.Columns[i]))
-                {
-                    columnIndex = i;
-                    break;
-                }
-            }
-        }
-
-        if (columnIndex < 0 ||
-            columnIndex >= table.Table.Columns.Count ||
-            !QueryPlanningHelpers.IsIntegerPrimaryKey(table.Table.Columns[columnIndex]))
         {
             column = new BoundColumn
             {
