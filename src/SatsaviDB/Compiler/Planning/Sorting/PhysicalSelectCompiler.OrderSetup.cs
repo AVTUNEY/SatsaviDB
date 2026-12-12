@@ -1,9 +1,9 @@
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private sealed class PhysicalOrderOutputSetup
@@ -59,7 +59,7 @@ internal static partial class PhysicalSelectCompiler
 
         var collFlags = new string?[nOrderBy];
         for (int k = 0; k < nOrderBy; k++)
-            collFlags[k] = ExprCompiler.GetOrderByCollation(sel.OrderBy![k].Expr, ctx);
+            collFlags[k] = OrderByTermCollation(sel, sel.OrderBy![k].Expr, ctx);
 
         if (!sel.Distinct && SqlCompilerUtilities.TryGetTopKRowCount(
                 sel.Limit, sel.Offset, sel.WithTies, out int topKRowCount))
@@ -91,6 +91,23 @@ internal static partial class PhysicalSelectCompiler
         };
     }
 
+    private static string? OrderByTermCollation(Select sel, Expr term, CompileContext ctx)
+    {
+        if (term.Collation != null)
+            return term.Collation;
+        if (term.Kind == ExprKind.Lit_Int && term.IntVal >= 1 && term.IntVal <= sel.Columns.Count &&
+            sel.Columns[(int)term.IntVal - 1].Expression is { } ordinalTarget)
+            return ExprCompiler.GetOrderByCollation(ordinalTarget, ctx);
+        if (term.Kind == ExprKind.Column && term.TableName == null)
+        {
+            foreach (var column in sel.Columns)
+                if (column.Expression != null &&
+                    SqlIdentifier.Equals(column.Alias, term.Name))
+                    return ExprCompiler.GetOrderByCollation(column.Expression, ctx);
+        }
+        return ExprCompiler.GetOrderByCollation(term, ctx);
+    }
+
     private static PhysicalAggregateOrderOutputSetup SetupPhysicalAggregateOrderOutput(
         Select sel,
         int columnCount,
@@ -103,15 +120,19 @@ internal static partial class PhysicalSelectCompiler
         b.AllocCursor(sorterCursor + 1);
 
         var descFlags = new int[orderByCount];
+        var collations = new string?[orderByCount];
         for (int k = 0; k < orderByCount; k++)
+        {
             descFlags[k] = sel.OrderBy![k].Desc ? 1 : 0;
+            collations[k] = OrderByTermCollation(sel, sel.OrderBy[k].Expr, ctx);
+        }
 
         b.AddOp4(
             Opcode.SorterOpen,
             sorterCursor,
             orderByCount,
             0,
-            new P4Union { Ai = descFlags },
+            new P4Union { Ai = descFlags, P = collations },
             P4Type.IntArray);
 
         if (!sel.Distinct && SqlCompilerUtilities.TryGetTopKRowCount(

@@ -95,8 +95,6 @@ internal static partial class BuiltinFunctions
         for (int i = 0; i < source.Length; i++)
         {
             byte b = source[i];
-            if (b >= 0x80)
-                return false;
 
             if (toUpper)
                 changed |= b >= (byte)'a' && b <= (byte)'z';
@@ -137,69 +135,145 @@ internal static partial class BuiltinFunctions
         return true;
     }
 
-    private static void Trim(SatsaviContext ctx, Mem[] args)
-    {
-        if (IsNull(args[0])) { ctx.SetNull(); return; }
-        string s = Str(args[0]) ?? "";
-        if (args.Length >= 2 && !IsNull(args[1]))
-        {
-            string chars = Str(args[1]) ?? "";
-            var trimmed = s.AsSpan().Trim(chars.AsSpan());
-            ctx.SetText(trimmed.Length == s.Length ? s : new string(trimmed));
-        }
-        else ctx.SetText(s.Trim());
-    }
+    private static void Trim(SatsaviContext ctx, Mem[] args) => TrimImpl(ctx, args, left: true, right: true);
 
-    private static void LTrim(SatsaviContext ctx, Mem[] args)
-    {
-        if (IsNull(args[0])) { ctx.SetNull(); return; }
-        string s = Str(args[0]) ?? "";
-        if (args.Length >= 2 && !IsNull(args[1]))
-        {
-            var trimmed = s.AsSpan().TrimStart((Str(args[1]) ?? "").AsSpan());
-            ctx.SetText(trimmed.Length == s.Length ? s : new string(trimmed));
-        }
-        else ctx.SetText(s.TrimStart());
-    }
+    private static void LTrim(SatsaviContext ctx, Mem[] args) => TrimImpl(ctx, args, left: true, right: false);
 
-    private static void RTrim(SatsaviContext ctx, Mem[] args)
+    private static void RTrim(SatsaviContext ctx, Mem[] args) => TrimImpl(ctx, args, left: false, right: true);
+
+    private static void TrimImpl(SatsaviContext ctx, Mem[] args, bool left, bool right)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
-        if (args.Length >= 2 && !IsNull(args[1]))
+        string chars = " ";
+        if (ctx.ArgCount >= 2)
         {
-            var trimmed = s.AsSpan().TrimEnd((Str(args[1]) ?? "").AsSpan());
-            ctx.SetText(trimmed.Length == s.Length ? s : new string(trimmed));
+            if (IsNull(args[1])) { ctx.SetNull(); return; }
+            chars = Str(args[1]) ?? "";
         }
-        else ctx.SetText(s.TrimEnd());
+        ReadOnlySpan<char> trimmed = s.AsSpan();
+        if (chars.Length > 0)
+        {
+            if (left) trimmed = trimmed.TrimStart(chars.AsSpan());
+            if (right) trimmed = trimmed.TrimEnd(chars.AsSpan());
+        }
+        ctx.SetText(trimmed.Length == s.Length ? s : new string(trimmed));
     }
 
     private static void Substr(SatsaviContext ctx, Mem[] args)
     {
+        if (IsNull(args[1]) || (ctx.ArgCount == 3 && IsNull(args[2]))) { ctx.SetNull(); return; }
         if (IsNull(args[0])) { ctx.SetNull(); return; }
-        string s = Str(args[0]) ?? "";
-        long start = args.Length >= 2 ? Int64(args[1]) : 1;
-        long length = args.Length >= 3 ? Int64(args[2]) : (long)s.Length;
-
-        if (start < 1)
+        bool isBlob = (args[0].Flags & MemFlags.Blob) != 0;
+        if (isBlob && args[0].N == 0) { ctx.SetNull(); return; }
+        ReadOnlySpan<byte> z = TextOrBlobBytes(args[0]);
+        if (!isBlob)
         {
-            if (length > 0) length += start - 1;
-            start = 1;
+            int nul = z.IndexOf((byte)0);
+            if (nul >= 0) z = z.Slice(0, nul);
         }
 
-        var idx = (int)(start - 1);
-        if (idx >= s.Length || length <= 0) { ctx.SetText(""); return; }
-        var len = (int)Math.Min(length, s.Length - idx);
-        ctx.SetText(s.Substring(idx, len));
+        long p1 = Int64(args[1]);
+        long len = isBlob || p1 >= 0 ? z.Length : Utf8CharCount(z);
+        long p2 = ctx.ArgCount == 3 ? Int64(args[2]) : SatsaviLimits.MaxLength;
+        SubstrRange(ref p1, ref p2, len);
+
+        if (isBlob)
+        {
+            if (p1 >= z.Length)
+            {
+                p1 = 0;
+                p2 = 0;
+            }
+            else if (p2 > z.Length - p1)
+            {
+                p2 = z.Length - p1;
+            }
+            ctx.SetBlobSpan(z.Slice((int)p1, (int)p2));
+            return;
+        }
+
+        int start = Utf8Advance(z, 0, p1);
+        int stop = Utf8Advance(z, start, p2);
+        ctx.SetTextSpan(z.Slice(start, stop - start));
+    }
+
+    internal static void SubstrRange(ref long p1, ref long p2, long length)
+    {
+        bool negP2 = p2 < 0;
+        if (negP2)
+            p2 = p2 == long.MinValue ? long.MaxValue : -p2;
+
+        if (p1 < 0)
+        {
+            p1 += length;
+            if (p1 < 0)
+            {
+                p2 += p1;
+                if (p2 < 0) p2 = 0;
+                p1 = 0;
+            }
+        }
+        else if (p1 > 0)
+        {
+            p1--;
+        }
+        else if (p2 > 0)
+        {
+            p2--;
+        }
+
+        if (negP2)
+        {
+            p1 -= p2;
+            if (p1 < 0)
+            {
+                p2 += p1;
+                p1 = 0;
+            }
+        }
+    }
+
+    private static ReadOnlySpan<byte> TextOrBlobBytes(in Mem m)
+    {
+        if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
+            return m.Z == null ? ReadOnlySpan<byte>.Empty : m.Z.AsSpan(0, m.N);
+        return Encoding.UTF8.GetBytes(Str(m) ?? "");
+    }
+
+    private static int Utf8Advance(ReadOnlySpan<byte> z, int at, long characters)
+    {
+        while (at < z.Length && characters > 0)
+        {
+            at++;
+            while (at < z.Length && (z[at] & 0xC0) == 0x80) at++;
+            characters--;
+        }
+        return at;
+    }
+
+    private static long Utf8CharCount(ReadOnlySpan<byte> z)
+    {
+        long count = 0;
+        foreach (byte b in z)
+        {
+            if ((b & 0xC0) != 0x80) count++;
+        }
+        return count;
     }
 
     private static void Replace(SatsaviContext ctx, Mem[] args)
     {
-        if (IsNull(args[0])) { ctx.SetNull(); return; }
-        string s = Str(args[0]) ?? "";
+        if (IsNull(args[0]) || IsNull(args[1])) { ctx.SetNull(); return; }
         string from = Str(args[1]) ?? "";
+        if (from.Length == 0)
+        {
+            ctx.SetTextSpan(TextOrBlobBytes(args[0]));
+            return;
+        }
+        if (IsNull(args[2])) { ctx.SetNull(); return; }
+        string s = Str(args[0]) ?? "";
         string to = Str(args[2]) ?? "";
-        if (from.Length == 0) { ctx.SetText(s); return; }
         ctx.SetText(s.Replace(from, to, StringComparison.Ordinal));
     }
 
@@ -215,62 +289,80 @@ internal static partial class BuiltinFunctions
 
     private static void Hex(SatsaviContext ctx, Mem[] args)
     {
-        if (IsNull(args[0])) { ctx.SetNull(); return; }
-        var a = args[0];
-        if ((a.Flags & (MemFlags.Blob | MemFlags.Str)) != 0 && a.Z != null)
-        {
-            ctx.SetText(Convert.ToHexString(a.Z.AsSpan(0, a.N)));
-            return;
-        }
-        ctx.SetText(Convert.ToHexString(Encoding.UTF8.GetBytes(Str(a) ?? "")));
+        if (IsNull(args[0])) { ctx.SetText(""); return; }
+        ctx.SetText(Convert.ToHexString(TextOrBlobBytes(args[0])));
     }
 
     private static void Unhex(SatsaviContext ctx, Mem[] args)
     {
-        if (IsNull(args[0])) { ctx.SetNull(); return; }
-        string s = Str(args[0]) ?? "";
-
-        try
+        if (IsNull(args[0]) || (ctx.ArgCount >= 2 && IsNull(args[1]))) { ctx.SetNull(); return; }
+        string hex = TextBeforeNul(Str(args[0]) ?? "");
+        string pass = ctx.ArgCount >= 2 ? TextBeforeNul(Str(args[1]) ?? "") : "";
+        var bytes = new List<byte>(hex.Length / 2);
+        int i = 0;
+        while (i < hex.Length)
         {
-
-            if (args.Length >= 2 && !IsNull(args[1]))
+            if (!Uri.IsHexDigit(hex[i]))
             {
-                string pad = Str(args[1]) ?? "";
-                s = s.Replace(pad, "", StringComparison.Ordinal);
+                int width = char.IsSurrogatePair(hex, i) ? 2 : 1;
+                if (pass.IndexOf(hex.Substring(i, width), StringComparison.Ordinal) < 0) { ctx.SetNull(); return; }
+                i += width;
+                continue;
             }
-
-            if (s.Length % 2 != 0) s = "0" + s;
-            byte[] bytes = Convert.FromHexString(s);
-            ctx.SetBlob(bytes);
+            if (i + 1 >= hex.Length || !Uri.IsHexDigit(hex[i + 1])) { ctx.SetNull(); return; }
+            bytes.Add((byte)((Uri.FromHex(hex[i]) << 4) | Uri.FromHex(hex[i + 1])));
+            i += 2;
         }
-        catch (FormatException) { ctx.SetNull(); }
+        ctx.SetBlob(bytes.ToArray());
+    }
+
+    private static string TextBeforeNul(string text)
+    {
+        int nul = text.IndexOf('\0');
+        return nul < 0 ? text : text[..nul];
     }
 
     private static void Char(SatsaviContext ctx, Mem[] args)
     {
-        var sb = new StringBuilder(args.Length);
-        foreach (var m in args)
+        var bytes = new byte[ctx.ArgCount * 4];
+        int n = 0;
+        for (int argIndex = 0; argIndex < ctx.ArgCount; argIndex++)
         {
-            var cp = (int)Int64(m);
-            sb.Append(char.ConvertFromUtf32(Math.Clamp(cp, 0, 0x10FFFF)));
+            long x = Int64(args[argIndex]);
+            uint c = x < 0 || x > 0x10FFFF ? 0xFFFDu : (uint)x;
+            if (c < 0x80)
+            {
+                bytes[n++] = (byte)c;
+            }
+            else if (c < 0x800)
+            {
+                bytes[n++] = (byte)(0xC0 | (c >> 6));
+                bytes[n++] = (byte)(0x80 | (c & 0x3F));
+            }
+            else if (c < 0x10000)
+            {
+                bytes[n++] = (byte)(0xE0 | (c >> 12));
+                bytes[n++] = (byte)(0x80 | ((c >> 6) & 0x3F));
+                bytes[n++] = (byte)(0x80 | (c & 0x3F));
+            }
+            else
+            {
+                bytes[n++] = (byte)(0xF0 | (c >> 18));
+                bytes[n++] = (byte)(0x80 | ((c >> 12) & 0x3F));
+                bytes[n++] = (byte)(0x80 | ((c >> 6) & 0x3F));
+                bytes[n++] = (byte)(0x80 | (c & 0x3F));
+            }
         }
-        ctx.SetText(sb.ToString());
+        ctx.SetTextSpan(bytes.AsSpan(0, n));
     }
 
     private static void Unicode(SatsaviContext ctx, Mem[] args)
     {
         if (IsNull(args[0])) { ctx.SetNull(); return; }
-        var a = args[0];
-
-        if ((a.Flags & MemFlags.Str) != 0 && a.Z != null && a.N > 0)
-        {
-            int off = 0;
-            ctx.SetInt64(Utf8Codec.ReadUtf8CodePoint(a.Z.AsSpan(0, a.N), ref off));
-            return;
-        }
-        string s = Str(a) ?? "";
-        if (s.Length == 0) { ctx.SetNull(); return; }
-        ctx.SetInt64(char.ConvertToUtf32(s, 0));
+        ReadOnlySpan<byte> z = TextOrBlobBytes(args[0]);
+        if (z.Length == 0 || z[0] == 0) { ctx.SetNull(); return; }
+        int off = 0;
+        ctx.SetInt64(Utf8Codec.ReadUtf8CodePoint(z, ref off));
     }
 
     private static void Quote(SatsaviContext ctx, Mem[] args)
@@ -287,10 +379,18 @@ internal static partial class BuiltinFunctions
         }
         if ((args[0].Flags & MemFlags.Real) != 0)
         {
-            ctx.SetText(args[0].R.ToString("G", CultureInfo.InvariantCulture)); return;
+            ctx.SetText(QuoteReal(args[0].R)); return;
         }
         string s = Str(args[0]) ?? "";
         ctx.SetText(string.Concat("'", s.Replace("'", "''", StringComparison.Ordinal), "'"));
+    }
+
+    private static string QuoteReal(double r)
+    {
+        string text = SqlPrintf.FormatReal("%!0.15g", r);
+        if (SqlNumericText.PrefixDouble(Encoding.ASCII.GetBytes(text)) == r)
+            return text;
+        return SqlPrintf.FormatReal("%!0.20e", r);
     }
 
     private static void LPad(SatsaviContext ctx, Mem[] args)
@@ -298,7 +398,7 @@ internal static partial class BuiltinFunctions
         if (IsNull(args[0]) || IsNull(args[1])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
         var len = (int)Int64(args[1]);
-        string pad = args.Length > 2 ? (Str(args[2]) ?? " ") : " ";
+        string pad = ctx.ArgCount > 2 ? (Str(args[2]) ?? " ") : " ";
         if (pad.Length == 0) pad = " ";
         if (s.Length >= len) { ctx.SetText(s[..len]); return; }
         int needed = len - s.Length;
@@ -315,7 +415,7 @@ internal static partial class BuiltinFunctions
         if (IsNull(args[0]) || IsNull(args[1])) { ctx.SetNull(); return; }
         string s = Str(args[0]) ?? "";
         var len = (int)Int64(args[1]);
-        string pad = args.Length > 2 ? (Str(args[2]) ?? " ") : " ";
+        string pad = ctx.ArgCount > 2 ? (Str(args[2]) ?? " ") : " ";
         if (pad.Length == 0) pad = " ";
         if (s.Length >= len) { ctx.SetText(s[..len]); return; }
         ctx.SetText(string.Create(len, (pad, s), static (span, state) =>
@@ -384,7 +484,7 @@ internal static partial class BuiltinFunctions
         if (IsNull(args[0]) || IsNull(args[1])) { ctx.SetNull(); return; }
         string needle = Str(args[0]) ?? "";
         string hay = Str(args[1]) ?? "";
-        int start = args.Length > 2 ? Math.Max(0, (int)Int64(args[2]) - 1) : 0;
+        int start = ctx.ArgCount > 2 ? Math.Max(0, (int)Int64(args[2]) - 1) : 0;
         int idx = hay.IndexOf(needle, start, StringComparison.Ordinal);
         ctx.SetInt64(idx < 0 ? 0 : idx + 1);
     }

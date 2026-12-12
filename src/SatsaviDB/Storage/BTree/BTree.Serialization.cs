@@ -121,19 +121,34 @@ internal sealed partial class BTree
     {
         if (v <= 0x7f) { buf[0] = (byte)v; return 1; }
         if (v <= 0x3fff) { buf[0] = (byte)((v >> 7) | 0x80); buf[1] = (byte)(v & 0x7f); return 2; }
+        if (v > 0x00ff_ffff_ffff_ffffUL) return WriteNineByteVarInt(buf, v);
 
-        Span<byte> tmp = stackalloc byte[9];
         int n = 0;
-        while (v > 0 && n < 9)
+        for (ulong rest = v; rest > 0; rest >>= 7)
         {
-            tmp[n++] = (byte)(v & (ulong)(n < 9 ? 0x7f : 0xff));
-            v >>= 7;
+            n++;
         }
-        for (int i = n - 1; i >= 0; i--)
+
+        int last = n - 1;
+        buf[last] = (byte)(v & 0x7f);
+        for (int i = last - 1; i >= 0; i--)
         {
-            buf[n - 1 - i] = (byte)(tmp[i] | (i > 0 ? 0x80 : 0));
+            v >>= 7;
+            buf[i] = (byte)((v & 0x7f) | 0x80);
         }
         return n;
+    }
+
+    private static int WriteNineByteVarInt(Span<byte> buf, ulong v)
+    {
+        buf[8] = (byte)v;
+        v >>= 8;
+        for (int i = 7; i >= 0; i--)
+        {
+            buf[i] = (byte)((v & 0x7f) | 0x80);
+            v >>= 7;
+        }
+        return 9;
     }
 
     internal static int GetCellOffsetStatic(MemPage page, int i)

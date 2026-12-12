@@ -18,19 +18,16 @@ internal sealed partial class VdbeExecutor
         _frame.Rebind(program);
     }
 
+    internal void Detach()
+    {
+        _v = Vdbe.Detached;
+        _frame.Rebind(Vdbe.Detached);
+    }
+
     internal void CleanupForReuse()
     {
-        ClearAggState();
-        CleanupHashTables();
-        CleanupGroupAggStates();
-        CleanupRowidJoinGroupResultStates();
-        foreach (var entry in _frame.SubqueryCache.Values)
-        {
-            if (entry.inSet is EphemeralStringSet set)
-                EphemeralSetPool.Return(set);
-        }
-
-        _frame.SubqueryCache.Clear();
+        CompleteStatementScope();
+        ReleaseExecutionState();
         foreach (var statement in _frame.PreparedStatements.Values)
             statement.Dispose();
         _frame.PreparedStatements.Clear();
@@ -40,12 +37,40 @@ internal sealed partial class VdbeExecutor
         _frame.BeginExecution();
     }
 
-    internal void ResetExecution() => _frame.ResetProgram();
+    internal void ResetExecution()
+    {
+        CompleteStatementScope();
+        ReleaseExecutionState();
+        foreach (var statement in _frame.PreparedStatements.Values)
+            statement.ResetNestedExecution();
+        _frame.ResetProgram();
+    }
+
+    private void ReleaseExecutionState()
+    {
+        _insertedRowSetLastRowid = false;
+        if (_aggSlots != null || _aggSlotIndex != null)
+            ClearAggState();
+        if (_frame.HashTables.Count != 0)
+            CleanupHashTables();
+        if (_groupAggStates.Count != 0)
+            CleanupGroupAggStates();
+        if (_rowidJoinGroupResultStates.Count != 0)
+            CleanupRowidJoinGroupResultStates();
+    }
 
     internal void ReleaseStatementResources()
     {
         CleanupForReuse();
         _frame.ReleaseProgramResources();
+    }
+
+    private void PublishRowChanges(long changes)
+    {
+        if (_v.CountedRowChanges == RowChangeCounting.None || _v.Db is not SatsaviConnection connection)
+            return;
+        connection.Changes = changes;
+        connection.TotalChanges += changes;
     }
 
     public StepResult Step()
@@ -58,7 +83,7 @@ internal sealed partial class VdbeExecutor
             _v.Pc = 0;
             _v.EVdbeState = VdbeState.Run;
 
-            _aggCount = 0;
+            ReleaseExecutionState();
             _frame.BeginExecution();
 
             if (_v.Db is SatsaviConnection listingConnection && listingConnection.VdbeListing)
@@ -75,15 +100,38 @@ internal sealed partial class VdbeExecutor
 
         try
         {
-            return ExecuteLoop();
+            StepResult result = ExecuteLoop();
+            if (result == StepResult.Done)
+            {
+                CompleteStatementScope();
+                PublishRowChanges(_v.NChange);
+            }
+            else if (result != StepResult.Row)
+            {
+                bool keepsChanges = _haltConstraintAction == ConstraintAction.Fail;
+                EndFailedStatementScope();
+                PublishRowChanges(keepsChanges ? _v.NChange : 0);
+            }
+            return result;
+        }
+        catch (PagerCrashInjectionException)
+        {
+            throw;
         }
         catch (SatsaviException exception) when (
             exception.SatsaviErrorCode == (int)ResultCode.NoMem)
         {
-            // Budget failures must halt the program so temporary operators are
-            // released before the connection starts its next operation. Other
-            // exception behavior remains unchanged for compatibility.
             _v.EVdbeState = VdbeState.Halt;
+            AbortStatementScopeAfterException();
+            PublishRowChanges(0);
+            throw;
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            AbortStatementScopeAfterException();
+            PublishRowChanges(0);
+            ReleaseExecutionState();
+            _frame.ResetProgram();
             throw;
         }
         finally

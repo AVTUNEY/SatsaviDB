@@ -6,28 +6,50 @@ namespace SatsaviDB.Compiler;
 
 internal static class SqlStatementCompiler
 {
+    private static void ApplyResultColumnNames(List<string?>? names, VdbeBuilder b)
+    {
+        if (names == null || names.Count != b.Vdbe.NResColumn)
+            return;
+        for (int i = 0; i < names.Count; i++)
+        {
+            if (names[i] != null)
+                b.SetColName(i, 0, names[i]!);
+        }
+    }
+
     public static SatsaviStatement Compile(
         Statement stmt,
         DatabaseSchema schema,
         StringInterningPool? pool = null,
-        bool caseSensitiveLike = false)
+        bool caseSensitiveLike = false,
+        bool reportNameErrors = true)
     {
+        SchemaQualifier.ResolveSearchOrder(stmt, schema);
+        NameResolver.Resolve(stmt, schema, reportNameErrors);
         var vdbe = new VdbeType { ZSql = stmt.GetType().Name };
         var b = new VdbeBuilder(vdbe);
 
         switch (stmt)
         {
             case Select sel:
+                List<string?>? names = DerivedTableColumns.OutputNameOverrides(sel, schema);
                 PhysicalPlanCompiler.Compile(sel, b, schema, pool, caseSensitiveLike);
+                ApplyResultColumnNames(names, b);
                 break;
             case InsertStmt ins:
+                b.AllocCursor(DmlCompiler.TargetCursorCount);
                 DmlCompiler.Compile(ins, b, schema);
+                b.Vdbe.CountedRowChanges = RowChangeCounting.Inserts;
                 break;
             case UpdateStmt upd:
+                b.AllocCursor(DmlCompiler.TargetCursorCount);
                 DmlCompiler.Compile(upd, b, schema);
+                b.Vdbe.CountedRowChanges = RowChangeCounting.Inserts;
                 break;
             case DeleteStmt del:
+                b.AllocCursor(DmlCompiler.TargetCursorCount);
                 DmlCompiler.Compile(del, b, schema);
+                b.Vdbe.CountedRowChanges = RowChangeCounting.Deletes;
                 break;
             case CreateTableStmt ct:
                 DdlCompiler.Compile(ct, b, schema);
@@ -71,16 +93,16 @@ internal static class SqlStatementCompiler
                 TriggerCompiler.Compile(dt2, b, schema);
                 break;
             case AttachStmt att:
-                CompileAttach(att, b);
+                CompileAttach(att, b, schema);
                 break;
             case DetachStmt det:
                 b.AddOp4Str(Opcode.DetachDb, 0, 0, 0, det.SchemaName ?? "");
                 b.AddOp0(Opcode.Halt);
                 break;
+            case VacuumStmt { IntoFile: not null }:
+                throw new SatsaviException("VACUUM INTO is not supported");
             case VacuumStmt:
-                b.AddOp0(Opcode.Vacuum);
-                b.AddOp0(Opcode.Halt);
-                b.SetNumCols(0);
+                MetadataCompiler.CompileVacuum(b, schema);
                 break;
             case AnalyzeStmt ana:
                 MetadataCompiler.Compile(ana, b, schema);
@@ -96,17 +118,37 @@ internal static class SqlStatementCompiler
                 break;
         }
 
+        vdbe.ChangesSchema = stmt is CreateTableStmt or DropTableStmt or CreateIndexStmt or DropIndexStmt or
+            AlterTableStmt or CreateTriggerStmt or DropTriggerStmt or CreateVirtualTableStmt or
+            ReindexStmt or VacuumStmt;
+        ReserveVariables(vdbe, stmt.VariableCount);
         b.FinalizeProgram();
         return new SatsaviStatement(vdbe);
     }
 
-    private static void CompileAttach(AttachStmt att, VdbeBuilder b)
+    private static void ReserveVariables(VdbeType vdbe, int count)
     {
-        string filename = att.FileName is Expr fnExpr && fnExpr.Kind == ExprKind.Lit_String
-            ? fnExpr.StrVal ?? ""
-            : "";
-        string schemaName = att.SchemaName ?? "aux";
-        b.AddOp4Str(Opcode.AttachDb, 0, 0, 0, $"{filename}|||{schemaName}");
+        if (count <= vdbe.NVar)
+            return;
+        vdbe.NVar = count;
+        if (vdbe.AVar.Length >= count)
+            return;
+        var variables = new Mem[count];
+        vdbe.AVar.CopyTo(variables, 0);
+        for (int i = vdbe.AVar.Length; i < variables.Length; i++)
+            variables[i] = new Mem();
+        vdbe.AVar = variables;
+    }
+
+    private static void CompileAttach(AttachStmt att, VdbeBuilder b, DatabaseSchema schema)
+    {
+        Expr filename = att.FileName is { Kind: ExprKind.Column, TableName: null, Name: { } identifier }
+            ? new Expr { Kind = ExprKind.Lit_String, StrVal = identifier }
+            : att.FileName;
+        var context = new CompileContext { Builder = b, Schema = schema };
+        int filenameRegister = context.AllocTemp();
+        ExprCompiler.Compile(filename, filenameRegister, context);
+        b.AddOp4Str(Opcode.AttachDb, 0, filenameRegister, 0, att.SchemaName ?? "aux");
         b.AddOp0(Opcode.Halt);
     }
 }

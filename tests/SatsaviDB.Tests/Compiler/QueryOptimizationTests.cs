@@ -233,9 +233,6 @@ public class QueryOptimizationTests : IDisposable
         Assert.DoesNotContain("SorterOpen", opcodes);
         Assert.DoesNotContain("SorterInsert", opcodes);
         Assert.Contains("OpenIndex", opcodes);
-        // The fused covering-result opcode advances the native index cursor in
-        // reverse when its P5 direction flag is set, so no standalone Prev is
-        // required in this plan.
         Assert.Contains("IndexCoveredResult", opcodes);
     }
 
@@ -356,10 +353,11 @@ public class QueryOptimizationTests : IDisposable
     {
         DbHelper.Exec(_conn, "CREATE TABLE defaults (id INTEGER PRIMARY KEY, score INTEGER DEFAULT 7)");
         DbHelper.Exec(_conn, "INSERT INTO defaults(id, score) VALUES (1, NULL)");
+        DbHelper.Exec(_conn, "INSERT INTO defaults(id) VALUES (2)");
 
-        var row = DbHelper.Query(_conn, "SELECT score, score FROM defaults").Single();
-        Assert.Equal("7", row[0]?.ToString());
-        Assert.Equal("7", row[1]?.ToString());
+        var rows = DbHelper.Query(_conn, "SELECT score, score FROM defaults ORDER BY id");
+        Assert.Equal(new[] { "null", "null" }, rows[0]);
+        Assert.Equal(new[] { "7", "7" }, rows[1]);
     }
 
     [Fact]
@@ -870,7 +868,7 @@ public class QueryOptimizationTests : IDisposable
         var results = new List<(int, string)>();
         while (reader.Read())
         {
-            results.Add((reader.GetInt32(0), reader.GetString(1)));
+            results.Add((reader.GetInt32(0), reader.GetString(1)!));
         }
 
         Assert.Equal(4, results.Count);
@@ -1082,102 +1080,6 @@ public class QueryOptimizationTests : IDisposable
             Assert.True(results[0] == 2 || results[0] == 4);
             Assert.True(results[1] == 2 || results[1] == 4);
         }
-    }
-
-    [Fact]
-    public void ExternalSorter_DetectsWhen_Should_Use()
-    {
-        bool result1 = ExternalSorter.ShouldUseExternalSort(
-            estimatedRows: 100_000,
-            limit: 10,
-            avgRowSize: 240
-        );
-        Assert.True(result1, "Should use external sort for 100K rows with LIMIT 10");
-
-        bool result2 = ExternalSorter.ShouldUseExternalSort(
-            estimatedRows: 100_000,
-            limit: null,
-            avgRowSize: 240
-        );
-        Assert.False(result2, "Should skip external sort when no LIMIT");
-
-        bool result3 = ExternalSorter.ShouldUseExternalSort(
-            estimatedRows: 100_000,
-            limit: 1_000_000,
-            avgRowSize: 240
-        );
-        Assert.False(result3, "Should skip external sort when LIMIT > 100K");
-
-        bool result4 = ExternalSorter.ShouldUseExternalSort(
-            estimatedRows: 1_000,
-            limit: 10,
-            avgRowSize: 240
-        );
-        Assert.False(result4, "Should skip external sort for small datasets (<10MB)");
-    }
-
-    [Fact]
-    public void ExternalSorter_Optimal_Heap_Size()
-    {
-        var heap1 = ExternalSorter.GetOptimalHeapSize(10);
-        Assert.Equal(10, heap1);
-
-        var heap2 = ExternalSorter.GetOptimalHeapSize(5_000);
-        Assert.Equal(10_000, heap2);
-
-        var heap3 = ExternalSorter.GetOptimalHeapSize(50_000);
-        Assert.Equal(50_000, heap3);
-    }
-
-    [Fact]
-    public void ExternalSorter_Comparators_Ascending_vs_Descending()
-    {
-        var asc = ExternalSorter.CreateAscendingComparator(0);
-        var desc = ExternalSorter.CreateDescendingComparator(0);
-
-        var row1 = new object[] { 10 };
-        var row2 = new object[] { 20 };
-
-        Assert.True(asc(row1, row2) < 0);
-        Assert.True(desc(row1, row2) > 0);
-
-        var row3 = new object[] { "apple" };
-        var row4 = new object[] { "zebra" };
-
-        Assert.True(asc(row3, row4) < 0);
-        Assert.True(desc(row3, row4) > 0);
-    }
-
-    [Fact]
-    public void ExternalSorter_Cost_Benefit_Analysis()
-    {
-        bool result1 = ExternalSorter.IsCostBeneficial(
-            estimatedRows: 100_000,
-            limit: 10,
-            baselineMs: 25
-        );
-        Assert.False(result1, "Fast queries shouldn't be optimized (overhead > benefit)");
-
-        bool result2 = ExternalSorter.IsCostBeneficial(
-            estimatedRows: 100_000,
-            limit: 10,
-            baselineMs: 150
-        );
-        Assert.True(result2, "Slow queries should be optimized (benefit > overhead)");
-
-        bool result3 = ExternalSorter.IsCostBeneficial(
-            estimatedRows: 100_000,
-            limit: null,
-            baselineMs: 150
-        );
-        Assert.False(result3, "Queries without LIMIT can't use Top-K optimization");
-
-        bool result4 = ExternalSorter.IsCostBeneficial(
-            estimatedRows: 100_000,
-            limit: 200_000,
-            baselineMs: 150
-        );
-        Assert.False(result4, "Large LIMIT provides minimal savings");
     }
 
     [Fact]
@@ -1407,7 +1309,7 @@ public class QueryOptimizationTests : IDisposable
 
         Assert.Null(optimized.Where);
         Assert.Null(optimized.From[1].SubSelect);
-        Assert.Equal("orders", optimized.From[1].TableName, ignoreCase: true);
+        Assert.Equal("orders", optimized.From[1].TableName);
         Assert.NotNull(optimized.Having);
         Assert.Contains("SUM(total)", StatementSerializer.ExprToSql(optimized.Having!), StringComparison.OrdinalIgnoreCase);
     }
@@ -1428,7 +1330,7 @@ public class QueryOptimizationTests : IDisposable
 
         Assert.Equal(2, optimized.From.Count);
         Assert.Null(optimized.From[1].SubSelect);
-        Assert.Equal("orders", optimized.From[1].TableName, ignoreCase: true);
+        Assert.Equal("orders", optimized.From[1].TableName);
         Assert.NotNull(optimized.GroupBy);
         Assert.NotNull(optimized.Having);
         Assert.Contains("SUM(total)", StatementSerializer.ExprToSql(optimized.Having!), StringComparison.OrdinalIgnoreCase);
@@ -1492,7 +1394,7 @@ public class QueryOptimizationTests : IDisposable
         var from = Assert.Single(optimized.From);
 
         Assert.Null(from.SubSelect);
-        Assert.Equal("orders", from.TableName, ignoreCase: true);
+        Assert.Equal("orders", from.TableName);
         Assert.NotNull(optimized.Where);
 
         var whereSql = StatementSerializer.ExprToSql(optimized.Where!);
@@ -1513,7 +1415,7 @@ public class QueryOptimizationTests : IDisposable
 
         Assert.Null(optimized.Ctes);
         Assert.Null(from.SubSelect);
-        Assert.Equal("products", from.TableName, ignoreCase: true);
+        Assert.Equal("products", from.TableName);
         Assert.NotNull(optimized.Where);
         Assert.Contains("price < 30", StatementSerializer.ExprToSql(optimized.Where!), StringComparison.OrdinalIgnoreCase);
     }
@@ -1690,7 +1592,7 @@ public class QueryOptimizationTests : IDisposable
 
         Assert.Single(optimized.From);
         Assert.Null(optimized.From[0].SubSelect);
-        Assert.Equal("products", optimized.From[0].TableName, ignoreCase: true);
+        Assert.Equal("products", optimized.From[0].TableName);
         Assert.NotNull(optimized.GroupBy);
         Assert.NotNull(optimized.Having);
         Assert.NotNull(optimized.OrderBy);

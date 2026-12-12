@@ -202,10 +202,10 @@ public sealed class ViewTests : IDisposable
     [Fact]
     public void AlterTable_AddColumn_Default_NewRowsGetDefault()
     {
-        DbHelper.Exec(_conn, "CREATE TABLE emp (id INTEGER, name TEXT)");
-        DbHelper.Exec(_conn, "ALTER TABLE emp ADD COLUMN bonus INTEGER DEFAULT 100");
-        DbHelper.Exec(_conn, "INSERT INTO emp (id, name) VALUES (1, 'alice')");
-        var bonus = DbHelper.Scalar(_conn, "SELECT bonus FROM emp WHERE id = 1");
+        DbHelper.Exec(_conn, "CREATE TABLE contractors (id INTEGER, name TEXT)");
+        DbHelper.Exec(_conn, "ALTER TABLE contractors ADD COLUMN bonus INTEGER DEFAULT 100");
+        DbHelper.Exec(_conn, "INSERT INTO contractors (id, name) VALUES (1, 'alice')");
+        var bonus = DbHelper.Scalar(_conn, "SELECT bonus FROM contractors WHERE id = 1");
         Assert.Equal("100", bonus);
     }
 

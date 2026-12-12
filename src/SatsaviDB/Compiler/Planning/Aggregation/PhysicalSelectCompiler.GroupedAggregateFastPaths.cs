@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void EmitGroupAggStep(
@@ -112,7 +112,7 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp2(Opcode.Next, cursorMap[0].cursor, hashLoopTop);
         b.ResolveLabel(cursorMap[0].endLabel);
 
-        var hashHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var hashHavingMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
         var hashHavingExprMap = new Dictionary<Expr, int>();
         BuildGroupedHavingResultMaps(sel, resultExprs, aggInfoList, groupKeyResultColumns,
             resultBase, hashHavingMap, hashHavingExprMap);
@@ -303,7 +303,7 @@ internal static partial class PhysicalSelectCompiler
         int[] groupKeyResultColumns,
         List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)>? hiddenWrappedAggs = null)
     {
-        var argSlots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var argSlots = new Dictionary<string, int>(SqlIdentifier.Comparer);
         int nextArgSlot = 0;
         int hiddenCount = hiddenWrappedAggs?.Count ?? 0;
         var funcs = new GroupAggFuncSpec[aggInfoList.Count + hiddenCount];
@@ -366,14 +366,13 @@ internal static partial class PhysicalSelectCompiler
             };
 
             if (actualNA == 1 &&
-                string.Equals(hidden.fn, "avg", StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(hidden.fn, "avg"))
             {
                 for (int functionIndex = 0; functionIndex < aggInfoList.Count; functionIndex++)
                 {
                     if (funcs[functionIndex].ArgOffset == argOffset &&
                         funcs[functionIndex].ArgCount == 1 &&
-                        string.Equals(funcs[functionIndex].FunctionName, "sum",
-                            StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(funcs[functionIndex].FunctionName, "sum"))
                     {
                         funcs[aggInfoList.Count + i].DerivedFromFunctionIndex = functionIndex;
                         break;
@@ -420,5 +419,5 @@ internal static partial class PhysicalSelectCompiler
     private static bool IsGroupAggFunction(
         GroupAggFuncSpec function, string name, int argumentCount)
         => function.ArgCount == argumentCount &&
-           string.Equals(function.FunctionName, name, StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(function.FunctionName, name);
 }

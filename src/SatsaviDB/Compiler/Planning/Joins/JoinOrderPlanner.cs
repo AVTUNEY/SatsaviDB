@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -305,7 +306,7 @@ internal static class JoinOrderPlanner
             }
 
             for (int j = 0; j < i; j++)
-                if (string.Equals(aliases[i], aliases[j], StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(aliases[i], aliases[j]))
                     return false;
 
             var table = schema.FindTable(item.TableName!, item.SchemaName ?? "main");
@@ -423,7 +424,7 @@ internal static class JoinOrderPlanner
         int tableIndex)
     {
         if (!string.IsNullOrEmpty(term.TableAlias))
-            return string.Equals(term.TableAlias, alias, StringComparison.OrdinalIgnoreCase);
+            return SqlIdentifier.Equals(term.TableAlias, alias);
 
         if (string.IsNullOrEmpty(term.ColName) || table.FindColumn(term.ColName) == null)
             return false;
@@ -464,7 +465,7 @@ internal static class JoinOrderPlanner
         rowsPerProbe = long.MaxValue;
         var conjuncts = new List<Expr>();
         CollectAndConjuncts(joinOn, conjuncts);
-        var equalityColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var equalityColumns = new HashSet<string>(SqlIdentifier.Comparer);
         foreach (var expr in conjuncts)
         {
             if (expr.Kind != ExprKind.Binary || expr.Name != "=" || expr.Args == null || expr.Args.Count != 2)
@@ -491,8 +492,9 @@ internal static class JoinOrderPlanner
             }
         }
 
-        foreach (var index in schema.IndexesForTable(innerTable.Name))
+        foreach (var index in schema.IndexesForTable(innerTable))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr != null || index.Columns.Count == 0)
                 continue;
 
@@ -503,8 +505,6 @@ internal static class JoinOrderPlanner
             if (prefixColumns == 0)
                 continue;
 
-            // Preserve the historical one-row assumption until ANALYZE provides
-            // distribution evidence; table size alone cannot establish fanout.
             long estimate = index.Statistics?.AverageRowsPerPrefix(prefixColumns) ?? 1;
             rowsPerProbe = Math.Min(rowsPerProbe, Math.Max(1, estimate));
         }
@@ -520,7 +520,7 @@ internal static class JoinOrderPlanner
     {
         column = null!;
         if (expr.Kind != ExprKind.Column ||
-            !string.Equals(expr.TableName, innerAlias, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(expr.TableName, innerAlias))
             return false;
 
         column = innerTable.FindColumn(expr.Name ?? "")!;
@@ -551,7 +551,7 @@ internal static class JoinOrderPlanner
     private static void CollectAndConjuncts(Expr expr, List<Expr> result)
     {
         if (expr.Kind == ExprKind.Binary &&
-            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expr.Name, "AND") &&
             expr.Args != null && expr.Args.Count == 2)
         {
             CollectAndConjuncts(expr.Args[0], result);
@@ -565,7 +565,7 @@ internal static class JoinOrderPlanner
     private static bool TryProbeColumn(Expr expr, string innerAlias, TableInfo innerTable, DatabaseSchema schema)
     {
         if (expr.Kind != ExprKind.Column ||
-            !string.Equals(expr.TableName, innerAlias, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(expr.TableName, innerAlias))
             return false;
 
         var column = innerTable.FindColumn(expr.Name ?? "");
@@ -574,10 +574,11 @@ internal static class JoinOrderPlanner
         if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
             return true;
 
-        foreach (var index in schema.IndexesForTable(innerTable.Name))
+        foreach (var index in schema.IndexesForTable(innerTable))
             if (index.WhereExpr == null &&
+                !index.HasCollatedKeyColumns &&
                 index.Columns.Count > 0 &&
-                string.Equals(index.Columns[0], column.Name, StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(index.Columns[0], column.Name))
                 return true;
 
         return false;
@@ -586,7 +587,7 @@ internal static class JoinOrderPlanner
     private static bool TryRowidProbeColumn(Expr expr, string innerAlias, TableInfo innerTable)
     {
         if (expr.Kind != ExprKind.Column ||
-            !string.Equals(expr.TableName, innerAlias, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(expr.TableName, innerAlias))
             return false;
 
         var column = innerTable.FindColumn(expr.Name ?? "");
@@ -599,7 +600,7 @@ internal static class JoinOrderPlanner
             return false;
         if (expr.Kind == ExprKind.Column)
             return expr.TableName != null &&
-                   !string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase);
+                   !SqlIdentifier.Equals(expr.TableName, alias);
         if (expr.Args == null)
             return false;
         return expr.Args.Any(arg => ExprRefsOtherAlias(arg, alias));
@@ -618,7 +619,7 @@ internal static class JoinOrderPlanner
         {
             for (int i = 0; i < aliases.Length; i++)
             {
-                if (string.Equals(expr.TableName, aliases[i], StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(expr.TableName, aliases[i]))
                 {
                     result.Add(i);
                     break;

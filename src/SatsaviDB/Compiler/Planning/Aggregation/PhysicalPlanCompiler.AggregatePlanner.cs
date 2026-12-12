@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Functions;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -158,9 +159,27 @@ internal static partial class PhysicalPlanCompiler
 
             if (child.Kind != PhysicalPlanKind.TableScan || child.Table == null)
                 return false;
+            if (HasCollatedExpression(select.GroupBy, child.Table))
+                return false;
 
             accessNode = child;
             return true;
+        }
+
+        internal static bool HasCollatedExpression(IEnumerable<Expr> expressions, TableInfo table)
+        {
+            foreach (var expr in expressions)
+                if (!IndexInfo.IsBinaryCollation(expr.Collation ?? ColumnCollationOf(expr, table)))
+                    return true;
+            return false;
+        }
+
+        private static string? ColumnCollationOf(Expr expr, TableInfo table)
+        {
+            if (expr.Kind != ExprKind.Column)
+                return null;
+            int index = table.ColumnIndex(expr.Name ?? "");
+            return index >= 0 ? table.Columns[index].Collation : null;
         }
 
         public static bool CanCompileProjection(Select select, TableInfo table)
@@ -180,7 +199,7 @@ internal static partial class PhysicalPlanCompiler
 
                 if (expr.Args is { Count: 1 } && expr.Args[0].Kind == ExprKind.Star)
                 {
-                    if (!string.Equals(expr.Name, "COUNT", StringComparison.OrdinalIgnoreCase))
+                    if (!SqlIdentifier.Equals(expr.Name, "COUNT"))
                         return false;
                     continue;
                 }
@@ -190,8 +209,8 @@ internal static partial class PhysicalPlanCompiler
 
                 var colExpr = expr.Args[0];
                 if (!string.IsNullOrEmpty(colExpr.TableName) &&
-                    !string.Equals(colExpr.TableName, alias, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(colExpr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                    !SqlIdentifier.Equals(colExpr.TableName, alias) &&
+                    !SqlIdentifier.Equals(colExpr.TableName, table.Name))
                 {
                     return false;
                 }
@@ -216,8 +235,9 @@ internal static partial class PhysicalPlanCompiler
 
         public static IndexInfo? FindFirstFullIndex(DatabaseSchema schema, TableInfo table)
         {
-            foreach (var index in schema.IndexesForTable(table.Name))
+            foreach (var index in schema.IndexesForTable(table))
             {
+                if (index.HasCollatedKeyColumns) continue;
                 if (index.WhereExpr == null)
                     return index;
             }
@@ -267,14 +287,15 @@ internal static partial class PhysicalPlanCompiler
 
                     var colExpr = expr.Args[0];
                     if (!string.IsNullOrEmpty(colExpr.TableName) &&
-                        !string.Equals(colExpr.TableName, alias, StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(colExpr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                        !SqlIdentifier.Equals(colExpr.TableName, alias) &&
+                        !SqlIdentifier.Equals(colExpr.TableName, table.Name))
                     {
                         return false;
                     }
 
                     var column = table.FindColumn(colExpr.Name ?? "");
-                    if (column == null)
+                    if (column == null || ExprCompiler.HasMissingFieldDefault(column) ||
+                        (QueryPlanningHelpers.IsIntegerPrimaryKey(column) && !table.WithoutRowid))
                         return false;
 
                     columnIndex = column.Index;
@@ -331,7 +352,7 @@ internal static partial class PhysicalPlanCompiler
             var groupKeyResultColumns = new int[select.GroupBy.Count];
             Array.Fill(groupKeyResultColumns, -1);
             var funcs = new List<GroupAggFuncSpec>();
-            var singleArgSlots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var singleArgSlots = new Dictionary<string, int>(SqlIdentifier.Comparer);
             int argSlotCount = 0;
 
             for (int i = 0; i < select.Columns.Count; i++)
@@ -423,7 +444,7 @@ internal static partial class PhysicalPlanCompiler
             string exprSql = StatementSerializer.ExprToSql(expr);
             for (int i = 0; i < select.GroupBy!.Count; i++)
             {
-                if (string.Equals(exprSql, StatementSerializer.ExprToSql(select.GroupBy[i]), StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(exprSql, StatementSerializer.ExprToSql(select.GroupBy[i])))
                     return i;
             }
 
@@ -457,7 +478,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 for (int i = 0; i < select.Columns.Count; i++)
                 {
-                    if (string.Equals(select.Columns[i].Alias, expr.Name, StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(select.Columns[i].Alias, expr.Name))
                         return i;
                 }
             }
@@ -467,7 +488,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 var projection = select.Columns[i].Expression;
                 if (projection != null &&
-                    string.Equals(orderSql, StatementSerializer.ExprToSql(projection), StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(orderSql, StatementSerializer.ExprToSql(projection)))
                 {
                     return i;
                 }
@@ -489,7 +510,7 @@ internal static partial class PhysicalPlanCompiler
 
         private static bool IsCountStarExpr(Expr? expr)
             => expr?.Kind == ExprKind.Function &&
-               string.Equals(expr.Name, "COUNT", StringComparison.OrdinalIgnoreCase) &&
+               SqlIdentifier.Equals(expr.Name, "COUNT") &&
                expr.Over == null &&
                expr.Filter == null &&
                !expr.Distinct &&

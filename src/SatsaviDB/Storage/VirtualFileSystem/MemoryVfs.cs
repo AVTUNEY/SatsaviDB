@@ -2,37 +2,19 @@ using SatsaviDB.Infrastructure.Threading;
 
 namespace SatsaviDB.IO;
 
-/// <summary>
-/// Represents memory vfs.
-/// </summary>
 public sealed class MemoryVfs : IVirtualFileSystem
 {
-    /// <summary>
-    /// Gets vfs name.
-    /// </summary>
     public const string VfsName = "memdb";
-    /// <summary>
-    /// Gets instance.
-    /// </summary>
     public static readonly MemoryVfs Instance = new();
 
     private MemoryVfs() { }
 
-    /// <summary>
-    /// Gets name.
-    /// </summary>
     public string Name => VfsName;
-    /// <summary>
-    /// Gets max path length.
-    /// </summary>
     public int MaxPathLength => 512;
 
     private static readonly Dictionary<string, MemStore> _shared = new(StringComparer.Ordinal);
     private static readonly SatsaviMutex _lock = MutexFactory.CreateRecursive();
 
-    /// <summary>
-    /// Opens the requested resource.
-    /// </summary>
     public ResultCode Open(string? path, OpenFlags flags, out IVirtualFile? file, out OpenFlags flagsOut)
     {
         flagsOut = flags;
@@ -60,9 +42,6 @@ public sealed class MemoryVfs : IVirtualFileSystem
         return ResultCode.OK;
     }
 
-    /// <summary>
-    /// Performs the delete operation.
-    /// </summary>
     public ResultCode Delete(string path, bool syncDir)
     {
         using var _ = _lock.Lock();
@@ -70,9 +49,6 @@ public sealed class MemoryVfs : IVirtualFileSystem
         return ResultCode.OK;
     }
 
-    /// <summary>
-    /// Performs the access operation.
-    /// </summary>
     public ResultCode Access(string path, AccessType access, out bool result)
     {
         using var _ = _lock.Lock();
@@ -80,41 +56,26 @@ public sealed class MemoryVfs : IVirtualFileSystem
         return ResultCode.OK;
     }
 
-    /// <summary>
-    /// Performs the full pathname operation.
-    /// </summary>
     public ResultCode FullPathname(string path, out string fullPath)
     {
         fullPath = path;
         return ResultCode.OK;
     }
 
-    /// <summary>
-    /// Performs the randomness operation.
-    /// </summary>
     public ResultCode Randomness(Span<byte> buf)
     {
         System.Security.Cryptography.RandomNumberGenerator.Fill(buf);
         return ResultCode.OK;
     }
 
-    /// <summary>
-    /// Performs the sleep operation.
-    /// </summary>
     public int Sleep(int microseconds) { Thread.Sleep(Math.Max(1, microseconds / 1000)); return microseconds; }
 
-    /// <summary>
-    /// Performs the current time int64 operation.
-    /// </summary>
     public ResultCode CurrentTimeInt64(out long unixMs)
     {
         unixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         return ResultCode.OK;
     }
 
-    /// <summary>
-    /// Gets last error.
-    /// </summary>
     public int GetLastError() => 0;
 
     internal static void ReleaseShared(string name)

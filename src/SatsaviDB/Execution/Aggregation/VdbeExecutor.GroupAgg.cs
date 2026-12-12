@@ -1,6 +1,7 @@
 using System.Buffers;
 using SatsaviDB.Functions;
 using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Execution;
 
@@ -138,7 +139,7 @@ internal sealed partial class VdbeExecutor
             if (TryStepGroupAggFast(fn, agg, aMem, argBase))
                 continue;
 
-            var func = fn.ResolvedFunction ??= FunctionRegistry.Lookup(fn.FunctionName);
+            var func = fn.ResolvedFunction ??= FunctionRegistry.LookupAggregate(fn.FunctionName);
             if (func?.Step == null)
                 continue;
 
@@ -243,22 +244,7 @@ internal sealed partial class VdbeExecutor
     }
 
     private static void StepGroupAggSumInt64(SatsaviAggContext aggregate, long value)
-    {
-        aggregate.Bool1 = true;
-        aggregate.Long1++;
-        if (!aggregate.Bool2)
-        {
-            try
-            {
-                aggregate.Long0 = checked(aggregate.Long0 + value);
-            }
-            catch (OverflowException)
-            {
-                aggregate.Bool2 = true;
-            }
-        }
-        aggregate.Double0 += value;
-    }
+        => aggregate.Sum.AddInteger(value);
 
     private bool RewindGroupAgg(int stateId)
     {
@@ -300,17 +286,14 @@ internal sealed partial class VdbeExecutor
             {
                 var source = entry.Aggs![fn.DerivedFromFunctionIndex];
                 ref Mem derivedDestination = ref aMem[resultBase + fn.ResultColumnIndex];
-                if (source.Long1 == 0)
-                    derivedDestination.SetNull();
-                else
-                    derivedDestination.SetDouble(source.Double0 / source.Long1);
+                SetAverageResult(ref derivedDestination, in source.Sum);
                 continue;
             }
             var agg = entry.Aggs![i];
             if (TryLoadGroupAggFast(fn, agg, ref aMem[resultBase + fn.ResultColumnIndex]))
                 continue;
 
-            var func = fn.ResolvedFunction ??= FunctionRegistry.Lookup(fn.FunctionName);
+            var func = fn.ResolvedFunction ??= FunctionRegistry.LookupAggregate(fn.FunctionName);
             if (func?.Final == null)
             {
                 aMem[resultBase + fn.ResultColumnIndex].SetNull();
@@ -412,19 +395,11 @@ internal sealed partial class VdbeExecutor
                 return true;
 
             case GroupAggFastKind.Sum:
-                if (!agg.Bool1)
-                    dest.SetNull();
-                else if (!agg.Bool0 && !agg.Bool2)
-                    dest.SetInt64(agg.Long0);
-                else
-                    dest.SetDouble(agg.Double0);
+                SetSumResult(ref dest, in agg.Sum);
                 return true;
 
             case GroupAggFastKind.Avg:
-                if (agg.Long0 == 0)
-                    dest.SetNull();
-                else
-                    dest.SetDouble(agg.Double0 / agg.Long0);
+                SetAverageResult(ref dest, in agg.Sum);
                 return true;
 
             case GroupAggFastKind.Min:
@@ -454,24 +429,24 @@ internal sealed partial class VdbeExecutor
             return kind;
 
         kind = GroupAggFastKind.None;
-        if (string.Equals(fn.FunctionName, "count", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(fn.FunctionName, "count"))
         {
             kind = fn.ArgCount == 0 ? GroupAggFastKind.CountAll :
                 fn.ArgCount == 1 ? GroupAggFastKind.CountNonNull : GroupAggFastKind.None;
         }
-        else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "sum", StringComparison.OrdinalIgnoreCase))
+        else if (fn.ArgCount == 1 && SqlIdentifier.Equals(fn.FunctionName, "sum"))
         {
             kind = GroupAggFastKind.Sum;
         }
-        else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "avg", StringComparison.OrdinalIgnoreCase))
+        else if (fn.ArgCount == 1 && SqlIdentifier.Equals(fn.FunctionName, "avg"))
         {
             kind = GroupAggFastKind.Avg;
         }
-        else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "min", StringComparison.OrdinalIgnoreCase))
+        else if (fn.ArgCount == 1 && SqlIdentifier.Equals(fn.FunctionName, "min"))
         {
             kind = GroupAggFastKind.Min;
         }
-        else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "max", StringComparison.OrdinalIgnoreCase))
+        else if (fn.ArgCount == 1 && SqlIdentifier.Equals(fn.FunctionName, "max"))
         {
             kind = GroupAggFastKind.Max;
         }
@@ -481,50 +456,10 @@ internal sealed partial class VdbeExecutor
     }
 
     private static void StepGroupAggSum(SatsaviAggContext agg, in Mem arg)
-    {
-        if ((arg.Flags & MemFlags.Null) != 0)
-            return;
-
-        agg.Bool1 = true;
-        agg.Long1++;
-        if ((arg.Flags & MemFlags.Real) != 0)
-        {
-            agg.Bool0 = true;
-            agg.Double0 += arg.R;
-        }
-        else if ((arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
-        {
-            if (!agg.Bool2)
-            {
-                try
-                {
-                    agg.Long0 = checked(agg.Long0 + arg.I);
-                }
-                catch (OverflowException)
-                {
-                    agg.Bool2 = true;
-                }
-            }
-
-            agg.Double0 += (double)arg.I;
-        }
-        else
-        {
-            agg.Bool0 = true;
-            agg.Double0 += BuiltinFunctions.ParseDouble(in arg);
-        }
-    }
+        => agg.Sum.Add(in arg);
 
     private static void StepGroupAggAvg(SatsaviAggContext agg, in Mem arg)
-    {
-        if ((arg.Flags & MemFlags.Null) != 0)
-            return;
-
-        agg.Double0 += (arg.Flags & MemFlags.Real) != 0 ? arg.R :
-            (arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? (double)arg.I :
-            BuiltinFunctions.ParseDouble(in arg);
-        agg.Long0++;
-    }
+        => agg.Sum.Add(in arg);
 
     private static void StepGroupAggMinMax(SatsaviAggContext agg, in Mem arg, bool isMax)
     {
@@ -573,8 +508,8 @@ internal sealed partial class VdbeExecutor
                 return true;
             }
 
-            double best = agg.Bool0 ? agg.Double0 : agg.Long0;
-            if ((isMax && arg.R > best) || (!isMax && arg.R < best))
+            int cmp = agg.Bool0 ? arg.R.CompareTo(agg.Double0) : -VdbeMem.CompareIntegerToReal(agg.Long0, arg.R);
+            if ((isMax && cmp > 0) || (!isMax && cmp < 0))
             {
                 agg.Bool0 = true;
                 agg.Double0 = arg.R;
@@ -592,8 +527,8 @@ internal sealed partial class VdbeExecutor
                 return true;
             }
 
-            double best = agg.Bool0 ? agg.Double0 : agg.Long0;
-            if ((isMax && arg.I > best) || (!isMax && arg.I < best))
+            int cmp = agg.Bool0 ? VdbeMem.CompareIntegerToReal(arg.I, agg.Double0) : arg.I.CompareTo(agg.Long0);
+            if ((isMax && cmp > 0) || (!isMax && cmp < 0))
             {
                 agg.Bool0 = false;
                 agg.Long0 = arg.I;

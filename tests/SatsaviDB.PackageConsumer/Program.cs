@@ -71,6 +71,5 @@ finally
     }
     catch
     {
-        // A failed cleanup must not hide package compatibility evidence.
     }
 }

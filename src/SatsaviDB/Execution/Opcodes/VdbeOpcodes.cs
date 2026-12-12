@@ -4,6 +4,22 @@ internal static class VdbeOpFlags
 {
     internal const ushort InsertUseCurrentPosition = 0x01;
     internal const ushort PatchInPlaceAndSkipInsert = 0x02;
+    internal const ushort IdxConflictStoresRowid = 0x04;
+    internal const ushort DistinctKeyRecord = 0x08;
+    internal const ushort InsertSetsLastRowid = 0x10;
+    internal const ushort TriggerStatement = 0x20;
+    internal const ushort TriggerProgramStart = 0x40;
+    internal const ushort TriggerProgramEnd = 0x80;
+    internal const int DistinctKeyBinary = 0;
+    internal const int DistinctKeyNoCase = 1;
+    internal const int DistinctKeyRtrim = 2;
+}
+
+internal static class ConstraintAction
+{
+    internal const int Abort = 0;
+    internal const int Fail = 1;
+    internal const int Rollback = 2;
 }
 
 internal enum Opcode
@@ -171,6 +187,7 @@ internal enum Opcode
     SqlExec = 190,
     Vacuum = 191,
     IncrVacuum = 192,
+    UpgradeIndexKeyOrder = 193,
 
     RowSetAdd = 200,
     RowSetRead = 201,
@@ -310,6 +327,7 @@ internal enum Opcode
     RowidListAdd = 377,
     RowidListRead = 378,
     PatchRecord = 379,
+    AggSkipsBareColumns = 380,
 }
 
 internal enum P4Type : sbyte

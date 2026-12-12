@@ -84,7 +84,7 @@ public class MathFunctionTests : IDisposable
     [Fact] public void Exp0() => Assert.Equal("1.0", DbHelper.Scalar(_conn, "SELECT exp(0)"));
     [Fact] public void Sin0() => Assert.Equal("0.0", DbHelper.Scalar(_conn, "SELECT sin(0)"));
     [Fact] public void Cos0() => Assert.Equal("1.0", DbHelper.Scalar(_conn, "SELECT cos(0)"));
-    [Fact] public void Mod() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT mod(10,3)"));
+    [Fact] public void Mod() => Assert.Equal("1.0", DbHelper.Scalar(_conn, "SELECT mod(10,3)"));
     [Fact] public void Sinh0() => Assert.Equal("0.0", DbHelper.Scalar(_conn, "SELECT sinh(0)"));
     [Fact] public void Cosh0() => Assert.Equal("1.0", DbHelper.Scalar(_conn, "SELECT cosh(0)"));
     [Fact] public void Tanh0() => Assert.Equal("0.0", DbHelper.Scalar(_conn, "SELECT tanh(0)"));
@@ -143,12 +143,12 @@ public class StringFunctionTests : IDisposable
     [Fact] public void Startswith() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT startswith('hello','he')"));
     [Fact] public void Endswith() => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT endswith('hello','lo')"));
     [Fact] public void UpperLower_Ascii() => Assert.Equal("ABC|xyz", DbHelper.Scalar(_conn, "SELECT upper('aBc') || '|' || lower('XyZ')"));
-    [Fact] public void UpperLower_Unicode() => Assert.Equal("ÉCOLE|école", DbHelper.Scalar(_conn, "SELECT upper('école') || '|' || lower('ÉCOLE')"));
+    [Fact] public void UpperLower_FoldOnlyAscii() => Assert.Equal("éCOLE|École", DbHelper.Scalar(_conn, "SELECT upper('école') || '|' || lower('ÉCOLE')"));
     [Fact] public void Substr_Ascii() => Assert.Equal("cde", DbHelper.Scalar(_conn, "SELECT substr('abcdef', 3, 3)"));
     [Fact] public void Substr_UnicodeFallsBackWithoutChangingCharacters() => Assert.Equal("🙂b", DbHelper.Scalar(_conn, "SELECT substr('a🙂b', 2, 3)"));
     [Fact] public void Replace_Ascii() => Assert.Equal("n-17", DbHelper.Scalar(_conn, "SELECT replace('name-17', 'name', 'n')"));
     [Fact] public void Replace_Unicode() => Assert.Equal("café🙂", DbHelper.Scalar(_conn, "SELECT replace('café!', '!', '🙂')"));
-    [Fact] public void Replace_NullSearchPreservesSource() => Assert.Equal("abc", DbHelper.Scalar(_conn, "SELECT replace('abc', NULL, 'x')"));
+    [Fact] public void Replace_NullSearchReturnsNull() => Assert.Null(DbHelper.Scalar(_conn, "SELECT replace('abc', NULL, 'x')"));
 }
 
 public class JsonFunctionTests : IDisposable
@@ -345,7 +345,11 @@ public class JsonFunctionTests : IDisposable
 
     [Fact]
     public void JsonValid_TwoArgs()
-        => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT json_valid('{\"a\":1}', 0)"));
+    {
+        Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT json_valid('{\"a\":1}', 1)"));
+        var error = Assert.Throws<SatsaviException>(() => DbHelper.Scalar(_conn, "SELECT json_valid('{\"a\":1}', 0)"));
+        Assert.Equal("FLAGS parameter to json_valid() must be between 1 and 15", error.Message);
+    }
 }
 
 public class Base64FunctionTests : IDisposable
@@ -439,14 +443,15 @@ public class NewGapFunctionTests : IDisposable
     [Fact] public void Jsonb_ErrorPosition_ValidJson() => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT jsonb_error_position('{\"a\":1}')"));
     [Fact] public void Jsonb_Pretty_Formats() { var r = DbHelper.Scalar(_conn, "SELECT jsonb_pretty('{\"a\":1}')"); Assert.NotNull(r); Assert.Contains("\n", r!); }
     [Fact] public void Json_Parse_ValidatesJson() => Assert.Equal("[1,2,3]", DbHelper.Scalar(_conn, "SELECT json_parse('[1,2,3]')"));
-    [Fact] public void Json_Parse_InvalidReturnsNull() => Assert.Null(DbHelper.Scalar(_conn, "SELECT json_parse('not-json')"));
+    [Fact] public void Json_Parse_InvalidFailsWithMalformedJson() => Assert.Equal("malformed JSON", Assert.Throws<SatsaviException>(() => DbHelper.Scalar(_conn, "SELECT json_parse('not-json')")).Message);
 
     [Fact] public void SqliteVersion_ReturnsString() { var r = DbHelper.Scalar(_conn, "SELECT sqlite_version()"); Assert.NotNull(r); }
     [Fact] public void SqliteSourceId_ReturnsString() { var r = DbHelper.Scalar(_conn, "SELECT sqlite_source_id()"); Assert.NotNull(r); }
     [Fact] public void SqliteLog_IsNoOp() => Assert.Null(DbHelper.Scalar(_conn, "SELECT sqlite_log(0, 'test')"));
 
     [Fact] public void UnistrQuote_AsciiUnchanged() => Assert.Equal("'hello'", DbHelper.Scalar(_conn, "SELECT unistr_quote('hello')"));
-    [Fact] public void UnistrQuote_NonAsciiEscaped() { var r = DbHelper.Scalar(_conn, "SELECT unistr_quote('caf\u00e9')"); Assert.NotNull(r); Assert.Contains("\\u", r!); }
+    [Fact] public void UnistrQuote_KeepsNonAscii() => Assert.Equal("'caf\u00e9'", DbHelper.Scalar(_conn, "SELECT unistr_quote('caf\u00e9')"));
+    [Fact] public void UnistrQuote_EscapesControlCharacters() => Assert.Equal("unistr('a\\u000ab')", DbHelper.Scalar(_conn, "SELECT unistr_quote('a' || char(10) || 'b')"));
     [Fact] public void UnistrQuote_NullReturnsNULL() => Assert.Equal("NULL", DbHelper.Scalar(_conn, "SELECT unistr_quote(NULL)"));
     [Fact] public void UnistrQuote_SingleQuoteEscaped() => Assert.Equal("'it''s'", DbHelper.Scalar(_conn, "SELECT unistr_quote('it''s')"));
 

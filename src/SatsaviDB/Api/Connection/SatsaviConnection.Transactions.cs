@@ -1,40 +1,23 @@
 using SatsaviDB.Compiler;
-using SatsaviDB.Infrastructure;
 using SatsaviDB.Storage;
 
 namespace SatsaviDB;
 
 public sealed partial class SatsaviConnection
 {
-    /// <summary>
-    /// Creates command.
-    /// </summary>
     public SatsaviCommand CreateCommand()
     {
         EnsureOpen();
-        var cmd = SatsaviCommandPool.Rent();
-        cmd.Connection = this;
-        return cmd;
+        return new SatsaviCommand { Connection = this };
     }
 
-    /// <summary>
-    /// Creates command.
-    /// </summary>
     public SatsaviCommand CreateCommand(string sql)
     {
         EnsureOpen();
         ArgumentNullException.ThrowIfNull(sql);
-        var cmd = SatsaviCommandPool.Rent();
-        cmd.CommandText = sql;
-        cmd.Connection = this;
-        return cmd;
+        return new SatsaviCommand(sql, this);
     }
 
-    /// <summary>
-    /// Performs the begin transaction operation.
-    /// </summary>
-    /// <remarks>The returned transaction is owned by this connection; only one may be active.</remarks>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="level"/> is not supported.</exception>
     public SatsaviTransaction BeginTransaction(
         TransactionIsolationLevel level = TransactionIsolationLevel.Deferred)
     {
@@ -62,6 +45,7 @@ public sealed partial class SatsaviConnection
 
     internal void OnExplicitTransactionEnded()
     {
+        _schemaChangedInTransaction = false;
         InExplicitTransaction = false;
         _transactionContext = null;
         _currentTransaction?.CompleteExternally();
@@ -86,9 +70,36 @@ public sealed partial class SatsaviConnection
 
         var rc = _btree?.BeginTrans(wrflag, out _) ?? ResultCode.OK;
         if (rc != ResultCode.OK)
+        {
+            _btree?.ReleaseIdleReadSnapshot();
+            ReleaseWriterOwnership();
             throw new SatsaviException($"Cannot begin transaction: {rc}.", rc);
+        }
 
         OnExplicitTransactionStarted(level);
+        try
+        {
+            SynchronizeExplicitTransactionSnapshot();
+            if (wrflag != 0)
+                JoinAllAttachedForWrite();
+        }
+        catch (SatsaviException)
+        {
+            AbandonExplicitTransactionStart();
+            throw;
+        }
+    }
+
+    private void AbandonExplicitTransactionStart()
+    {
+        try
+        {
+            RollbackTransactionDirect();
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            ReportSuppressedCleanupFailure(exception, "transaction-begin-rollback");
+        }
     }
 
     internal void CommitTransactionDirect()
@@ -96,20 +107,18 @@ public sealed partial class SatsaviConnection
         EnsureOpen();
         SatsaviApiGuard.ThrowIfNoActiveTransaction(
             InExplicitTransaction || _currentTransaction?.IsActive == true);
+        if (!ResolveDeferredForeignKeyViolations())
+        {
+            throw new SatsaviException(
+                "FOREIGN KEY constraint failed",
+                (int)ResultCode.Constraint,
+                ExtendedResultCode.ConstraintForeignKey);
+        }
 
         try
         {
             _transactionContext?.BeginCommit();
-            if (DeferredFkViolations > 0)
-            {
-                DeferredFkViolations = 0;
-                throw CompleteFailedCommit(new SatsaviException(
-                    "FOREIGN KEY constraint failed",
-                    (int)ResultCode.Constraint,
-                    ExtendedResultCode.ConstraintForeignKey));
-            }
-
-            var rc = _btree?.Commit() ?? ResultCode.OK;
+            var rc = CommitDatabases();
             if (rc == ResultCode.OK)
             {
                 AutoCheckpointWalIfNeeded();
@@ -153,10 +162,12 @@ public sealed partial class SatsaviConnection
         SatsaviApiGuard.ThrowIfNoActiveTransaction(
             InExplicitTransaction || _currentTransaction?.IsActive == true);
 
+        bool restoreSchema = false;
         try
         {
             _transactionContext?.BeginRollback();
             DeferredFkViolations = 0;
+            RollbackAttachedDatabases();
             ResultCode rc = _btree?.Rollback(0, 0) ?? ResultCode.OK;
             if (rc != ResultCode.OK)
             {
@@ -168,6 +179,7 @@ public sealed partial class SatsaviConnection
             }
             RollbackIndexChanges();
             _transactionContext?.MarkRolledBack();
+            restoreSchema = _schemaChangedInTransaction;
         }
         catch (SatsaviException)
         {
@@ -191,6 +203,9 @@ public sealed partial class SatsaviConnection
             OnExplicitTransactionEnded();
             ReleaseWriterOwnership();
         }
+
+        if (restoreSchema)
+            RestoreSchemaAfterFailedDdl();
     }
 
     internal void RecordIndexInsert(IndexInfo index, IndexEntry entry)
@@ -200,13 +215,18 @@ public sealed partial class SatsaviConnection
         => _transactionContext?.RecordDelete(index, entry);
 
     private void RollbackIndexChanges()
-        => _transactionContext?.RollbackIndexChanges();
+    {
+        _nextRowidCache.Clear();
+        _transactionContext?.RollbackIndexChanges();
+        MarkFtsIndexesStale();
+    }
 
     private SatsaviException CompleteFailedCommit(SatsaviException commitFailure)
     {
         ResultCode rollbackRc;
         try
         {
+            RollbackAttachedDatabases();
             rollbackRc = _btree?.Rollback(0, 0) ?? ResultCode.OK;
             if (rollbackRc == ResultCode.OK)
                 RollbackIndexChanges();

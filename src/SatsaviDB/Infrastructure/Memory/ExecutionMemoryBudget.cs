@@ -1,11 +1,5 @@
 namespace SatsaviDB.Infrastructure.Memory;
 
-/// <summary>
-/// Accounts estimated temporary execution memory owned by one connection.
-/// The connection currently permits one top-level operation, so query usage is
-/// reset at that operation boundary while connection usage is released by each
-/// operator owner.
-/// </summary>
 internal sealed class ExecutionMemoryBudget
 {
     private static long s_globalBytes;
@@ -32,9 +26,6 @@ internal sealed class ExecutionMemoryBudget
 
     internal void EndQuery()
     {
-        // Operators are expected to release reservations during statement reset.
-        // Reset the query counter defensively so an error cannot poison the next
-        // operation; the connection counter still exposes ownership leaks.
         Interlocked.Exchange(ref _queryBytes, 0);
     }
 

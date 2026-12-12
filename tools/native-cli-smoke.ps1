@@ -84,10 +84,21 @@ try {
         throw "The standalone CLI could not create its smoke database."
     }
 
-    $queryOutput = & $executablePath --list --no-header $databasePath `
-        -e "SELECT id, note FROM smoke;"
-    if ($LASTEXITCODE -ne 0 -or $queryOutput.Trim() -ne "42|native-aot") {
+    $queryOutput = (@(& $executablePath --list --no-header $databasePath `
+        -e "SELECT id, note FROM smoke;") -join "`n").Trim()
+    if ($LASTEXITCODE -ne 0 -or $queryOutput -ne "42|native-aot") {
         throw "The standalone CLI reopen/query result was unexpected: $queryOutput"
+    }
+
+    $csvOutput = (@(& $executablePath --no-header $databasePath `
+        -cmd ".mode csv" -e "SELECT id, note FROM smoke;") -join "`n").Trim()
+    if ($LASTEXITCODE -ne 0 -or $csvOutput -ne "42,native-aot") {
+        throw "The standalone CLI did not apply a -cmd dot command: $csvOutput"
+    }
+
+    & $executablePath --batch $databasePath -e "SELECT * FROM missing_table;" 2>$null
+    if ($LASTEXITCODE -ne 1) {
+        throw "The standalone CLI exited with $LASTEXITCODE after a failing statement; expected 1."
     }
 }
 finally {

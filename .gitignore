@@ -25,7 +25,7 @@ packages/
 
 # Temp / scratch DB files
 *.satsavi
-!SatsaviDB.Tests/Fixtures/**/*.satsavi
+!tests/SatsaviDB.Tests/Fixtures/**/*.satsavi
 /traces/
 /perf-results/
 /artifacts/

@@ -4,7 +4,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void EmitPhysicalDirectProjectionResult(
@@ -17,7 +16,8 @@ internal static partial class PhysicalSelectCompiler
         int skipLabel,
         CompileContext ctx,
         VdbeBuilder b,
-        bool allowCachedThenCompiled)
+        bool allowCachedThenCompiled,
+        int offsetAfterDistinctReg = -1)
     {
         int columnCount = resultExprs.Count;
         var projectionColumnRegs = columnRegs ?? new Dictionary<(int Cursor, int Column), int>(Math.Max(4, columnCount));
@@ -74,9 +74,19 @@ internal static partial class PhysicalSelectCompiler
 
         if (distinct)
         {
-            b.AddOp3(Opcode.MakeRecord, baseReg, columnCount, distinctKeyReg);
+            DistinctKeyEmission.EmitKeyRecord(b, baseReg, columnCount, distinctKeyReg,
+                DistinctKeyEmission.Collations(resultExprs, columnCount, ctx));
             b.AddOp3(Opcode.EphHas, distinctSetReg, skipLabel, distinctKeyReg);
             b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
+        }
+
+        if (offsetAfterDistinctReg >= 0)
+        {
+            int dontSkip = b.MakeLabel();
+            b.AddOp2(Opcode.IfNot, offsetAfterDistinctReg, dontSkip);
+            b.AddOp2(Opcode.AddImm, offsetAfterDistinctReg, -1);
+            b.AddOp2(Opcode.Goto, 0, skipLabel);
+            b.ResolveLabel(dontSkip);
         }
 
         if (projectionIsTwoCached || projectionIsCachedThenCompiled)
@@ -85,52 +95,6 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp3(Opcode.ResultRow3, cachedFirstReg, cachedSecondReg, cachedThirdReg);
         else
             b.AddOp2(Opcode.ResultRow, projectionIsCached ? cachedBaseReg : baseReg, columnCount);
-    }
-
-    private static void EmitPhysicalDirectOuterNullResult(
-        List<ResultColumn> resultExprs,
-        Expr? where,
-        int matchedReg,
-        int nullCursor,
-        int baseReg,
-        int columnCount,
-        int offsetReg,
-        int limitReg,
-        int limitHitLabel,
-        CompileContext ctx,
-        VdbeBuilder b,
-        int? preNullLabelToResolve = null)
-    {
-        int afterNull = b.MakeLabel();
-        b.AddOp2(Opcode.If, matchedReg, afterNull);
-        if (preNullLabelToResolve.HasValue)
-            b.ResolveLabel(preNullLabelToResolve.Value);
-        b.AddOp2(Opcode.NullRow, nullCursor, 0);
-
-        if (where != null)
-        {
-            int nullCondReg = ctx.AllocTemp();
-            ExprCompiler.Compile(where, nullCondReg, ctx);
-            b.AddOp2(Opcode.IfNot, nullCondReg, afterNull);
-        }
-
-        if (offsetReg >= 0)
-        {
-            int dontSkipNull = b.MakeLabel();
-            b.AddOp2(Opcode.IfNot, offsetReg, dontSkipNull);
-            b.AddOp2(Opcode.AddImm, offsetReg, -1);
-            b.AddOp2(Opcode.Goto, 0, afterNull);
-            b.ResolveLabel(dontSkipNull);
-        }
-
-        for (int k = 0; k < columnCount; k++)
-            ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
-        b.AddOp2(Opcode.ResultRow, baseReg, columnCount);
-
-        if (limitReg >= 0)
-            b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
-
-        b.ResolveLabel(afterNull);
     }
 
     private static void EmitPhysicalOrderedResultDrain(
@@ -212,7 +176,8 @@ internal static partial class PhysicalSelectCompiler
             if (sel.Distinct)
             {
                 distinctSkipLabel = b.MakeLabel();
-                b.AddOp3(Opcode.MakeRecord, resultBase, columnCount, distinctKeyReg);
+                DistinctKeyEmission.EmitKeyRecord(b, resultBase, columnCount, distinctKeyReg,
+                    DistinctKeyEmission.Collations(resultExprs, columnCount, ctx));
                 b.AddOp3(Opcode.EphHas, distinctSetReg, distinctSkipLabel, distinctKeyReg);
                 b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
             }
@@ -246,7 +211,8 @@ internal static partial class PhysicalSelectCompiler
             if (sel.Distinct)
             {
                 distinctSkipLabel = b.MakeLabel();
-                b.AddOp3(Opcode.MakeRecord, resultBase, columnCount, distinctKeyReg);
+                DistinctKeyEmission.EmitKeyRecord(b, resultBase, columnCount, distinctKeyReg,
+                    DistinctKeyEmission.Collations(resultExprs, columnCount, ctx));
                 b.AddOp3(Opcode.EphHas, distinctSetReg, distinctSkipLabel, distinctKeyReg);
                 b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
             }

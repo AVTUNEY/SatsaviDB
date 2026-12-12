@@ -1,4 +1,5 @@
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -13,13 +14,13 @@ internal partial class CompileContext
 
     public (int cursor, int col) ResolveColumn(string? tbl, string colName)
     {
-        foreach (var (alias, table, cursor) in Tables)
+        for (int n = 0; n < Tables.Count; n++)
         {
-
+            var (alias, table, cursor) = Tables[ScopeOrderIndex(n)];
             if (tbl != null)
             {
-                bool matchAlias = alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase);
-                bool matchName = string.Equals(table.Name, tbl, StringComparison.OrdinalIgnoreCase);
+                bool matchAlias = alias != null && SqlIdentifier.Equals(alias, tbl);
+                bool matchName = SqlIdentifier.Equals(table.Name, tbl);
                 if (!matchAlias && !matchName) continue;
             }
             int col = table.ColumnIndex(colName);
@@ -31,12 +32,13 @@ internal partial class CompileContext
 
     public (int cursor, int col, ColumnInfo? colInfo) ResolveColumnFull(string? tbl, string colName)
     {
-        foreach (var (alias, table, cursor) in Tables)
+        for (int n = 0; n < Tables.Count; n++)
         {
+            var (alias, table, cursor) = Tables[ScopeOrderIndex(n)];
             if (tbl != null)
             {
-                bool matchAlias = alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase);
-                bool matchName = string.Equals(table.Name, tbl, StringComparison.OrdinalIgnoreCase);
+                bool matchAlias = alias != null && SqlIdentifier.Equals(alias, tbl);
+                bool matchName = SqlIdentifier.Equals(table.Name, tbl);
                 if (!matchAlias && !matchName) continue;
             }
             int col = table.ColumnIndex(colName);
@@ -45,13 +47,57 @@ internal partial class CompileContext
         return (0, 0, null);
     }
 
+    public int InlineScopeDepth;
+
+    public static bool IsRowidName(string? name)
+        => SqlIdentifier.Equals(name, "rowid") ||
+           SqlIdentifier.Equals(name, "oid") ||
+           SqlIdentifier.Equals(name, "_rowid_");
+
+    public bool TryResolveRowidCursor(string? tbl, out int cursor)
+    {
+        for (int n = 0; n < Tables.Count; n++)
+        {
+            var (alias, table, candidate) = Tables[ScopeOrderIndex(n)];
+            if (tbl != null &&
+                !(alias != null && SqlIdentifier.Equals(alias, tbl)) &&
+                !SqlIdentifier.Equals(table.Name, tbl))
+                continue;
+            cursor = candidate;
+            return true;
+        }
+        cursor = 0;
+        return false;
+    }
+
+    private int ScopeOrderIndex(int n)
+    {
+        int depth = Math.Min(InlineScopeDepth, Tables.Count);
+        return n < depth ? Tables.Count - 1 - n : n - depth;
+    }
+
+    public void PushInlineScope((string? Alias, TableInfo Table, int Cursor) entry)
+    {
+        Tables.Add(entry);
+        InlineScopeDepth++;
+    }
+
+    public void PopInlineScope()
+    {
+        Tables.RemoveAt(Tables.Count - 1);
+        InlineScopeDepth--;
+    }
+
     public int AllocTemp(int n = 1) => Builder.AllocReg(n);
 
-    public Dictionary<string, (int cursor, TableInfo ti)> CteDefs = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, (int cursor, TableInfo ti)> CteDefs = new(SqlIdentifier.Comparer);
     public string CtePrefix = "";
+    public List<CteDefinition>? VisibleCtes;
     public int RowBaseReg = -1;
+    public int RowRowidReg = -1;
     public TableInfo? RowTable;
     public string? RowTableName;
+    public bool RowRequiresQualifier;
     public int NextCursor = 0;
     public int WindowCounterReg = -1;
     public int WindowRankReg = -1;
@@ -64,6 +110,9 @@ internal partial class CompileContext
     public Dictionary<Expr, int>? WindowFirstLastNthSorterCols;
     public int WindowTotalRowsReg = -1;
     public int WindowPartStartReg = -1;
+    public int WindowRowReg = -1;
+    public int WindowPartLastReg = -1;
+    public Dictionary<Expr, (int Start, int End)>? WindowValueFrames;
     public int WindowCumeDistNumReg = -1;
 
     public Dictionary<Expr, int>? WindowAggRegs;
@@ -79,11 +128,15 @@ internal partial class CompileContext
         Builder = parent.Builder;
         Schema = parent.Schema;
         Tables = parent.Tables;
+        InlineScopeDepth = parent.InlineScopeDepth;
         CteDefs = parent.CteDefs;
         CtePrefix = parent.CtePrefix;
+        VisibleCtes = parent.VisibleCtes;
         RowBaseReg = parent.RowBaseReg;
+        RowRowidReg = parent.RowRowidReg;
         RowTable = parent.RowTable;
         RowTableName = parent.RowTableName;
+        RowRequiresQualifier = parent.RowRequiresQualifier;
         NextCursor = parent.NextCursor;
         WindowCounterReg = parent.WindowCounterReg;
         WindowRankReg = parent.WindowRankReg;
@@ -96,6 +149,9 @@ internal partial class CompileContext
         WindowFirstLastNthSorterCols = parent.WindowFirstLastNthSorterCols;
         WindowTotalRowsReg = parent.WindowTotalRowsReg;
         WindowPartStartReg = parent.WindowPartStartReg;
+        WindowRowReg = parent.WindowRowReg;
+        WindowPartLastReg = parent.WindowPartLastReg;
+        WindowValueFrames = parent.WindowValueFrames;
         WindowCumeDistNumReg = parent.WindowCumeDistNumReg;
         WindowAggRegs = parent.WindowAggRegs;
         HavingResultMap = parent.HavingResultMap;
@@ -221,7 +277,7 @@ internal static partial class ExprCompiler
 
                     if (expr.TableName != null && ctx.Schema.TriggerTableInfo != null)
                     {
-                        if (string.Equals(expr.TableName, "NEW", StringComparison.OrdinalIgnoreCase)
+                        if (SqlIdentifier.Equals(expr.TableName, "NEW")
                             && ctx.Schema.TriggerNewRow != null)
                         {
                             int ci = ctx.Schema.TriggerTableInfo.ColumnIndex(expr.Name ?? "");
@@ -231,7 +287,7 @@ internal static partial class ExprCompiler
                                 break;
                             }
                         }
-                        if (string.Equals(expr.TableName, "OLD", StringComparison.OrdinalIgnoreCase)
+                        if (SqlIdentifier.Equals(expr.TableName, "OLD")
                             && ctx.Schema.TriggerOldRow != null)
                         {
                             int ci = ctx.Schema.TriggerTableInfo.ColumnIndex(expr.Name ?? "");
@@ -245,8 +301,8 @@ internal static partial class ExprCompiler
 
                     if (ctx.RowBaseReg >= 0 && ctx.RowTable != null)
                     {
-                        if (expr.TableName == null ||
-                            string.Equals(expr.TableName, ctx.RowTableName, StringComparison.OrdinalIgnoreCase))
+                        if ((expr.TableName == null && !ctx.RowRequiresQualifier) ||
+                            SqlIdentifier.Equals(expr.TableName, ctx.RowTableName))
                         {
                             int colIdx2 = ctx.RowTable.ColumnIndex(expr.Name ?? "");
                             if (colIdx2 >= 0)
@@ -254,15 +310,25 @@ internal static partial class ExprCompiler
                                 b.AddOp2(Opcode.SCopy, ctx.RowBaseReg + colIdx2, targetReg);
                                 break;
                             }
+                            if (ctx.RowRowidReg >= 0 && CompileContext.IsRowidName(expr.Name))
+                            {
+                                b.AddOp2(Opcode.SCopy, ctx.RowRowidReg, targetReg);
+                                break;
+                            }
                         }
                     }
                     var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
-                    if (TryCompileColumnReadOverride(ctx, cursor, col, targetReg))
+                    if (colInfo == null && CompileContext.IsRowidName(expr.Name) &&
+                        ctx.TryResolveRowidCursor(expr.TableName, out int rowidCursor))
+                    {
+                        b.AddOp2(Opcode.Rowid, rowidCursor, targetReg);
+                    }
+                    else if (TryCompileColumnReadOverride(ctx, cursor, col, targetReg))
                     {
                     }
                     else if (colInfo?.IsGenerated == true && !colInfo.IsStored && colInfo.GeneratedExpr != null)
                     {
-                        Compile(colInfo.GeneratedExpr, targetReg, ctx);
+                        CompileVirtualGeneratedColumn(colInfo, targetReg, ctx);
                     }
                     else if (colInfo != null && QueryPlanningHelpers.IsIntegerPrimaryKey(colInfo))
                     {
@@ -270,20 +336,20 @@ internal static partial class ExprCompiler
                     }
                     else
                     {
-                        b.AddOp3(Opcode.Column, cursor, col, targetReg);
-                        if (colInfo?.DefaultExpr != null && !(colInfo.IsGenerated))
-                        {
-                            int skipDefault = b.AddOp2(Opcode.NotNull, targetReg, 0);
-                            Compile(colInfo.DefaultExpr, targetReg, ctx);
-                            b.JumpHere(skipDefault);
-                        }
+                        EmitTableColumnRead(b, cursor, col, colInfo, targetReg);
                     }
                     break;
                 }
 
             case ExprKind.Rowid:
                 {
-                    int cursor = ctx.Tables.Count > 0 ? ctx.Tables[0].Cursor : 0;
+                    if (ctx.RowRowidReg >= 0 &&
+                        (expr.TableName == null || SqlIdentifier.Equals(expr.TableName, ctx.RowTableName)))
+                    {
+                        b.AddOp2(Opcode.SCopy, ctx.RowRowidReg, targetReg);
+                        break;
+                    }
+                    ctx.TryResolveRowidCursor(expr.TableName, out int cursor);
                     b.AddOp2(Opcode.Rowid, cursor, targetReg);
                     break;
                 }
@@ -306,6 +372,7 @@ internal static partial class ExprCompiler
                         }
                     }
                     b.AddOp2(Opcode.Variable, varNum, targetReg);
+                    EmitValueAffinity(b, targetReg, expr.ComparisonAffinity);
                     break;
                 }
 
@@ -343,21 +410,8 @@ internal static partial class ExprCompiler
                     Compile(lo, loReg, ctx);
                     Compile(hi, hiReg, ctx);
 
-                    string? xColl = GetCollation(x, ctx);
-                    string? loColl = GetCollation(lo, ctx);
-                    string? hiColl = GetCollation(hi, ctx);
-                    bool isNocase = string.Equals(xColl, "NOCASE", StringComparison.OrdinalIgnoreCase)
-                                 || string.Equals(loColl, "NOCASE", StringComparison.OrdinalIgnoreCase)
-                                 || string.Equals(hiColl, "NOCASE", StringComparison.OrdinalIgnoreCase);
-                    if (isNocase)
-                    {
-                        b.AddOp4Str(Opcode.Function, 1, xReg, xReg, "lower");
-                        b.AddOp4Str(Opcode.Function, 1, loReg, loReg, "lower");
-                        b.AddOp4Str(Opcode.Function, 1, hiReg, hiReg, "lower");
-                    }
-
-                    EmitComparison(Opcode.Ge, xReg, loReg, geReg, ctx);
-                    EmitComparison(Opcode.Le, xReg, hiReg, leReg, ctx);
+                    EmitComparison(Opcode.Ge, xReg, loReg, geReg, ctx, ComparisonCollation(x, lo, ctx), ComparisonAffinity(x, lo, ctx));
+                    EmitComparison(Opcode.Le, xReg, hiReg, leReg, ctx, ComparisonCollation(x, hi, ctx), ComparisonAffinity(x, hi, ctx));
                     b.AddOp3(Opcode.And, geReg, leReg, targetReg);
                     if (expr.Negated)
                         b.AddOp2(Opcode.Not, targetReg, targetReg);
@@ -368,7 +422,7 @@ internal static partial class ExprCompiler
                 {
 
                     int nVals = expr.Args!.Count - 1;
-                    bool allConst = nVals >= 4;
+                    bool allConst = nVals >= 4 && !InListNeedsCollation(expr, ctx);
                     if (allConst)
                     {
                         for (int i = 1; i <= nVals; i++)
@@ -394,6 +448,7 @@ internal static partial class ExprCompiler
                             b.AddOp2(Opcode.Integer, 1, hasNullReg);
                             b.AddOp2(Opcode.Goto, 0, valueDone);
                             b.ResolveLabel(nonNullValue);
+                            EmitValueAffinity(b, valReg, InListAffinity(expr, ctx));
                             b.AddOp3(Opcode.EphAdd, setReg, 0, valReg);
                             b.ResolveLabel(valueDone);
                         }
@@ -402,6 +457,7 @@ internal static partial class ExprCompiler
 
                         int lhsReg = ctx.AllocTemp();
                         Compile(expr.Args[0], lhsReg, ctx);
+                        EmitValueAffinity(b, lhsReg, InListAffinity(expr, ctx));
                         int nullLabel = b.MakeLabel();
                         int foundLabel = b.MakeLabel();
                         int noNullLabel = b.MakeLabel();
@@ -444,7 +500,7 @@ internal static partial class ExprCompiler
                         b.AddOp2(Opcode.Integer, 1, hasNullReg2);
                         b.AddOp2(Opcode.Goto, 0, valueDone);
                         b.ResolveLabel(nonNullValue);
-                        b.AddOp3(Opcode.Eq, lhsReg2, foundLabel2, valReg);
+                        EmitCompareJump(b, Opcode.Eq, lhsReg2, foundLabel2, valReg, InListCollation(expr, i, ctx), InListAffinity(expr, ctx));
                         b.ResolveLabel(valueDone);
                     }
 
@@ -468,11 +524,13 @@ internal static partial class ExprCompiler
 
                     int setReg = ctx.AllocTemp();
                     b.AddOp2(Opcode.Null, 0, setReg);
-                    string inSql = ctx.CtePrefix + StatementSerializer.SelectToSql(expr.SubSelect!);
-                    b.AddOp4Str(Opcode.SubQueryEval, setReg, 4, 0, inSql);
+                    Affinity inAffinity = InSelectAffinity(expr, ctx);
+                    int inCollation = DistinctKeyEmission.CollationCode(InSelectCollation(expr, ctx));
+                    EmitSubqueryEval(expr.SubSelect!, setReg, InSubqueryMode(inAffinity, inCollation), ctx);
 
                     int lhsReg = ctx.AllocTemp();
                     Compile(expr.Args![0], lhsReg, ctx);
+                    EmitValueAffinity(b, lhsReg, inAffinity);
 
                     int oneReg = ctx.AllocTemp();
                     int twoReg = ctx.AllocTemp();
@@ -486,7 +544,8 @@ internal static partial class ExprCompiler
                     int emptyLabel = b.MakeLabel();
                     int endLabel = b.MakeLabel();
                     b.AddOp2(Opcode.IsNull, lhsReg, lhsNullLabel);
-                    b.AddOp3(Opcode.EphHas, setReg, foundLabel, lhsReg);
+                    int hasAddr = b.AddOp3(Opcode.EphHas, setReg, foundLabel, lhsReg);
+                    b.Vdbe.AOp[hasAddr].P5 = (ushort)inCollation;
 
                     b.AddOp3(Opcode.BitAnd, setReg, twoReg, stateReg);
                     b.AddOp2(Opcode.IfNot, stateReg, noNullLabel);
@@ -561,71 +620,32 @@ internal static partial class ExprCompiler
 
             case ExprKind.Function:
                 {
+                    if (TryCompileFtsAuxiliaryFunction(expr, targetReg, ctx))
+                        break;
 
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 &&
-                        string.Equals(expr.Name, "ROW_NUMBER", StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(expr.Name, "ROW_NUMBER"))
                     {
                         b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, targetReg);
                         break;
                     }
 
                     if (expr.Over != null && ctx.WindowRankReg >= 0 &&
-                        string.Equals(expr.Name, "RANK", StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(expr.Name, "RANK"))
                     {
                         b.AddOp2(Opcode.SCopy, ctx.WindowRankReg, targetReg);
                         break;
                     }
 
                     if (expr.Over != null && ctx.WindowDenseRankReg >= 0 &&
-                        string.Equals(expr.Name, "DENSE_RANK", StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(expr.Name, "DENSE_RANK"))
                     {
                         b.AddOp2(Opcode.SCopy, ctx.WindowDenseRankReg, targetReg);
                         break;
                     }
 
-                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
-                        string.Equals(expr.Name, "LAG", StringComparison.OrdinalIgnoreCase) &&
-                        ctx.WindowLagLeadSorterCols?.TryGetValue(expr, out int lagColOff) == true)
-                    {
-                        int offset = 1;
-                        if (expr.Args?.Count >= 2 && expr.Args[1].Kind == ExprKind.Lit_Int)
-                            offset = (int)expr.Args[1].IntVal;
-                        int idxReg = ctx.AllocTemp();
-                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, idxReg);
-
-                        b.AddOp2(Opcode.AddImm, idxReg, -(offset + 1));
-                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, lagColOff);
-                        if (expr.Args?.Count >= 3)
-                        {
-                            int skipLag = b.MakeLabel();
-                            b.AddOp2(Opcode.NotNull, targetReg, skipLag);
-                            Compile(expr.Args[2], targetReg, ctx);
-                            b.ResolveLabel(skipLag);
-                        }
+                    if (expr.Over != null && TryCompileWindowValueFunction(expr, targetReg, ctx))
                         break;
-                    }
-
-                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
-                        string.Equals(expr.Name, "LEAD", StringComparison.OrdinalIgnoreCase) &&
-                        ctx.WindowLagLeadSorterCols?.TryGetValue(expr, out int leadColOff) == true)
-                    {
-                        int offset = 1;
-                        if (expr.Args?.Count >= 2 && expr.Args[1].Kind == ExprKind.Lit_Int)
-                            offset = (int)expr.Args[1].IntVal;
-                        int idxReg = ctx.AllocTemp();
-                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, idxReg);
-
-                        b.AddOp2(Opcode.AddImm, idxReg, offset - 1);
-                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, leadColOff);
-                        if (expr.Args?.Count >= 3)
-                        {
-                            int skipLead = b.MakeLabel();
-                            b.AddOp2(Opcode.NotNull, targetReg, skipLead);
-                            Compile(expr.Args[2], targetReg, ctx);
-                            b.ResolveLabel(skipLead);
-                        }
-                        break;
-                    }
 
                     if (expr.Over != null && ctx.WindowAggRegs != null &&
                         ctx.WindowAggRegs.TryGetValue(expr, out int aggReg))
@@ -637,12 +657,13 @@ internal static partial class ExprCompiler
                             int sumR = aggReg;
                             int cntR = aggReg + 1;
                             int doneL = b.MakeLabel();
-                            int zeroL = b.MakeLabel();
-                            b.AddOp2(Opcode.Integer, 0, targetReg);
-                            b.AddOp3(Opcode.Eq, cntR, doneL, targetReg);
-                            b.AddOp3(Opcode.Divide, sumR, cntR, targetReg);
+                            int realSumR = ctx.AllocTemp();
+                            b.AddOp2(Opcode.Null, 0, targetReg);
+                            b.AddOp2(Opcode.IfNot, cntR, doneL);
+                            b.AddOp2(Opcode.SCopy, sumR, realSumR);
+                            b.AddOp1(Opcode.RealAffinity, realSumR);
+                            b.AddOp3(Opcode.Divide, realSumR, cntR, targetReg);
                             b.ResolveLabel(doneL);
-                            _ = zeroL;
                         }
                         else
                         {
@@ -651,54 +672,8 @@ internal static partial class ExprCompiler
                         break;
                     }
 
-                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
-                        string.Equals(expr.Name, "FIRST_VALUE", StringComparison.OrdinalIgnoreCase) &&
-                        ctx.WindowFirstLastNthSorterCols?.TryGetValue(expr, out int fvColOff) == true)
-                    {
-                        int idxReg = ctx.AllocTemp();
-                        if (ctx.WindowPartStartReg >= 0)
-                            b.AddOp2(Opcode.SCopy, ctx.WindowPartStartReg, idxReg);
-                        else
-                            b.AddOp2(Opcode.Integer, 0, idxReg);
-                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, fvColOff);
-                        break;
-                    }
-
-                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
-                        string.Equals(expr.Name, "LAST_VALUE", StringComparison.OrdinalIgnoreCase) &&
-                        ctx.WindowFirstLastNthSorterCols?.TryGetValue(expr, out int lvColOff) == true)
-                    {
-                        int idxReg = ctx.AllocTemp();
-
-                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, idxReg);
-                        b.AddOp2(Opcode.AddImm, idxReg, -1);
-                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, lvColOff);
-                        break;
-                    }
-
-                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
-                        string.Equals(expr.Name, "NTH_VALUE", StringComparison.OrdinalIgnoreCase) &&
-                        ctx.WindowFirstLastNthSorterCols?.TryGetValue(expr, out int nthColOff) == true)
-                    {
-                        int idxReg = ctx.AllocTemp();
-
-                        if (expr.Args?.Count >= 2 && expr.Args[1].Kind == ExprKind.Lit_Int)
-                        {
-                            var n = (int)Math.Max(1, expr.Args[1].IntVal);
-                            b.AddOp2(Opcode.Integer, n - 1, idxReg);
-                        }
-                        else
-                        {
-
-                            Compile(expr.Args![1], idxReg, ctx);
-                            b.AddOp2(Opcode.AddImm, idxReg, -1);
-                        }
-                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, nthColOff);
-                        break;
-                    }
-
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
-                        string.Equals(expr.Name, "NTILE", StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(expr.Name, "NTILE"))
                     {
                         int nTileReg = ctx.AllocTemp();
                         int iRowReg = ctx.AllocTemp();
@@ -750,7 +725,7 @@ internal static partial class ExprCompiler
                     }
 
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
-                        string.Equals(expr.Name, "CUME_DIST", StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(expr.Name, "CUME_DIST"))
                     {
                         int oneRealR = ctx.AllocTemp();
                         int realCntReg = ctx.AllocTemp();
@@ -765,7 +740,7 @@ internal static partial class ExprCompiler
                     }
 
                     if (expr.Over != null && ctx.WindowRankReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
-                        string.Equals(expr.Name, "PERCENT_RANK", StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(expr.Name, "PERCENT_RANK"))
                     {
 
                         int denomReg = ctx.AllocTemp();
@@ -836,8 +811,7 @@ internal static partial class ExprCompiler
                                          TryCompileScalarCountInline(innerSel, targetReg, ctx);
                     if (!inlinedScalar)
                     {
-                        string scalarSql = ctx.CtePrefix + StatementSerializer.SelectToSql(innerSel);
-                        b.AddOp4Str(Opcode.SubQueryEval, targetReg, 2, 0, scalarSql);
+                        EmitSubqueryEval(innerSel, targetReg, 2, ctx);
                     }
                     break;
                 }
@@ -849,8 +823,7 @@ internal static partial class ExprCompiler
                     if (!inlined)
                     {
 
-                        string existsSql = ctx.CtePrefix + StatementSerializer.SelectToSql(innerSel);
-                        b.AddOp4Str(Opcode.SubQueryEval, targetReg, 3, 0, existsSql);
+                        EmitSubqueryEval(innerSel, targetReg, 3, ctx);
                         if (expr.Negated)
                         {
                             int tmpReg = ctx.AllocTemp();
@@ -903,7 +876,7 @@ internal static partial class ExprCompiler
         }
 
         var (cursor, column, colInfo) = ctx.ResolveColumnFull(lhs.TableName, lhs.Name ?? "");
-        if (!IsTextLikeColumn(colInfo))
+        if (!IsTextLikeColumn(colInfo) || HasMissingFieldDefault(colInfo))
             return false;
 
         var b = ctx.Builder;
@@ -917,8 +890,8 @@ internal static partial class ExprCompiler
             column = mapped.Column;
         }
 
-        b.AddOp4Str(Opcode.LikePrefixColumn, cursor, column, targetReg, prefix);
-        b.Vdbe.AOp[^1].P5 = (ushort)(expr.Negated ? 1 : 0);
+        int likeAddr = b.AddOp4Str(Opcode.LikePrefixColumn, cursor, column, targetReg, prefix);
+        b.Vdbe.AOp[likeAddr].P5 = (ushort)(expr.Negated ? 1 : 0);
         return true;
     }
 

@@ -1,9 +1,9 @@
 using System.Numerics;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool TryCompileRecursiveCounterMax(Select sel, VdbeBuilder b, CompileContext ctx, int initAddr)
@@ -25,7 +25,7 @@ internal static partial class PhysicalSelectCompiler
 
         var cte = sel.Ctes[0];
         var from = sel.From[0];
-        if (!string.Equals(from.TableName, cte.Name, StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(from.TableName, cte.Name))
             return false;
 
         if (!TryGetMaxColumn(sel.Columns[0].Expression, out var maxColumn))
@@ -34,13 +34,14 @@ internal static partial class PhysicalSelectCompiler
         string cteColumnName = cte.ColumnNames is { Count: > 0 }
             ? cte.ColumnNames[0]
             : maxColumn;
-        if (!string.Equals(maxColumn, cteColumnName, StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(maxColumn, cteColumnName))
             return false;
 
         if (!TryGetRecursiveCounterSpec(cte, cteColumnName, out long seed, out long step, out long bound, out bool inclusive))
             return false;
 
-        long max = ComputeRecursiveCounterMax(seed, step, bound, inclusive);
+        if (!TryComputeRecursiveCounterMax(seed, step, bound, inclusive, out long max))
+            return false;
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 0, 0);
         int resultReg = ctx.AllocTemp();
@@ -71,7 +72,7 @@ internal static partial class PhysicalSelectCompiler
 
         var cte = sel.Ctes[0];
         var from = sel.From[0];
-        if (!string.Equals(from.TableName, cte.Name, StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(from.TableName, cte.Name))
             return false;
 
         string cteColumnName = cte.ColumnNames is { Count: > 0 }
@@ -100,7 +101,7 @@ internal static partial class PhysicalSelectCompiler
     {
         square = false;
         if (expr?.Kind != ExprKind.Function ||
-            !string.Equals(expr.Name, "SUM", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(expr.Name, "SUM") ||
             expr.Args == null ||
             expr.Args.Count != 1)
         {
@@ -146,8 +147,7 @@ internal static partial class PhysicalSelectCompiler
         }
 
         CteDefinition cte = sel.Ctes[0];
-        if (!string.Equals(sel.From[0].TableName, cte.Name,
-                StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(sel.From[0].TableName, cte.Name))
             return false;
 
         string columnName = cte.ColumnNames is { Count: 1 }
@@ -183,7 +183,8 @@ internal static partial class PhysicalSelectCompiler
         if (!hasSquare)
             return false;
 
-        long last = ComputeRecursiveCounterMax(seed, step, bound, inclusive);
+        if (!TryComputeRecursiveCounterMax(seed, step, bound, inclusive, out long last))
+            return false;
         if (hasSquare)
         {
             BigInteger magnitude = BigInteger.Max(
@@ -277,7 +278,7 @@ internal static partial class PhysicalSelectCompiler
     {
         columnName = "";
         if (expr?.Kind != ExprKind.Function ||
-            !string.Equals(expr.Name, "MAX", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(expr.Name, "MAX") ||
             expr.Args == null ||
             expr.Args.Count != 1 ||
             expr.Args[0].Kind != ExprKind.Column ||
@@ -313,7 +314,9 @@ internal static partial class PhysicalSelectCompiler
             seedSelect.Where != null ||
             recursive.Columns.Count != 1 ||
             recursive.From.Count != 1 ||
-            !string.Equals(recursive.From[0].TableName, cte.Name, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(recursive.From[0].TableName, cte.Name) ||
+            recursive.Limit != null || recursive.Offset != null || recursive.OrderBy != null ||
+            seedSelect.Limit != null || seedSelect.Offset != null || seedSelect.OrderBy != null)
         {
             return false;
         }
@@ -391,20 +394,20 @@ internal static partial class PhysicalSelectCompiler
 
     private static bool ExprIsColumn(Expr expr, string columnName)
         => expr.Kind == ExprKind.Column &&
-           string.Equals(expr.Name, columnName, StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(expr.Name, columnName);
 
-    private static long ComputeRecursiveCounterMax(long seed, long step, long bound, bool inclusive)
+    private static bool TryComputeRecursiveCounterMax(long seed, long step, long bound, bool inclusive, out long max)
     {
+        max = seed;
+        Int128 last;
         if (inclusive)
-        {
-            if (seed > bound)
-                return seed;
-            return seed + (((bound - seed) / step) + 1) * step;
-        }
-
-        if (seed >= bound)
-            return seed;
-        return seed + (((bound - seed - 1) / step) + 1) * step;
+            last = seed > bound ? seed : seed + ((((Int128)bound - seed) / step) + 1) * step;
+        else
+            last = seed >= bound ? seed : seed + ((((Int128)bound - seed - 1) / step) + 1) * step;
+        if (last > long.MaxValue || last < long.MinValue)
+            return false;
+        max = (long)last;
+        return true;
     }
 
     private static void EmitRecursiveCounterInteger(VdbeBuilder b, int targetReg, long value)
@@ -429,6 +432,7 @@ internal static partial class PhysicalSelectCompiler
             b.AllocCursor(cteCur + 1);
             b.AddOp2(Opcode.OpenEphemeral, cteCur, 0);
             var cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames);
+            MetadataCompiler.ApplyResultAffinities(cteTi, cte.Body, schema);
             string cteBodySql = StatementSerializer.SelectToSql(cte.Body);
             if (processedCtes.Count > 0)
             {
@@ -463,7 +467,7 @@ internal static partial class PhysicalSelectCompiler
         var cteTi = new TableInfo { Name = cte.Name, Schema = "main" };
         var seedCtx = new CompileContext { Builder = b, Schema = schema };
 
-        var seedOpens = new List<(int cursor, int rootPage)>();
+        var seedOpens = new List<(int cursor, int rootPage, TableInfo table)>();
         foreach (var fi in seedSel.From)
         {
             if (fi.TableName == null) continue;
@@ -473,10 +477,10 @@ internal static partial class PhysicalSelectCompiler
             int srcRoot = srcTbl?.RootPage > 0 ? srcTbl.RootPage : 1;
             var srcTi = srcTbl ?? MetadataCompiler.MakeStubTable(fi.TableName);
             seedCtx.Tables.Add((fi.Alias ?? fi.TableName, srcTi, srcCur));
-            seedOpens.Add((srcCur, srcRoot));
+            seedOpens.Add((srcCur, srcRoot, srcTi));
         }
-        foreach (var (c, rp) in seedOpens)
-            b.AddOp3(Opcode.OpenRead, c, rp, 0);
+        foreach (var (c, rp, openTable) in seedOpens)
+            SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, c, rp, openTable);
 
         var seedCols = ExpandResultColumns(seedSel.Columns, seedCtx);
         if (nCteCols == 0) nCteCols = seedCols.Count;
@@ -495,6 +499,13 @@ internal static partial class PhysicalSelectCompiler
 
         int cteRowidReg = ctx.AllocTemp();
         b.AddOp2(Opcode.Integer, 0, cteRowidReg);
+        int rowLimitReg = -1;
+        if (recSel.Limit is { Kind: ExprKind.Lit_Int, IntVal: >= 0 } rowLimit)
+        {
+            rowLimitReg = ctx.AllocTemp();
+            EmitRecursiveCounterInteger(b, rowLimitReg, rowLimit.IntVal);
+        }
+        int loopEnd = b.MakeLabel();
 
         var seedEndLabels = new List<int>();
         var seedLoopTops = new List<int>();
@@ -519,6 +530,8 @@ internal static partial class PhysicalSelectCompiler
             ExprCompiler.Compile(seedCols[i].Expression!, seedBase + i, seedCtx);
 
         int seedRecReg = seedCtx.AllocTemp();
+        if (rowLimitReg >= 0)
+            b.AddOp3(Opcode.Ge, cteRowidReg, seedSkipL, rowLimitReg);
         b.AddOp2(Opcode.AddImm, cteRowidReg, 1);
         b.AddOp3(Opcode.MakeRecord, seedBase, Math.Max(nCteCols, 1), seedRecReg);
         b.AddOp3(Opcode.Insert, cteCursor, seedRecReg, cteRowidReg);
@@ -536,7 +549,6 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp2(Opcode.SCopy, cteRowidReg, frontierEndReg);
 
         int loopTop = b.MakeLabel();
-        int loopEnd = b.MakeLabel();
         b.ResolveLabel(loopTop);
         int loopTopPc = b.Vdbe.NOp;
 
@@ -555,8 +567,8 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < recCtx.Tables.Count; i++)
         {
             var (a, ti, _) = recCtx.Tables[i];
-            if (string.Equals(a, cte.Name, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(ti.Name, cte.Name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(a, cte.Name)
+                || SqlIdentifier.Equals(ti.Name, cte.Name))
             { recCtx.Tables[i] = (a, cteTi, cteCursor); replaced = true; break; }
         }
         if (!replaced)
@@ -570,13 +582,13 @@ internal static partial class PhysicalSelectCompiler
         {
             var rfi = recSel.From[i];
             if (rfi.TableName == null) continue;
-            if (string.Equals(rfi.TableName, cte.Name, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(rfi.Alias, cte.Name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(rfi.TableName, cte.Name)
+                || SqlIdentifier.Equals(rfi.Alias, cte.Name))
             {
 
                 string cteAlias = rfi.Alias ?? rfi.TableName;
                 bool aliasExists = recCtx.Tables.Exists(t =>
-                    string.Equals(t.Item1, cteAlias, StringComparison.OrdinalIgnoreCase));
+                    SqlIdentifier.Equals(t.Item1, cteAlias));
                 if (!aliasExists)
                     recCtx.Tables.Add((cteAlias, cteTi, cteCursor));
                 recJoinConds.Add(rfi.JoinOn);
@@ -591,7 +603,7 @@ internal static partial class PhysicalSelectCompiler
             int rRoot = rTbl?.RootPage > 0 ? rTbl.RootPage : 1;
             var rTi = rTbl ?? MetadataCompiler.MakeStubTable(rfi.TableName);
             recCtx.Tables.Add((rfi.Alias ?? rfi.TableName, rTi, rCur));
-            b.AddOp3(Opcode.OpenRead, rCur, rRoot, 0);
+            SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, rCur, rRoot, rTi);
             recExtraOpens.Add((rCur, rRoot));
             recJoinConds.Add(rfi.JoinOn);
             int rEnd = b.MakeLabel();
@@ -614,8 +626,8 @@ internal static partial class PhysicalSelectCompiler
         {
             var rfi = recSel.From.Count > i ? recSel.From[i] : null;
             if (recJoinConds[i] == null) continue;
-            if (rfi != null && (string.Equals(rfi.TableName, cte.Name, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(rfi.Alias, cte.Name, StringComparison.OrdinalIgnoreCase))) continue;
+            if (rfi != null && (SqlIdentifier.Equals(rfi.TableName, cte.Name)
+                || SqlIdentifier.Equals(rfi.Alias, cte.Name))) continue;
             int jcReg = recCtx.AllocTemp();
             ExprCompiler.Compile(recJoinConds[i]!, jcReg, recCtx);
             b.AddOp2(Opcode.IfNot, jcReg, recSkipL);
@@ -625,8 +637,8 @@ internal static partial class PhysicalSelectCompiler
         {
             var rfi = recSel.From.Count > i ? recSel.From[i] : null;
             if (recJoinConds[i] == null) continue;
-            if (rfi == null || (!string.Equals(rfi.TableName, cte.Name, StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(rfi.Alias, cte.Name, StringComparison.OrdinalIgnoreCase))) continue;
+            if (rfi == null || (!SqlIdentifier.Equals(rfi.TableName, cte.Name)
+                && !SqlIdentifier.Equals(rfi.Alias, cte.Name))) continue;
             int jcReg2 = recCtx.AllocTemp();
             ExprCompiler.Compile(recJoinConds[i]!, jcReg2, recCtx);
             b.AddOp2(Opcode.IfNot, jcReg2, recSkipL);
@@ -644,6 +656,8 @@ internal static partial class PhysicalSelectCompiler
             ExprCompiler.Compile(recCols[i].Expression!, recBase + i, recCtx);
 
         int recRecReg = recCtx.AllocTemp();
+        if (rowLimitReg >= 0)
+            b.AddOp3(Opcode.Ge, cteRowidReg, loopEnd, rowLimitReg);
         b.AddOp2(Opcode.AddImm, cteRowidReg, 1);
         b.AddOp3(Opcode.MakeRecord, recBase, Math.Max(nCteCols, 1), recRecReg);
         b.AddOp3(Opcode.Insert, cteCursor, recRecReg, cteRowidReg);
@@ -669,8 +683,8 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < ctx.Tables.Count; i++)
         {
             var (alias, ti, oldCursor) = ctx.Tables[i];
-            if (string.Equals(ti.Name, cte.Name, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(alias, cte.Name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(ti.Name, cte.Name)
+                || SqlIdentifier.Equals(alias, cte.Name))
             {
                 ctx.Tables[i] = (alias, cteTi, cteCursor);
                 for (int j = 0; j < cursorMap.Count; j++)

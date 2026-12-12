@@ -31,6 +31,7 @@ internal class ResultColumn
     public string? Alias;
     public bool IsStar;
     public string? TableStar;
+    public string? SourceName;
 }
 
 internal class FromItem

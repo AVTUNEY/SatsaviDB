@@ -6,41 +6,23 @@ namespace SatsaviDB;
 
 public sealed partial class SatsaviConnection
 {
-    /// <summary>
-    /// Initializes a new instance of the satsavi connection type.
-    /// </summary>
-    /// <remarks>
-    /// Construction does not perform I/O. Configure integrity verification,
-    /// resource limits, cache sizing, durability, and lock timing before
-    /// calling <see cref="Open"/> when they must govern database opening.
-    /// </remarks>
-    /// <exception cref="ArgumentNullException"><paramref name="connectionString"/> is null.</exception>
     public SatsaviConnection(string connectionString)
     {
         ArgumentNullException.ThrowIfNull(connectionString);
         ConnectionString = connectionString;
         ResourceLimits = new SatsaviResourceLimits(ClearQueryPlanCache);
         _executionMemory = new ExecutionMemoryBudget(ResourceLimits);
+        Schema.TempSchemaOwner = this;
+        SatsaviDB.Compiler.DatabaseSchema.TempSchemaFactory ??= CreateTempDatabaseFor;
     }
 
     private string ConnectionString { get; set; } = string.Empty;
 
-    /// <summary>
-    /// Gets is open.
-    /// </summary>
     public bool IsOpen => _open && !_disposed;
 
-    /// <summary>
-    /// Gets whether an ambiguous storage failure made this connection unsafe
-    /// for further database operations. Dispose and reopen a new connection.
-    /// </summary>
     public bool IsPoisoned => _poisonCause != null;
     internal BTree? Btree => _btree;
 
-    /// <summary>
-    /// Opens the requested resource.
-    /// </summary>
-    /// <remarks>This synchronous method is idempotent but cannot reopen a disposed connection.</remarks>
     public void Open()
     {
         SatsaviApiGuard.ThrowIfDisposed(_disposed, this);
@@ -51,6 +33,7 @@ public sealed partial class SatsaviConnection
         try
         {
             OpenStorage(dataSource);
+            Schema.MainFile = dataSource == ":memory:" ? "" : CanonicalFilePath.Resolve(dataSource);
 
             _btree?.SetCacheSize(_pageCacheSizePages);
             _open = true;
@@ -58,13 +41,14 @@ public sealed partial class SatsaviConnection
             {
                 _databaseEnvironment = DatabaseEnvironment.Acquire(dataSource);
                 _btree?.ConfigureWalGroupCommit(CommitWalGroup);
+                _btree?.ConfigureConnectionProbe(new ConnectionStorageProbe(this));
             }
             _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
             ValidateAndInitializeStorage(dataSource);
             if (_btree?.ReadSchemaCookie(out _observedSchemaCookie) != ResultCode.OK)
                 _observedSchemaCookie = 0;
-            LoadSchema();
-            LoadPersistedStatistics();
+            LoadSchemaAndStatistics();
+            ReportOpenRecovery();
             if (VerifyIntegrityOnOpen &&
                 !string.Equals(ExecuteScalar("PRAGMA integrity_check")?.ToString(), "ok",
                     StringComparison.OrdinalIgnoreCase))
@@ -110,6 +94,9 @@ public sealed partial class SatsaviConnection
         }
     }
 
+    private bool SharesDatabaseWithOtherConnections()
+        => _databaseEnvironment?.HasOtherConnections == true;
+
     private void OpenStorage(string dataSource)
     {
         if (dataSource == ":memory:")
@@ -151,6 +138,22 @@ public sealed partial class SatsaviConnection
 
     private void ValidateAndInitializeStorage(string dataSource)
     {
+        if (!TakeValidationLock(dataSource) || _btree == null)
+            return;
+        if (dataSource == ":memory:")
+        {
+            InitializeEmptyStorage(dataSource);
+            return;
+        }
+
+        _btree.ReleaseIdleReadSnapshot();
+        using IDisposable writerGate = AcquireWriterGate(dataSource);
+        if (TakeValidationLock(dataSource))
+            InitializeEmptyStorage(dataSource);
+    }
+
+    private bool TakeValidationLock(string dataSource)
+    {
         var headerRc = _btree?.Bt?.Pager?.SharedLock() ?? ResultCode.OK;
         if (headerRc != ResultCode.OK)
         {
@@ -162,10 +165,12 @@ public sealed partial class SatsaviConnection
         }
         int openedPageCount = 0;
         _btree?.Bt?.Pager?.PageCount(out openedPageCount);
-        if (openedPageCount != 0 || _btree == null)
-            return;
+        return openedPageCount == 0;
+    }
 
-        var initializeRc = _btree.BeginTrans(1, out _);
+    private void InitializeEmptyStorage(string dataSource)
+    {
+        var initializeRc = _btree!.BeginTrans(1, out _);
         if (initializeRc == ResultCode.OK)
             initializeRc = _btree.Commit();
         if (initializeRc != ResultCode.OK)
@@ -194,10 +199,8 @@ public sealed partial class SatsaviConnection
     {
         if (!_open) return;
         InvalidateFtsCaches();
-        // Closing is best-effort cleanup. Explicit Rollback() reports failures to
-        // the caller, while transaction disposal records and suppresses them so
-        // the remaining handles and process locks are still released.
         _currentTransaction?.Dispose();
+        CloseAttachedDatabases(simulateCrash: false);
         try
         {
             _writerOwnership?.Dispose();
@@ -233,6 +236,7 @@ public sealed partial class SatsaviConnection
     {
         if (!_open) return;
         InvalidateFtsCaches();
+        CloseAttachedDatabases(simulateCrash: true);
         _databaseEnvironment?.SimulateCrashClose();
         _writerOwnership?.Dispose();
         _writerOwnership = null;
@@ -245,9 +249,6 @@ public sealed partial class SatsaviConnection
         _databaseEnvironment = null;
     }
 
-    /// <summary>
-    /// Releases the resources used by this instance.
-    /// </summary>
     public void Dispose()
     {
         if (_disposed) return;
@@ -284,5 +285,14 @@ public sealed partial class SatsaviConnection
             if (!string.IsNullOrEmpty(directory)) Directory.Delete(directory);
         }
         catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception)) { }
+    }
+
+    private void ReportOpenRecovery()
+    {
+        long recoveries = _btree?.Bt?.Pager?.OperationalMetrics().Recoveries ?? 0;
+        if (recoveries > 0)
+            ReportDiagnostic(SatsaviDiagnosticKind.Recovery,
+                $"Rolled back {recoveries} interrupted transaction(s) from a hot journal while opening.",
+                operation: "open");
     }
 }

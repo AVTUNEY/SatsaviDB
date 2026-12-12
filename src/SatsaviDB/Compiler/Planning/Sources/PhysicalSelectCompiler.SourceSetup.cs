@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Infrastructure.Caching;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private sealed class PhysicalSourceSetup
@@ -27,7 +27,7 @@ internal static partial class PhysicalSelectCompiler
     {
         var setup = new PhysicalSourceSetup();
 
-        var cteNameSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cteNameSet = new HashSet<string>(SqlIdentifier.Comparer);
         if (sel.Ctes != null)
             foreach (var cte in sel.Ctes) cteNameSet.Add(cte.Name);
 
@@ -62,7 +62,7 @@ internal static partial class PhysicalSelectCompiler
                 if (!isCte && table != null && table.IsView && !string.IsNullOrEmpty(table.ViewSql))
                 {
                     var viewSelect = new Parser(table.ViewSql, pool).ParseSelect();
-                    var subTi = MetadataCompiler.MakeSubSelectTableInfo(alias, viewSelect);
+                    var subTi = MetadataCompiler.MakeSubSelectTableInfo(alias, viewSelect, null, schema);
                     ctx.Tables.Add((alias, subTi, cursor));
                     int endLabel = b.MakeLabel();
                     setup.CursorMap.Add((cursor, endLabel));
@@ -86,7 +86,7 @@ internal static partial class PhysicalSelectCompiler
             {
                 int cursor = cursorCount++;
 
-                var subTi = MetadataCompiler.MakeSubSelectTableInfo(fromItem.Alias ?? "__sub", fromItem.SubSelect);
+                var subTi = MetadataCompiler.MakeSubSelectTableInfo(fromItem.Alias ?? "__sub", fromItem.SubSelect, null, schema, sel.Ctes);
                 ctx.Tables.Add((fromItem.Alias, subTi, cursor));
                 int endLabel = b.MakeLabel();
                 setup.CursorMap.Add((cursor, endLabel));

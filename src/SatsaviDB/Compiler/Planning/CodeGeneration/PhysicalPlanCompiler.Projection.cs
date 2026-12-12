@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -64,7 +65,7 @@ internal static partial class PhysicalPlanCompiler
                 if (column.Expression == null)
                     continue;
 
-                if (string.Equals(orderSql, StatementSerializer.ExprToSql(column.Expression), StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(orderSql, StatementSerializer.ExprToSql(column.Expression)))
                 {
                     matched = true;
                     break;
@@ -92,7 +93,7 @@ internal static partial class PhysicalPlanCompiler
                 return false;
         }
 
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (index.ColumnIndexes.Count < projectedColumns.Count)
                 continue;
@@ -111,6 +112,21 @@ internal static partial class PhysicalPlanCompiler
                 return true;
         }
 
+        return false;
+    }
+
+    private static bool HasOrdinalOverStar(Select select)
+    {
+        if (select.OrderBy == null)
+            return false;
+        bool hasStar = false;
+        foreach (var column in select.Columns)
+            hasStar |= column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star;
+        if (!hasStar)
+            return false;
+        foreach (var item in select.OrderBy)
+            if (item.Expr.Kind == ExprKind.Lit_Int)
+                return true;
         return false;
     }
 
@@ -155,7 +171,7 @@ internal static partial class PhysicalPlanCompiler
         foreach (var column in columns)
         {
             if (column.Alias != null &&
-                string.Equals(column.Alias, expression.Name, StringComparison.OrdinalIgnoreCase) &&
+                SqlIdentifier.Equals(column.Alias, expression.Name) &&
                 column.Expression != null)
             {
                 return column.Expression;
@@ -198,8 +214,8 @@ internal static partial class PhysicalPlanCompiler
         if (expression.Kind == ExprKind.Rowid)
         {
             if (expression.TableName != null &&
-                !string.Equals(expression.TableName, from.Alias ?? from.TableName, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(expression.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                !SqlIdentifier.Equals(expression.TableName, from.Alias ?? from.TableName) &&
+                !SqlIdentifier.Equals(expression.TableName, table.Name))
             {
                 return false;
             }
@@ -211,8 +227,8 @@ internal static partial class PhysicalPlanCompiler
                 return false;
 
             if (expression.TableName != null &&
-                !string.Equals(expression.TableName, from.Alias ?? from.TableName, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(expression.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                !SqlIdentifier.Equals(expression.TableName, from.Alias ?? from.TableName) &&
+                !SqlIdentifier.Equals(expression.TableName, table.Name))
             {
                 return false;
             }
@@ -256,8 +272,8 @@ internal static partial class PhysicalPlanCompiler
                 expandedStar = true;
                 var tableStar = column.TableStar ?? column.Expression?.TableName;
                 if (!string.IsNullOrEmpty(tableStar) &&
-                    !string.Equals(tableStar, from.Alias ?? from.TableName, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(tableStar, table.Name, StringComparison.OrdinalIgnoreCase))
+                    !SqlIdentifier.Equals(tableStar, from.Alias ?? from.TableName) &&
+                    !SqlIdentifier.Equals(tableStar, table.Name))
                 {
                     return false;
                 }
@@ -305,8 +321,8 @@ internal static partial class PhysicalPlanCompiler
             }
 
             if (column.Expression.TableName != null &&
-                !string.Equals(column.Expression.TableName, from.Alias ?? from.TableName, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(column.Expression.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                !SqlIdentifier.Equals(column.Expression.TableName, from.Alias ?? from.TableName) &&
+                !SqlIdentifier.Equals(column.Expression.TableName, table.Name))
             {
                 return false;
             }
@@ -330,9 +346,9 @@ internal static partial class PhysicalPlanCompiler
 
     private static bool IsRowidAlias(string name, TableInfo table)
         => !table.WithoutRowid &&
-           (string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(name, "_rowid_", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(name, "oid", StringComparison.OrdinalIgnoreCase));
+           (SqlIdentifier.Equals(name, "rowid") ||
+            SqlIdentifier.Equals(name, "_rowid_") ||
+            SqlIdentifier.Equals(name, "oid"));
 
     private static Select CopySelectWithColumns(Select select, List<ResultColumn> columns)
         => new()

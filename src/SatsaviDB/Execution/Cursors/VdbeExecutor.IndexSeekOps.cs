@@ -30,7 +30,7 @@ internal sealed partial class VdbeExecutor
             _frame.SearchKeyBuffer[0] = key;
             int position = cursor.IndexData.FindFirstGE(_frame.SearchKeyBuffer, 1);
             if (position < cursor.IndexData.Entries.Count &&
-                IndexInfo.CompareKeys(cursor.IndexData.Entries[position].Keys,
+                cursor.IndexData.CompareKeys(cursor.IndexData.Entries[position].Keys,
                     _frame.SearchKeyBuffer, 1) == 0)
             {
                 cursor.IndexReadIdx = position;
@@ -40,6 +40,90 @@ internal sealed partial class VdbeExecutor
         }
 
         return !found;
+    }
+
+    private static bool TryRowidLowerBound(in Mem key, ref bool strict, out long rid)
+    {
+        rid = key.I;
+        if ((key.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            return true;
+        if (!TryRowidBoundValue(in key, out long integer, out double real, out bool isInteger))
+            return false;
+        if (isInteger)
+        {
+            rid = integer;
+            return true;
+        }
+        if (double.IsNaN(real) || real >= 9223372036854775808.0)
+            return false;
+        if (real < -9223372036854775808.0)
+        {
+            rid = long.MinValue;
+            strict = false;
+            return true;
+        }
+        double floor = Math.Floor(real);
+        rid = (long)floor;
+        if (floor != real)
+            strict = true;
+        return true;
+    }
+
+    private static bool TryRowidUpperBound(in Mem key, ref bool strict, out long rid)
+    {
+        rid = key.I;
+        if ((key.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            return true;
+        if ((key.Flags & MemFlags.Null) != 0)
+            return false;
+        if (!TryRowidBoundValue(in key, out long integer, out double real, out bool isInteger))
+        {
+            rid = long.MaxValue;
+            strict = false;
+            return true;
+        }
+        if (isInteger)
+        {
+            rid = integer;
+            return true;
+        }
+        if (double.IsNaN(real) || real < -9223372036854775808.0)
+            return false;
+        if (real >= 9223372036854775808.0)
+        {
+            rid = long.MaxValue;
+            strict = false;
+            return true;
+        }
+        double floor = Math.Floor(real);
+        rid = (long)floor;
+        if (floor != real)
+            strict = false;
+        return true;
+    }
+
+    private static bool TryRowidBoundValue(in Mem key, out long integer, out double real, out bool isInteger)
+    {
+        integer = 0;
+        real = 0;
+        isInteger = false;
+        if ((key.Flags & MemFlags.Real) != 0)
+        {
+            real = key.R;
+            return true;
+        }
+        if ((key.Flags & MemFlags.Str) == 0 || (key.Flags & MemFlags.Blob) != 0 || key.Z == null)
+            return false;
+        switch (Functions.SqlNumericText.ClassifyText(key.Z.AsSpan(0, key.N), out integer, out real))
+        {
+            case Functions.SqlNumericKind.Integer:
+                isInteger = true;
+                return true;
+            case Functions.SqlNumericKind.Real:
+                return true;
+            default:
+                return false;
+        }
     }
 
     private bool ExecuteSeekGreaterOrEqual(in VdbeOp op, Mem[] aMem)
@@ -54,12 +138,12 @@ internal sealed partial class VdbeExecutor
                 (aMem[op.P3 + 1].Flags & MemFlags.Int) != 0 &&
                 !cur!.NativeCompositeMaterializationAttempted &&
                 ++cur.NativeCompositeSeekCount >= 32 &&
-                _v.Btree != null &&
+                cur.PBtCursor?.Pbtree is { } indexBtree &&
                 cur.IndexData != null)
             {
                 cur.NativeCompositeMaterializationAttempted = true;
                 var loadRc = PersistentIndexStore.LoadBounded(
-                    _v.Btree, cur.IndexData, 1024, out bool loaded);
+                    indexBtree, cur.IndexData, 1024, out bool loaded);
                 if (loadRc != ResultCode.OK)
                 {
                     _v.ZErrMsg = $"persistent index materialization failed: {loadRc}";
@@ -88,7 +172,7 @@ internal sealed partial class VdbeExecutor
                     !cur.NullRow &&
                     cur.IndexReadIdx >= 0 &&
                     cur.IndexReadIdx < cur.IndexData.Entries.Count &&
-                    IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3]) == 0)
+                    cur.IndexData.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3]) == 0)
                 {
                 }
                 else
@@ -128,8 +212,13 @@ internal sealed partial class VdbeExecutor
             }
 
             if (cur?.PBtCursor == null) break;
-            long rid = IntVal(aMem[op.P3]);
-            var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: false, out bool found);
+            bool strictLower = false;
+            if (!TryRowidLowerBound(in aMem[op.P3], ref strictLower, out long rid))
+            {
+                cur.NullRow = true;
+                return true;
+            }
+            var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictLower, out bool found);
             if (rc2 != ResultCode.OK || !found)
             {
                 cur.NullRow = true;
@@ -181,8 +270,13 @@ internal sealed partial class VdbeExecutor
             }
 
             if (cur?.PBtCursor == null) break;
-            long rid = IntVal(aMem[op.P3]);
-            var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: true, out bool found);
+            bool strictLower = true;
+            if (!TryRowidLowerBound(in aMem[op.P3], ref strictLower, out long rid))
+            {
+                cur.NullRow = true;
+                return true;
+            }
+            var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictLower, out bool found);
             if (rc2 != ResultCode.OK || !found)
             {
                 cur.NullRow = true;
@@ -256,8 +350,8 @@ internal sealed partial class VdbeExecutor
             else
             {
                 int cmp = nCols == 1
-                    ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                    : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
+                    ? cur.IndexData.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
+                    : cur.IndexData.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
                 if (cmp > 0)
                 {
                     return true;
@@ -300,8 +394,8 @@ internal sealed partial class VdbeExecutor
 
             int nCols = op.P4.I;
             int cmp = nCols == 1
-                ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
+                ? cur.IndexData.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
+                : cur.IndexData.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
             if (cmp >= 0)
             {
                 return true;
@@ -343,8 +437,8 @@ internal sealed partial class VdbeExecutor
 
             int nCols = op.P4.I;
             int cmp = nCols == 1
-                ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
+                ? cur.IndexData.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
+                : cur.IndexData.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
             if (cmp < 0)
             {
                 return true;
@@ -386,8 +480,8 @@ internal sealed partial class VdbeExecutor
 
             int nCols = op.P4.I;
             int cmp = nCols == 1
-                ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
+                ? cur.IndexData.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
+                : cur.IndexData.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
             if (cmp <= 0)
             {
                 return true;
@@ -500,22 +594,21 @@ internal sealed partial class VdbeExecutor
             {
                 var conflictRc = PersistentIndexStore.HasPrefixConflict(
                     cur!.PBtCursor!, cur.IndexData, aMem.AsSpan(op.P3, nCols),
-                    long.MinValue, out bool nativeConflict);
+                    long.MinValue, out bool nativeConflict, out long conflictingRowid);
                 if (conflictRc != ResultCode.OK)
-                {
-                    _v.ZErrMsg = $"persistent index conflict probe failed: {conflictRc}";
-                    _v.Rc = (int)conflictRc;
-                    _v.EVdbeState = VdbeState.Halt;
-                    return true;
-                }
+                    throw new SatsaviException($"persistent index conflict probe failed: {conflictRc}", conflictRc);
+                if (nativeConflict && (op.P5 & VdbeOpFlags.IdxConflictStoresRowid) != 0)
+                    aMem[op.P3 + nCols].SetInt64(conflictingRowid);
                 return nativeConflict;
             }
             int chkPos = cur.IndexData.FindFirstGE(keys, nCols);
             if (chkPos < cur.IndexData.Entries.Count)
             {
                 var existing = cur.IndexData.Entries[chkPos];
-                if (IndexInfo.CompareKeys(existing.Keys, keys, nCols) == 0)
+                if (cur.IndexData.CompareKeys(existing.Keys, keys, nCols) == 0)
                 {
+                    if ((op.P5 & VdbeOpFlags.IdxConflictStoresRowid) != 0)
+                        aMem[op.P3 + nCols].SetInt64(existing.Rowid);
                     return true;
                 }
             }
@@ -563,8 +656,13 @@ internal sealed partial class VdbeExecutor
             {
                 if (cur?.PBtCursor == null) break;
 
-                long rid = IntVal(aMem[op.P3]);
-                var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: true, out bool foundHigher);
+                bool strictUpper = false;
+                if (!TryRowidUpperBound(in aMem[op.P3], ref strictUpper, out long rid))
+                {
+                    cur.NullRow = true;
+                    return true;
+                }
+                var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: !strictUpper, out bool foundHigher);
                 bool found = false;
                 if (rc2 == ResultCode.OK)
                 {
@@ -646,8 +744,13 @@ internal sealed partial class VdbeExecutor
             {
                 if (cur?.PBtCursor == null) break;
 
-                long rid = IntVal(aMem[op.P3]);
-                var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: false, out bool foundGreaterOrEqual);
+                bool strictUpper = true;
+                if (!TryRowidUpperBound(in aMem[op.P3], ref strictUpper, out long rid))
+                {
+                    cur.NullRow = true;
+                    return true;
+                }
+                var rc2 = cur.PBtCursor.TableSeekLowerBound(rid, strictGreater: !strictUpper, out bool foundGreaterOrEqual);
                 bool found = false;
                 if (rc2 == ResultCode.OK)
                 {

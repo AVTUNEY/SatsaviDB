@@ -15,21 +15,29 @@ internal sealed partial class VdbeExecutor
         "wal"
     ];
 
-    private void ExecuteClear(in VdbeOp op, Mem[] registers)
+    private bool ExecuteClear(in VdbeOp op, Mem[] registers)
     {
-        if (_v.Btree == null)
-            return;
+        if (!TryResolveDatabaseBtree(op.P4.Z, write: true, out BTree? btree))
+            return false;
+        if (btree == null)
+            return true;
 
-        _v.Btree.ClearTable((uint)op.P1, out long deletedCount);
+        btree.ClearTable((uint)op.P1, out long deletedCount);
+        if (op.P3 == 0)
+            return true;
+        _v.NChange += deletedCount;
         if (op.P3 > 0)
             registers[op.P3].SetInt64(IntVal(registers[op.P3]) + deletedCount);
-        _v.NChange += deletedCount;
+        return true;
     }
 
-    private void ExecuteDestroy(in VdbeOp op, Mem[] registers)
+    private bool ExecuteDestroy(in VdbeOp op, Mem[] registers)
     {
-        _v.Btree?.DropTable((uint)op.P1, out _);
+        if (!TryResolveDatabaseBtree(op.P4.Z, write: true, out BTree? btree))
+            return false;
+        btree?.DropTable((uint)op.P1, out _);
         registers[op.P2].SetInt64(0);
+        return true;
     }
 
     private void ExecuteCheckpoint(in VdbeOp op, Mem[] registers)
@@ -51,14 +59,26 @@ internal sealed partial class VdbeExecutor
         registers[op.P1 + 2].SetInt64(checkpointedFrames);
     }
 
+    private static SatsaviException JournalModeChangeFailure(ResultCode rc, bool leavingWal)
+    {
+        string message = rc switch
+        {
+            ResultCode.Busy => "database is locked",
+            ResultCode.Error when leavingWal => "cannot change out of wal mode from within a transaction",
+            _ => $"failed to set journal mode: {rc}",
+        };
+        return new SatsaviException(message, rc);
+    }
+
     private void ExecuteJournalMode(in VdbeOp op, Mem[] registers)
     {
         int actualMode = _v.Btree?.GetJournalMode() ?? 0;
         if (op.P3 >= 0 && op.P3 < s_journalModeNames.Length && _v.Btree != null)
         {
+            bool leavingWal = actualMode == (int)JournalMode.Wal && op.P3 != (int)JournalMode.Wal;
             var rc = _v.Btree.SetJournalMode(op.P3, out actualMode);
             if (rc != ResultCode.OK)
-                throw new SatsaviException($"failed to set journal mode: {rc}");
+                throw JournalModeChangeFailure(rc, leavingWal);
         }
 
         string mode = actualMode >= 0 && actualMode < s_journalModeNames.Length

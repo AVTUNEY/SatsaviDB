@@ -3,6 +3,8 @@ namespace SatsaviDB.Compiler;
 internal abstract class Statement
 {
     public string? OriginalSql;
+    public int VariableCount;
+    public bool HasSchemaQualifiedColumns;
 }
 
 internal enum ConflictClause { None, Rollback, Abort, Fail, Ignore, Replace }

@@ -4,10 +4,24 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
+    internal static string?[]? GroupKeyCollations(IReadOnlyList<Expr> groupBy, CompileContext ctx)
+    {
+        string?[]? collations = null;
+        for (int i = 0; i < groupBy.Count; i++)
+        {
+            string? collation = ExprCompiler.GetOrderByCollation(groupBy[i], ctx);
+            if (IndexInfo.IsBinaryCollation(collation))
+                continue;
+            collations ??= new string?[groupBy.Count];
+            collations[i] = collation!.ToUpperInvariant();
+        }
+        return collations;
+    }
+
     private static GroupedAggregateExecutionState SetupGroupedAggregateExecutionState(
+        string?[]? groupKeyCollations,
         bool useJoinHashAgg,
         bool isOuterKeyStreamingGroupBy,
         int nGroupBy,
@@ -44,7 +58,7 @@ internal static partial class PhysicalSelectCompiler
                 state.GroupSorterCursor,
                 nGroupBy,
                 0,
-                new P4Union { Ai = new int[nGroupBy] },
+                new P4Union { Ai = new int[nGroupBy], P = groupKeyCollations },
                 P4Type.IntArray);
             state.GroupSortBase = ctx.AllocTemp(Math.Max(totalSorterCols, 1));
         }
@@ -379,13 +393,14 @@ internal static partial class PhysicalSelectCompiler
 
         EmitGroupedAggregateOuterAccessStart(startup.OuterAccess, cursorMap, ctx, b);
         startup.LoopTops.Add(b.Vdbe.NOp);
-        EmitGroupedAggregateOuterAccessCurrentRow(startup.OuterAccess, cursorMap, startup.SkipLabel, ctx, b);
+        EmitGroupedAggregateOuterAccessCurrentRow(startup.OuterAccess, cursorMap, startup.OuterAdvanceLabel, ctx, b);
         var outerCoveredColumnRegs = startup.OuterAccess.CoveredColumnRegs;
 
         if (startup.IsOuterKeyStreamingGroupBy)
         {
             foreach (var (ci, _, _, _, _) in startup.AggInfoList)
                 b.AddOp2(Opcode.Null, 0, startup.ResultBase + ci);
+            b.AddOp2(Opcode.Integer, 0, startup.StreamingGroupRowsReg);
         }
 
         if (startup.EarlyWhere != null)
@@ -395,68 +410,7 @@ internal static partial class PhysicalSelectCompiler
                 ExprCompiler.CompileWithColumnCache(startup.EarlyWhere, earlyCondReg, ctx, outerCoveredColumnRegs);
             else
                 ExprCompiler.Compile(startup.EarlyWhere, earlyCondReg, ctx);
-            b.AddOp2(Opcode.IfNot, earlyCondReg, startup.SkipLabel);
-        }
-
-        for (int i = 1; i < cursorMap.Count; i++)
-        {
-            if (startup.MatchedRegs[i] >= 0)
-                b.AddOp2(Opcode.Integer, 0, startup.MatchedRegs[i]);
-
-            if (startup.TvfJoinInfo.TryGetValue(cursorMap[i].cursor, out var tvf))
-            {
-                for (int ai = 0; ai < tvf.args.Count; ai++)
-                    ExprCompiler.Compile(tvf.args[ai], tvf.argReg + ai, ctx);
-                if (tvf.args.Count == 0)
-                    b.AddOp2(Opcode.Null, 0, tvf.argReg);
-                b.AddOp4Str(Opcode.TvfOpen, cursorMap[i].cursor, tvf.argReg, tvf.args.Count, tvf.funcName);
-            }
-
-            if (startup.RowidProbeExpr[i] != null)
-            {
-                startup.LoopTops.Add(-1);
-            }
-            else if (startup.IndexProbe[i] != null)
-            {
-                CompileIndexProbeKey(startup.IndexProbe[i]!.Value, startup.IdxProbeKeyReg[i], ctx,
-                    outerCoveredColumnRegs);
-                if (startup.MatchedRegs[i] >= 0)
-                {
-                    for (int keyCol = 0; keyCol < startup.IdxProbeKeyCols[i]; keyCol++)
-                        b.AddOp2(Opcode.IsNull, startup.IdxProbeKeyReg[i] + keyCol, cursorMap[i].endLabel);
-                }
-
-                b.AddOp4Int(Opcode.SeekGE, startup.IdxProbeCursor[i], cursorMap[i].endLabel,
-                    startup.IdxProbeKeyReg[i], startup.IdxProbeKeyCols[i]);
-                startup.LoopTops.Add(b.Vdbe.NOp);
-            }
-            else if (startup.HashJoinKey[i] != null)
-            {
-                startup.HashJoinMatchReg[i] = ctx.AllocTemp();
-                int probeKeyReg = ctx.AllocTemp();
-                if (outerCoveredColumnRegs != null)
-                    ExprCompiler.CompileWithColumnCache(startup.HashJoinKey[i]!.Value.OuterKey, probeKeyReg, ctx,
-                        outerCoveredColumnRegs);
-                else
-                    ExprCompiler.Compile(startup.HashJoinKey[i]!.Value.OuterKey, probeKeyReg, ctx);
-                b.AddOp3(Opcode.ProbeHashTable, startup.HashJoinHtId[i], probeKeyReg, startup.HashJoinMatchReg[i]);
-                if (startup.MatchedRegs[i] >= 0)
-                {
-                    startup.HashJoinNoMatchLabel[i] = b.MakeLabel();
-                    b.AddOp2(Opcode.IfNot, startup.HashJoinMatchReg[i], startup.HashJoinNoMatchLabel[i]);
-                }
-                else
-                {
-                    b.AddOp2(Opcode.IfNot, startup.HashJoinMatchReg[i], cursorMap[i].endLabel);
-                }
-
-                startup.LoopTops.Add(-2);
-            }
-            else
-            {
-                b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, cursorMap[i].endLabel);
-                startup.LoopTops.Add(b.Vdbe.NOp);
-            }
+            b.AddOp2(Opcode.IfNot, earlyCondReg, startup.OuterAdvanceLabel);
         }
 
         return outerCoveredColumnRegs;

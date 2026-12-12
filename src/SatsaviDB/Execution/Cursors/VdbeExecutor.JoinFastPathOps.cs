@@ -85,6 +85,7 @@ internal sealed partial class VdbeExecutor
 
         if (copyOuter.Opcode != Opcode.SCopy ||
             readInner.Opcode is not (Opcode.Column or Opcode.FastColumn) ||
+            readInner.P4Type == P4Type.Mem ||
             readInner.P1 != innerCursor ||
             result.Opcode != Opcode.ResultRow ||
             result.P2 != 2 ||

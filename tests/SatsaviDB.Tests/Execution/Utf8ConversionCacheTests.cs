@@ -9,7 +9,6 @@ public sealed class Utf8ConversionCacheTests
     [Fact]
     public void HashCollision_DoesNotReturnWrongText()
     {
-        // These have the same polynomial hash used by the cache.
         byte[] first = Encoding.UTF8.GetBytes("Aa");
         byte[] collision = Encoding.UTF8.GetBytes("BB");
         var cache = new Utf8ConversionCache();

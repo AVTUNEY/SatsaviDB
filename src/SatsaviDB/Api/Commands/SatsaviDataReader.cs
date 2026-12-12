@@ -5,18 +5,6 @@ using System.Runtime.CompilerServices;
 
 namespace SatsaviDB;
 
-/// <summary>
-/// Provides forward-only, synchronous access to rows produced by a command.
-/// </summary>
-/// <remarks>
-/// Call <see cref="Read"/> before accessing values. A current row exists only
-/// after <see cref="Read"/> returns <see langword="true"/> and ends when it is
-/// called again. Typed getters and span-based blob reads are the
-/// allocation-conscious path. <see cref="GetValue"/>, <see cref="GetBlob"/>,
-/// <see cref="Rows"/>, and <see cref="GetSchemaTable"/> may materialize or box
-/// values and allocate. Dispose the reader before reusing its command or
-/// connection for another operation.
-/// </remarks>
 public sealed class SatsaviDataReader : IDisposable
 {
     private SatsaviStatement _stmt;
@@ -58,11 +46,6 @@ public sealed class SatsaviDataReader : IDisposable
         Advance();
     }
 
-    /// <summary>
-    /// Advances the reader to the next row.
-    /// </summary>
-    /// <returns><see langword="true"/> when a row is available; otherwise <see langword="false"/>.</returns>
-    /// <exception cref="InvalidOperationException">The reader is closed.</exception>
     public bool Read()
     {
         SatsaviApiGuard.ThrowIfReaderClosed(_open);
@@ -110,10 +93,13 @@ public sealed class SatsaviDataReader : IDisposable
         if (result == StepResult.Error)
         {
             _done = true;
-            throw new SatsaviException(
+            var error = new SatsaviException(
                 _stmt.ErrMsg ?? "Error executing statement.",
                 _stmt.ErrorCode,
                 _stmt.ExtendedErrorCode);
+            ClearCachedReferences();
+            ReleaseOperation();
+            throw error;
         }
         _hasRow = result == StepResult.Row;
         if (!_hasRow)
@@ -125,14 +111,8 @@ public sealed class SatsaviDataReader : IDisposable
         else InvalidateRowCaches();
     }
 
-    /// <summary>
-    /// Gets field count.
-    /// </summary>
     public int FieldCount => _fieldCount;
 
-    /// <summary>
-    /// Gets name.
-    /// </summary>
     public string GetName(int ordinal)
     {
         SatsaviApiGuard.ValidateReaderOrdinal(_open, ordinal, _fieldCount);
@@ -148,22 +128,19 @@ public sealed class SatsaviDataReader : IDisposable
         return cached;
     }
 
-    /// <summary>
-    /// Gets ordinal.
-    /// </summary>
     public int GetOrdinal(string name)
     {
         ArgumentNullException.ThrowIfNull(name);
         SatsaviApiGuard.ThrowIfReaderClosed(_open);
+        for (int i = 0; i < _fieldCount; i++)
+            if (string.Equals(GetName(i), name, StringComparison.Ordinal))
+                return i;
         for (int i = 0; i < _fieldCount; i++)
             if (string.Equals(GetName(i), name, StringComparison.OrdinalIgnoreCase))
                 return i;
         throw new IndexOutOfRangeException($"Column '{name}' not found.");
     }
 
-    /// <summary>
-    /// Gets data type name.
-    /// </summary>
     public string GetDataTypeName(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
@@ -177,28 +154,18 @@ public sealed class SatsaviDataReader : IDisposable
         };
     }
 
-    /// <summary>
-    /// Performs the is dbnull operation.
-    /// </summary>
     public bool IsDBNull(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
         return _stmt.GetColumnType(ordinal) == ColumnType.Null;
     }
 
-    /// <summary>
-    /// Gets column type.
-    /// </summary>
     public ColumnType GetColumnType(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
         return _stmt.GetColumnType(ordinal);
     }
 
-    /// <summary>
-    /// Gets the boxed or materialized value at the specified ordinal.
-    /// </summary>
-    /// <remarks>This convenience API may allocate. Prefer typed getters for repeated reads.</remarks>
     public object? GetValue(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
@@ -213,33 +180,21 @@ public sealed class SatsaviDataReader : IDisposable
         return value;
     }
 
-    /// <summary>
-    /// Gets int64.
-    /// </summary>
     public long GetInt64(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
         return _stmt.ColumnInt64(ordinal);
     }
-    /// <summary>
-    /// Gets int32.
-    /// </summary>
     public int GetInt32(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
         return _stmt.ColumnInt(ordinal);
     }
-    /// <summary>
-    /// Gets double.
-    /// </summary>
     public double GetDouble(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
         return _stmt.ColumnDouble(ordinal);
     }
-    /// <summary>
-    /// Gets string.
-    /// </summary>
     public string? GetString(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
@@ -253,35 +208,18 @@ public sealed class SatsaviDataReader : IDisposable
 
         return result;
     }
-    /// <summary>
-    /// Gets the current value as a zero-copy UTF-8 span.
-    /// </summary>
-    /// <remarks>
-    /// The returned span is valid only until the next call to <see cref="Read"/>,
-    /// until this reader is disposed, or until its command is executed again.
-    /// Copy it when the bytes must outlive the current row.
-    /// </remarks>
     public ReadOnlySpan<byte> GetUtf8Span(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
         return _stmt.ColumnUtf8Span(ordinal);
     }
-    /// <summary>
-    /// Gets the UTF-8 byte length of the current value.
-    /// </summary>
     public int GetUtf8ByteCount(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
         return _stmt.ColumnUtf8Span(ordinal).Length;
     }
-    /// <summary>
-    /// Copies the current value's UTF-8 bytes into caller-provided storage.
-    /// </summary>
     public int GetUtf8Bytes(int ordinal, Span<byte> destination)
         => GetUtf8Bytes(ordinal, 0, destination);
-    /// <summary>
-    /// Copies the current value's UTF-8 bytes from an offset into caller-provided storage.
-    /// </summary>
     public int GetUtf8Bytes(int ordinal, int sourceOffset, Span<byte> destination)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(sourceOffset);
@@ -293,70 +231,40 @@ public sealed class SatsaviDataReader : IDisposable
         source.Slice(sourceOffset, count).CopyTo(destination);
         return count;
     }
-    /// <summary>
-    /// Gets a newly materialized blob value.
-    /// </summary>
-    /// <remarks>Use <see cref="GetBytes(int, Span{byte})"/> to read into caller-owned storage without allocating.</remarks>
     public byte[]? GetBlob(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
         return _stmt.ColumnBlob(ordinal);
     }
-    /// <summary>
-    /// Gets blob length.
-    /// </summary>
     public int GetBlobLength(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
         return _stmt.ColumnBytes(ordinal);
     }
-    /// <summary>
-    /// Copies the current blob value into caller-provided storage.
-    /// </summary>
-    /// <remarks>The steady-state operation does not allocate managed memory.</remarks>
     public int GetBytes(int ordinal, Span<byte> destination)
     {
         ValidateValueOrdinal(ordinal);
         return _stmt.CopyColumnBytes(ordinal, 0, destination);
     }
-    /// <summary>
-    /// Copies the current blob value from an offset into caller-provided storage.
-    /// </summary>
-    /// <remarks>The steady-state operation does not allocate managed memory.</remarks>
     public int GetBytes(int ordinal, int sourceOffset, Span<byte> destination)
     {
         ValidateValueOrdinal(ordinal);
         return _stmt.CopyColumnBytes(ordinal, sourceOffset, destination);
     }
-    /// <summary>
-    /// Gets boolean.
-    /// </summary>
     public bool GetBoolean(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
         return _stmt.ColumnInt64(ordinal) != 0;
     }
-    /// <summary>
-    /// Gets float.
-    /// </summary>
     public float GetFloat(int ordinal)
     {
         ValidateValueOrdinal(ordinal);
         return (float)_stmt.ColumnDouble(ordinal);
     }
 
-    /// <summary>
-    /// Gets indexed value.
-    /// </summary>
     public object? this[int ordinal] => GetValue(ordinal);
-    /// <summary>
-    /// Gets indexed value.
-    /// </summary>
     public object? this[string name] => GetValue(GetOrdinal(name));
 
-    /// <summary>
-    /// Gets values.
-    /// </summary>
     public int GetValues(object?[] values)
     {
         ArgumentNullException.ThrowIfNull(values);
@@ -368,19 +276,9 @@ public sealed class SatsaviDataReader : IDisposable
         return n;
     }
 
-    /// <summary>
-    /// Gets has rows.
-    /// </summary>
     public bool HasRows => !_done || _hasRow;
-    /// <summary>
-    /// Gets is closed.
-    /// </summary>
     public bool IsClosed => !_open;
 
-    /// <summary>
-    /// Enumerates the remaining rows as materialized dictionaries.
-    /// </summary>
-    /// <remarks>Each yielded row allocates a dictionary and may box or materialize its values.</remarks>
     public IEnumerable<Dictionary<string, object?>> Rows()
     {
         while (Read())
@@ -392,9 +290,6 @@ public sealed class SatsaviDataReader : IDisposable
         }
     }
 
-    /// <summary>
-    /// Releases the resources used by this instance.
-    /// </summary>
     public void Dispose()
     {
         if (!_open) return;
@@ -473,14 +368,6 @@ public sealed class SatsaviDataReader : IDisposable
             Array.Clear(_valueCache);
     }
 
-    /// <summary>
-    /// Materializes schema metadata in a new data table.
-    /// </summary>
-    /// <remarks>
-    /// This method allocates a <see cref="DataTable"/> and its rows. The
-    /// framework DataTable implementation uses reflection-based metadata and is
-    /// therefore not supported in trimmed or NativeAOT applications.
-    /// </remarks>
     [RequiresUnreferencedCode(
         "DataTable schema materialization uses reflection-based framework metadata.")]
     [RequiresDynamicCode(

@@ -8,8 +8,10 @@ internal sealed partial class Parser
 {
     private static readonly SatsaviResourceLimits s_defaultLimits = new();
     private readonly Tokenizer _tok;
+    private readonly string _sql;
     private readonly SatsaviResourceLimits _limits;
     private int _varCounter;
+    private Dictionary<string, int>? _namedVariables;
     private int _parseDepth;
 
     public Parser(string sql, StringInterningPool? pool = null,
@@ -20,6 +22,7 @@ internal sealed partial class Parser
         sql ??= string.Empty;
         if (sql.Length > _limits.MaxSqlLength)
             throw LimitExceeded($"SQL text exceeds the maximum length of {_limits.MaxSqlLength} characters.");
+        _sql = sql;
         _tok = new Tokenizer(sql, pool);
     }
 
@@ -50,11 +53,34 @@ internal sealed partial class Parser
             throw LimitExceeded($"SQL function exceeds the maximum of {_limits.MaxFunctionArg} arguments.", position);
     }
 
+    private string SourceTextUntilCurrentToken(int start)
+    {
+        int end = _tok.Peek().Type == TokenType.Eof ? _sql.Length : _tok.Peek().Pos;
+        return end > start ? _sql[start..end].Trim() : string.Empty;
+    }
+
+    private bool _sawSchemaQualifiedColumn;
+
     public Statement ParseOne()
     {
-        _tok.TryConsume(TokenType.Semi);
+        while (_tok.TryConsume(TokenType.Semi))
+        {
+        }
+        _sawSchemaQualifiedColumn = false;
         var stmt = ParseStatement();
-        _tok.TryConsume(TokenType.Semi);
+        stmt.VariableCount = _varCounter;
+        stmt.HasSchemaQualifiedColumns = _sawSchemaQualifiedColumn;
+        bool terminated = false;
+        while (_tok.TryConsume(TokenType.Semi))
+            terminated = true;
+        var next = _tok.Peek();
+        if (next.Type != TokenType.Eof)
+        {
+            if (terminated)
+                throw new SatsaviParseException(
+                    "only one statement can be prepared at a time; run scripts with ExecuteNonQuery", next.Pos);
+            throw new SatsaviParseException($"near \"{next.Value}\": syntax error", next.Pos);
+        }
         return stmt;
     }
 
@@ -65,7 +91,14 @@ internal sealed partial class Parser
         {
             _tok.TryConsume(TokenType.Semi);
             if (_tok.Check(TokenType.Eof)) break;
-            list.Add(ParseStatement());
+            int start = _tok.Peek().Pos;
+            _sawSchemaQualifiedColumn = false;
+            var statement = ParseStatement();
+            statement.VariableCount = _varCounter;
+            statement.HasSchemaQualifiedColumns = _sawSchemaQualifiedColumn;
+            int end = _tok.Peek().Type == TokenType.Eof ? _sql.Length : _tok.Peek().Pos;
+            statement.OriginalSql ??= _sql[start..Math.Max(start, end)].TrimEnd();
+            list.Add(statement);
         }
         return list;
     }
@@ -85,7 +118,7 @@ internal sealed partial class Parser
             TokenType.Create => ParseCreate(),
             TokenType.Drop => ParseDrop(),
             TokenType.Begin => ParseBegin(),
-            TokenType.Commit => ParseCommit(),
+            TokenType.Commit or TokenType.End => ParseCommit(),
             TokenType.Rollback => ParseRollback(),
             TokenType.Savepoint => ParseSavepoint(),
             TokenType.Release => ParseRelease(),
@@ -124,7 +157,7 @@ internal sealed partial class Parser
         throw new SatsaviParseException($"Expected identifier, got {t.Type} ('{t.Value}')", t.Pos);
     }
 
-    private static bool IsKeywordUsedAsId(TokenType t) =>
+    internal static bool IsKeywordUsedAsId(TokenType t) =>
         t == TokenType.Key || t == TokenType.Table || t == TokenType.Index ||
         t == TokenType.View || t == TokenType.Temp || t == TokenType.Begin ||
         t == TokenType.End || t == TokenType.Commit || t == TokenType.Rollback ||

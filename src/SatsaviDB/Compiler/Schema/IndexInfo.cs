@@ -1,10 +1,12 @@
 using System.Runtime.CompilerServices;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
 internal class IndexInfo
 {
     public string Name = "";
+    public string Schema = "main";
     public string TableName = "";
     public int TableRootPage;
     public int RootPage;
@@ -13,8 +15,13 @@ internal class IndexInfo
     public List<int> ColumnIndexes = new();
     public List<bool> Descending = new();
     public List<Expr?> ColumnExprs = new();
+    public List<string?> KeyCollations = new();
     public List<IndexEntry> Entries = new();
     public Expr? WhereExpr;
+    public string? Sql;
+    public string? CatalogName;
+    public bool IsAutoIndex;
+    public bool IsPrimaryKey;
     public IndexStatistics? Statistics;
     internal bool StorageCurrent { get; private set; } = true;
     private Dictionary<ExactIntKey, ExactIntKeyRange>? _exactIntKeyPositions;
@@ -26,6 +33,155 @@ internal class IndexInfo
     private int _exactIntKeyColumns;
     private int _exactIntKeyEntryCount;
     private bool _suppressExactIntKeyCache;
+    private bool _exactIntKeyCacheUnusable;
+    private bool _collatedOrder;
+    private string?[] _orderCollations = Array.Empty<string?>();
+
+    internal IndexKeyOrder KeyOrder { get; private set; } = IndexKeyOrder.Legacy;
+
+    internal bool UsesCollatedOrder => _collatedOrder;
+
+    internal bool RequiresCollatedOrder
+    {
+        get
+        {
+            foreach (string? collation in KeyCollations)
+            {
+                if (collation != null)
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    internal bool HasCollatedKeyColumns => _collatedOrder && RequiresCollatedOrder;
+
+    internal string? SourceColumnName(int column)
+    {
+        var expr = column < ColumnExprs.Count ? ColumnExprs[column] : null;
+        if (expr == null)
+            return column < Columns.Count ? Columns[column] : null;
+        return expr.Kind == ExprKind.Column ? expr.Name : null;
+    }
+
+    internal string? KeyCollation(int column)
+        => column >= 0 && column < KeyCollations.Count ? KeyCollations[column] : null;
+
+    internal void UseKeyOrder(IndexKeyOrder order)
+    {
+        KeyOrder = order;
+        RefreshOrderCollations();
+    }
+
+    internal void ClearColumns()
+    {
+        Columns.Clear();
+        ColumnIndexes.Clear();
+        Descending.Clear();
+        ColumnExprs.Clear();
+        KeyCollations.Clear();
+        RefreshOrderCollations();
+    }
+
+    private void RefreshOrderCollations()
+    {
+        _collatedOrder = KeyOrder == IndexKeyOrder.Collated;
+        _orderCollations = _collatedOrder && RequiresCollatedOrder
+            ? KeyCollations.ToArray()
+            : Array.Empty<string?>();
+        InvalidateExactKeyCache();
+    }
+
+    internal string TableKey => DatabaseSchema.QualifiedKey(Schema, TableName);
+
+    internal void AssignName(string schema, string name)
+    {
+        Schema = DatabaseSchema.IsMainSchema(schema) ? "main" : schema;
+        Name = DatabaseSchema.QualifiedKey(Schema, name);
+        if (!DatabaseSchema.IsMainSchema(Schema))
+            CatalogName = name;
+    }
+
+    internal bool TryAddIndexedColumn(TableInfo table, IndexedColumn indexed)
+    {
+        var expr = indexed.Expr;
+        Descending.Add(indexed.Desc);
+        if (expr != null && expr.Kind != ExprKind.Column)
+        {
+            AddExpressionColumn(expr, CanonicalCollation(indexed.Collation ?? expr.Collation));
+            return true;
+        }
+
+        string name = expr?.Name ?? "";
+        int columnIndex = table.ColumnIndex(name);
+        if (columnIndex < 0)
+        {
+            Columns.Add(name);
+            ColumnIndexes.Add(-1);
+            ColumnExprs.Add(null);
+            AddKeyCollation(null);
+            return false;
+        }
+
+        string? collation = CanonicalCollation(expr?.Collation ?? indexed.Collation ?? table.Columns[columnIndex].Collation);
+        string? declared = CanonicalCollation(table.Columns[columnIndex].Collation);
+        if (string.Equals(collation, declared, StringComparison.Ordinal) &&
+            (collation == null || KeyOrder == IndexKeyOrder.Collated))
+        {
+            Columns.Add(table.Columns[columnIndex].Name);
+            ColumnIndexes.Add(columnIndex);
+            ColumnExprs.Add(null);
+            AddKeyCollation(collation);
+            return true;
+        }
+
+        AddExpressionColumn(new Expr
+        {
+            Kind = ExprKind.Column,
+            Name = table.Columns[columnIndex].Name,
+            Collation = collation ?? "BINARY",
+        }, collation);
+        return true;
+    }
+
+    internal void ReapplyColumns(TableInfo table)
+    {
+        var definitions = new List<IndexedColumn>(Columns.Count);
+        for (int i = 0; i < Columns.Count; i++)
+        {
+            var expr = i < ColumnExprs.Count ? ColumnExprs[i] : null;
+            definitions.Add(new IndexedColumn
+            {
+                Expr = expr ?? new Expr { Kind = ExprKind.Column, Name = Columns[i] },
+                Collation = KeyCollation(i) ?? (expr == null ? "BINARY" : null),
+                Desc = i < Descending.Count && Descending[i],
+            });
+        }
+
+        ClearColumns();
+        foreach (var definition in definitions)
+            TryAddIndexedColumn(table, definition);
+    }
+
+    internal static string? CanonicalCollation(string? collation)
+        => IsBinaryCollation(collation) ? null : collation!.ToUpperInvariant();
+
+    internal static bool IsBinaryCollation(string? collation)
+        => collation == null || SqlIdentifier.Equals(collation, "BINARY");
+
+    private void AddExpressionColumn(Expr expr, string? collation)
+    {
+        Columns.Add("");
+        ColumnIndexes.Add(-1);
+        ColumnExprs.Add(expr);
+        AddKeyCollation(collation);
+    }
+
+    private void AddKeyCollation(string? collation)
+    {
+        KeyCollations.Add(collation);
+        RefreshOrderCollations();
+    }
 
     internal void MarkStorageStale()
     {
@@ -35,6 +191,30 @@ internal class IndexInfo
     }
 
     internal void MarkStorageCurrent() => StorageCurrent = true;
+
+    internal bool HasDuplicateKey()
+    {
+        int keyCount = Columns.Count;
+        for (int i = 1; i < Entries.Count; i++)
+        {
+            var previous = Entries[i - 1].Keys;
+            if (!KeyHasNull(previous, keyCount) && CompareKeys(previous, Entries[i].Keys, keyCount) == 0)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool KeyHasNull(SatsaviDB.Execution.Mem[] keys, int keyCount)
+    {
+        for (int i = 0; i < keyCount && i < keys.Length; i++)
+        {
+            if ((keys[i].Flags & SatsaviDB.Execution.MemFlags.Null) != 0)
+                return true;
+        }
+
+        return false;
+    }
 
     public int FindFirstGE(SatsaviDB.Execution.Mem[] searchKeys, int nSearch)
     {
@@ -188,6 +368,7 @@ internal class IndexInfo
         _exactIntKeyGridSecondCount = 0;
         _exactIntKeyColumns = 0;
         _exactIntKeyEntryCount = -1;
+        _exactIntKeyCacheUnusable = false;
         _suppressExactIntKeyCache = suppressRebuild;
     }
 
@@ -321,7 +502,7 @@ internal class IndexInfo
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int CompareKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b, int nCols)
+    public int CompareKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b, int nCols)
     {
         if (nCols == 2 && a.Length >= 2 && b.Length >= 2)
             return CompareTwoKeys(a, b);
@@ -331,14 +512,14 @@ internal class IndexInfo
         if (bn < n) n = bn;
         for (int i = 0; i < n; i++)
         {
-            int cmp = CompareMemVal(in a[i], in b[i]);
+            int cmp = CompareKeyField(in a[i], in b[i], i);
             if (cmp != 0) return cmp;
         }
         return 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int CompareKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b, int bBase, int nCols)
+    public int CompareKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b, int bBase, int nCols)
     {
         if (nCols == 2 && a.Length >= 2 && b.Length - bBase >= 2)
             return CompareTwoKeys(a, b, bBase);
@@ -349,36 +530,91 @@ internal class IndexInfo
         if (availableB < n) n = availableB;
         for (int i = 0; i < n; i++)
         {
-            int cmp = CompareMemVal(in a[i], in b[bBase + i]);
+            int cmp = CompareKeyField(in a[i], in b[bBase + i], i);
             if (cmp != 0) return cmp;
         }
         return 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int CompareFirstKey(SatsaviDB.Execution.Mem[] a, in SatsaviDB.Execution.Mem b)
-        => a.Length == 0 ? 0 : CompareMemVal(in a[0], in b);
+    public int CompareFirstKey(SatsaviDB.Execution.Mem[] a, in SatsaviDB.Execution.Mem b)
+        => a.Length == 0 ? 0 : CompareKeyField(in a[0], in b, 0);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareTwoKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b)
+    private int CompareTwoKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b)
     {
-        int cmp = CompareMemValFast(in a[0], in b[0]);
-        return cmp != 0 ? cmp : CompareMemValFast(in a[1], in b[1]);
+        int cmp = CompareKeyFieldFast(in a[0], in b[0], 0);
+        return cmp != 0 ? cmp : CompareKeyFieldFast(in a[1], in b[1], 1);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareTwoKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b, int bBase)
+    private int CompareTwoKeys(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b, int bBase)
     {
-        int cmp = CompareMemValFast(in a[0], in b[bBase]);
-        return cmp != 0 ? cmp : CompareMemValFast(in a[1], in b[bBase + 1]);
+        int cmp = CompareKeyFieldFast(in a[0], in b[bBase], 0);
+        return cmp != 0 ? cmp : CompareKeyFieldFast(in a[1], in b[bBase + 1], 1);
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int CompareKeyField(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b, int column)
+        => _collatedOrder ? CompareCollatedField(in a, in b, column) : CompareMemVal(in a, in b);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int CompareKeyFieldFast(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b, int column)
+    {
+        if ((a.Flags | b.Flags) == SatsaviDB.Execution.MemFlags.Int)
+            return a.I < b.I ? -1 : (a.I > b.I ? 1 : 0);
+        return CompareKeyField(in a, in b, column);
+    }
+
+    private int CompareCollatedField(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b, int column)
+    {
+        var fa = a.Flags;
+        var fb = b.Flags;
+
+        bool aNull = (fa & SatsaviDB.Execution.MemFlags.Null) != 0;
+        bool bNull = (fb & SatsaviDB.Execution.MemFlags.Null) != 0;
+        if (aNull | bNull)
+        {
+            if (aNull && bNull) return 0;
+            return aNull ? -1 : 1;
+        }
+
+        const SatsaviDB.Execution.MemFlags numMask =
+            SatsaviDB.Execution.MemFlags.Int | SatsaviDB.Execution.MemFlags.Real | SatsaviDB.Execution.MemFlags.IntReal;
+        bool aNum = (fa & numMask) != 0;
+        bool bNum = (fb & numMask) != 0;
+        if (aNum & bNum)
+            return SatsaviDB.Execution.VdbeMem.CompareNumbers(in a, in b);
+        if (aNum) return -1;
+        if (bNum) return 1;
+
+        bool aStr = (fa & SatsaviDB.Execution.MemFlags.Str) != 0;
+        bool bStr = (fb & SatsaviDB.Execution.MemFlags.Str) != 0;
+        if (aStr & bStr)
+        {
+            string? collation = (uint)column < (uint)_orderCollations.Length ? _orderCollations[column] : null;
+            if (collation == null)
+                return CompareText(in a, in b);
+            return SatsaviDB.Execution.VdbeMem.CompareText(TextOf(in a), TextOf(in b), collation);
+        }
+        if (aStr) return -1;
+        if (bStr) return 1;
+
+        bool aBlob = (fa & SatsaviDB.Execution.MemFlags.Blob) != 0;
+        bool bBlob = (fb & SatsaviDB.Execution.MemFlags.Blob) != 0;
+        if (aBlob & bBlob) return CompareBlob(in a, in b);
+        return 0;
+    }
+
+    private static ReadOnlySpan<byte> TextOf(in SatsaviDB.Execution.Mem value)
+        => value.Z == null ? ReadOnlySpan<byte>.Empty : value.Z.AsSpan(0, value.N);
 
     private void EnsureExactIntKeyPositions(int nSearch)
     {
         if (_suppressExactIntKeyCache)
             return;
 
-        if ((_exactIntKeyPositions != null || _exactIntKeyRangeGrid != null) &&
+        if ((_exactIntKeyPositions != null || _exactIntKeyRangeGrid != null || _exactIntKeyCacheUnusable) &&
             _exactIntKeyColumns == nSearch &&
             _exactIntKeyEntryCount == Entries.Count)
             return;
@@ -392,6 +628,16 @@ internal class IndexInfo
         if (nSearch == 2 && TryBuildExactIntKeyRangeGrid())
         {
             _exactIntKeyPositions = null;
+            _exactIntKeyColumns = nSearch;
+            _exactIntKeyEntryCount = Entries.Count;
+            return;
+        }
+
+        _exactIntKeyCacheUnusable = false;
+        if (HasRealKey(nSearch))
+        {
+            _exactIntKeyPositions = null;
+            _exactIntKeyCacheUnusable = true;
             _exactIntKeyColumns = nSearch;
             _exactIntKeyEntryCount = Entries.Count;
             return;
@@ -412,6 +658,22 @@ internal class IndexInfo
         _exactIntKeyPositions = positions;
         _exactIntKeyColumns = nSearch;
         _exactIntKeyEntryCount = Entries.Count;
+    }
+
+    private bool HasRealKey(int nSearch)
+    {
+        const SatsaviDB.Execution.MemFlags realFlags = SatsaviDB.Execution.MemFlags.Real | SatsaviDB.Execution.MemFlags.IntReal;
+        for (int i = 0; i < Entries.Count; i++)
+        {
+            var keys = Entries[i].Keys;
+            int count = nSearch < keys.Length ? nSearch : keys.Length;
+            for (int k = 0; k < count; k++)
+            {
+                if ((keys[k].Flags & realFlags) != 0)
+                    return true;
+            }
+        }
+        return false;
     }
 
     private bool TryBuildExactIntKeyRangeGrid()
@@ -564,24 +826,6 @@ internal class IndexInfo
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareMemValFast(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b)
-    {
-        if ((a.Flags | b.Flags) == SatsaviDB.Execution.MemFlags.Int)
-            return a.I < b.I ? -1 : (a.I > b.I ? 1 : 0);
-        return CompareMemVal(in a, in b);
-    }
-
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int[] CompareKeysBatch(SatsaviDB.Execution.Mem[] a, SatsaviDB.Execution.Mem[] b, int nCols)
-    {
-        int minLen = Math.Min(a.Length, b.Length);
-        if (minLen > nCols) minLen = nCols;
-        var results = new int[minLen];
-        for (int i = 0; i < minLen; i++) results[i] = CompareMemVal(in a[i], in b[i]);
-        return results;
-    }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int CompareMemVal(in SatsaviDB.Execution.Mem a, in SatsaviDB.Execution.Mem b)
     {

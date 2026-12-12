@@ -1,12 +1,15 @@
 using SatsaviDB.Compiler;
 using SatsaviDB.Storage;
-using SatsaviDB.Infrastructure.Memory;
 using SatsaviDB.Infrastructure.Statistics;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB;
 
 public sealed partial class SatsaviConnection
 {
+    private const int MaxSnapshotSynchronizationAttempts = 100;
+    private bool _loadingSchema;
+
     internal void ObserveOwnSchemaCookie()
     {
         if (_btree?.ReadSchemaCookie(out uint schemaCookie) == ResultCode.OK)
@@ -15,49 +18,191 @@ public sealed partial class SatsaviConnection
 
     internal ResultCode RefreshReadSnapshot(out bool schemaChanged)
     {
+        var rc = RefreshMainReadSnapshot(out schemaChanged);
+        if (rc != ResultCode.OK || _attachedDatabases.Count == 0 || _loadingSchema)
+            return rc;
+        rc = RefreshAttachedSnapshots(out bool attachedChanged);
+        schemaChanged |= attachedChanged;
+        return rc;
+    }
+
+    private ResultCode RefreshMainReadSnapshot(out bool schemaChanged)
+    {
         schemaChanged = false;
-        // A private in-memory database cannot receive commits from another
-        // connection, so reacquiring its pager snapshot for every statement is
-        // pure overhead. Changes made by this connection already update its
-        // schema and logical storage state synchronously.
         if (_btree == null || InExplicitTransaction || _openedDataSource == ":memory:")
             return ResultCode.OK;
 
         var rc = _btree.AcquireStatementSnapshot();
-        if (rc != ResultCode.OK) return rc;
-        var version = _btree.WalSnapshotVersion;
-        var sequence = _btree.WalSnapshotSequence;
-        bool changed = version != _observedWalVersion ||
-            sequence != _observedWalSequence;
-        _observedWalVersion = version;
-        _observedWalSequence = sequence;
-        if (!changed) return ResultCode.OK;
+        if (rc != ResultCode.OK || _loadingSchema) return rc;
+        return SynchronizeWithStorageSnapshot(out schemaChanged);
+    }
 
-        QueryResultCache.Invalidate();
-        rc = _btree.ReadSchemaCookie(out uint schemaCookie);
-        if (rc != ResultCode.OK) return rc;
-        schemaChanged = schemaCookie != _observedSchemaCookie;
-        if (schemaChanged)
+    private void LoadSchemaAndStatistics()
+    {
+        if (StorageOnly)
+            return;
+        _loadingSchema = true;
+        try
         {
-            _observedSchemaCookie = schemaCookie;
-            Schema.ResetMainSchema();
-            ClearQueryPlanCache();
             LoadSchema();
             LoadPersistedStatistics();
         }
-        else
+        finally
         {
-            RebaseLogicalStorageState();
+            _loadingSchema = false;
         }
+    }
+
+    private ResultCode SynchronizeWithStorageSnapshot(out bool schemaChanged)
+        => _btree!.UsesWal
+            ? SynchronizeWithWalSnapshot(out schemaChanged)
+            : SynchronizeWithRollbackSnapshot(out schemaChanged);
+
+    private ResultCode SynchronizeWithWalSnapshot(out bool schemaChanged)
+    {
+        schemaChanged = false;
+        for (int attempt = 0; ; attempt++)
+        {
+            long version = _btree!.WalSnapshotVersion;
+            ulong sequence = _btree.WalSnapshotSequence;
+            if (version == _observedWalVersion && sequence == _observedWalSequence)
+                return ResultCode.OK;
+            if (attempt == MaxSnapshotSynchronizationAttempts)
+                return ResultCode.Busy;
+            _observedWalVersion = version;
+            _observedWalSequence = sequence;
+
+            var rc = ReloadSchemaIfCookieChanged(out bool reloaded);
+            if (rc != ResultCode.OK) return rc;
+            if (reloaded)
+                schemaChanged = true;
+            else
+                RebaseLogicalStorageState();
+            if (InExplicitTransaction)
+                return ResultCode.OK;
+
+            rc = _btree.AcquireStatementSnapshot();
+            if (rc != ResultCode.OK) return rc;
+        }
+    }
+
+    private ResultCode SynchronizeWithRollbackSnapshot(out bool schemaChanged)
+    {
+        schemaChanged = false;
+        for (int attempt = 0; ; attempt++)
+        {
+            long changeCount = _btree!.ExternalChangeCount;
+            if (changeCount == _observedExternalChangeCount)
+                return ResultCode.OK;
+            if (attempt == MaxSnapshotSynchronizationAttempts)
+                return ResultCode.Busy;
+            _observedExternalChangeCount = changeCount;
+
+            var rc = ReloadSchemaIfCookieChanged(out bool reloaded);
+            if (rc != ResultCode.OK) return rc;
+            if (reloaded)
+                schemaChanged = true;
+            else
+                RebaseLogicalStorageState();
+
+            rc = _btree.AcquireStatementSnapshot();
+            if (rc != ResultCode.OK) return rc;
+            if (_btree.UsesWal)
+            {
+                rc = SynchronizeWithWalSnapshot(out bool walSchemaChanged);
+                schemaChanged |= walSchemaChanged;
+                return rc;
+            }
+        }
+    }
+
+    private ResultCode ReloadSchemaForWriter(out bool schemaChanged)
+    {
+        if (_btree!.UsesWal)
+            return ReloadSchemaIfCookieChanged(out schemaChanged);
+        schemaChanged = false;
+        var rc = _btree.AcquireStatementSnapshot();
+        return rc == ResultCode.OK
+            ? SynchronizeWithRollbackSnapshot(out schemaChanged)
+            : rc;
+    }
+
+    private void SynchronizeExplicitTransactionSnapshot()
+    {
+        if (_btree == null || _openedDataSource == ":memory:")
+            return;
+        var rc = SynchronizeWithStorageSnapshot(out _);
+        if (rc != ResultCode.OK)
+            throw new SatsaviException($"Cannot read the schema for the new transaction: {rc}.", rc);
+    }
+
+    private ResultCode ReloadSchemaIfCookieChanged(out bool schemaChanged)
+    {
+        schemaChanged = false;
+        var rc = _btree!.ReadSchemaCookie(out uint schemaCookie);
+        if (rc != ResultCode.OK || schemaCookie == _observedSchemaCookie)
+            return rc;
+        schemaChanged = true;
+        _observedSchemaCookie = schemaCookie;
+        ReloadMainSchema();
         return ResultCode.OK;
+    }
+
+    private void ReloadMainSchema()
+    {
+        StorageGeneration++;
+        if (StorageOnly)
+            return;
+        var memoryOnlyTables = new List<TableInfo>();
+        foreach (var table in Schema.AllTables())
+        {
+            if (table.IsRTree && SqlIdentifier.Equals(table.Schema, "main"))
+                memoryOnlyTables.Add(table);
+        }
+
+        Schema.ResetMainSchema();
+        ClearQueryPlanCache();
+        LoadSchemaAndStatistics();
+        foreach (var table in memoryOnlyTables)
+        {
+            if (Schema.FindTable(table.Name) == null)
+                Schema.AddTable(table);
+        }
+    }
+
+    internal void SetForeignKeysEnabled(bool enabled)
+    {
+        if (InExplicitTransaction || Schema.ForeignKeysEnabled == enabled)
+            return;
+        Schema.ForeignKeysEnabled = enabled;
+        ClearQueryPlanCache();
+    }
+
+    internal void NoteSchemaChanged()
+    {
+        if (InExplicitTransaction || _currentTransaction?.IsActive == true)
+            _schemaChangedInTransaction = true;
+    }
+
+    internal void RestoreSchemaAfterFailedDdl()
+    {
+        if (_btree == null || IsPoisoned)
+            return;
+        ReloadMainSchema();
+        ObserveOwnSchemaCookie();
+        RestoreAttachedSchemasAfterFailedDdl();
     }
 
     private void RebaseLogicalStorageState()
     {
+        StorageGeneration++;
         _nextRowidCache.Clear();
         InvalidateFtsCaches();
+        MarkFtsIndexesStale();
         foreach (var index in Schema.AllIndexes().ToArray())
         {
+            if (!DatabaseSchema.IsMainSchema(index.Schema))
+                continue;
             if (index.RootPage > 0)
                 index.MarkStorageStale();
             else if (CanRebuildSimpleIndex(index))
@@ -69,7 +214,9 @@ public sealed partial class SatsaviConnection
     {
         if (index.RootPage <= 0 || index.StorageCurrent)
             return;
-        var rc = PersistentIndexStore.Load(_btree!, index);
+        BTree btree = BtreeForSchema(index.Schema) ??
+            throw new SatsaviException($"unknown database {index.Schema}", ResultCode.Error);
+        var rc = PersistentIndexStore.Load(btree, index);
         if (rc != ResultCode.OK)
             throw new SatsaviException(
                 $"Cannot materialize persistent index '{index.Name}'.", rc);
@@ -86,14 +233,14 @@ public sealed partial class SatsaviConnection
     {
         var records = CollectStatisticsRecords();
         ExecuteStatisticsNonQuery(
-            $"CREATE TABLE IF NOT EXISTS {SchemaTableNames.StatTable1}(" +
+            $"CREATE TABLE IF NOT EXISTS main.{SchemaTableNames.StatTable1}(" +
             "id INTEGER PRIMARY KEY, stat_key TEXT, row_count INTEGER, distinct_counts TEXT)");
-        ExecuteStatisticsNonQuery($"DELETE FROM {SchemaTableNames.StatTable1}");
+        ExecuteStatisticsNonQuery($"DELETE FROM main.{SchemaTableNames.StatTable1}");
 
         using var insert = CreateCommand();
         insert.BypassOperationLease = true;
         insert.CommandText =
-            $"INSERT INTO {SchemaTableNames.StatTable1} VALUES (?1, ?2, ?3, ?4)";
+            $"INSERT INTO main.{SchemaTableNames.StatTable1} VALUES (?1, ?2, ?3, ?4)";
         insert.Prepare();
         var id = insert.Parameters.AddWithValue("?1", 0L);
         var key = insert.Parameters.AddWithValue("?2", string.Empty);
@@ -116,15 +263,13 @@ public sealed partial class SatsaviConnection
         var records = new List<(string Key, long Rows, string Distinct)>();
         foreach (var table in Schema.Tables)
         {
-            if (table.Statistics == null ||
-                string.Equals(table.Name, SchemaTableNames.Master,
-                    StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(table.Name, SchemaTableNames.StatTable1,
-                    StringComparison.OrdinalIgnoreCase))
+            if (!DatabaseSchema.IsMainSchema(table.Schema) || table.Statistics == null ||
+                SqlIdentifier.Equals(table.Name, SchemaTableNames.Master) ||
+                SqlIdentifier.Equals(table.Name, SchemaTableNames.StatTable1))
                 continue;
             records.Add(("table:" + table.Name, table.Statistics.RowCount, string.Empty));
         }
-        foreach (var index in Schema.AllIndexes())
+        foreach (var index in Schema.IndexesInSchema("main"))
         {
             if (index.Statistics == null) continue;
             records.Add(("index:" + index.Name, index.Statistics.RowCount,
@@ -152,7 +297,7 @@ public sealed partial class SatsaviConnection
         using var command = CreateCommand();
         command.BypassOperationLease = true;
         command.CommandText =
-            $"SELECT stat_key, row_count, distinct_counts FROM {SchemaTableNames.StatTable1}";
+            $"SELECT stat_key, row_count, distinct_counts FROM main.{SchemaTableNames.StatTable1}";
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
@@ -192,6 +337,13 @@ public sealed partial class SatsaviConnection
     internal void ReloadIndexesAfterStorageRollback()
     {
         if (_btree == null) return;
+        _nextRowidCache.Clear();
+        MarkFtsIndexesStale();
+        if (_schemaChangedInTransaction)
+        {
+            RestoreSchemaAfterFailedDdl();
+            return;
+        }
         foreach (var index in Schema.AllIndexes().ToArray())
         {
             index.Entries.Clear();

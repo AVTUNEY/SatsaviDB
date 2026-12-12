@@ -124,12 +124,9 @@ public sealed class WalIoFaultTests
                     }
                     catch (IOException)
                     {
-                        // Windows may reject deleting an open WAL. IOERR below still
-                        // exercises the same failed durability boundary.
                     }
                     catch (UnauthorizedAccessException)
                     {
-                        // Treat platform permission behavior as the injected fault.
                     }
                 }
                 return ResultCode.IoErr;

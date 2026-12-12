@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -21,10 +22,11 @@ internal static partial class PhysicalPlanCompiler
             if (currentIndex != null && CoveringIndexAnalyzer.CanCoverProjection(select, table, currentIndex, projectedColumns))
                 return false;
 
-            foreach (var candidate in schema.IndexesForTable(table.Name))
+            foreach (var candidate in schema.IndexesForTable(table))
             {
+                if (candidate.HasCollatedKeyColumns) continue;
                 if (accessPath.IndexName != null &&
-                    string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(candidate.Name, accessPath.IndexName))
                 {
                     continue;
                 }
@@ -62,10 +64,11 @@ internal static partial class PhysicalPlanCompiler
             if (currentIndex != null && CoveringIndexAnalyzer.CanCoverAggregate(select, table, currentIndex))
                 return false;
 
-            foreach (var candidate in schema.IndexesForTable(table.Name))
+            foreach (var candidate in schema.IndexesForTable(table))
             {
+                if (candidate.HasCollatedKeyColumns) continue;
                 if (accessPath.IndexName != null &&
-                    string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(candidate.Name, accessPath.IndexName))
                 {
                     continue;
                 }

@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void EmitAggStepForExpression(
@@ -14,8 +14,8 @@ internal static partial class PhysicalSelectCompiler
         VdbeBuilder b,
         Dictionary<(int Cursor, int Column), int>? columnRegs = null)
     {
-        string funcName = AggregateImplementationName(expr);
-        bool isCountStar = funcName.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
+        string funcName = AggregateImplementationName(expr, ctx);
+        bool isCountStar = SqlIdentifier.Equals(funcName, "COUNT")
                            && expr.Args?.Count == 1
                            && expr.Args[0].Kind == ExprKind.Star;
         int argCount = isCountStar ? 0 : (expr.Args?.Count ?? 0);
@@ -67,7 +67,7 @@ internal static partial class PhysicalSelectCompiler
         foreach (var (ci, fn, _, _, _) in aggInfoList)
             b.AddOp4Str(Opcode.AggFinal, resultBase + ci, resultBase + ci, 0, fn);
 
-        var noGrpHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var noGrpHavingMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
         var noGrpHavingExprMap = new Dictionary<Expr, int>();
         foreach (var (ciH, _, _, _, _) in aggInfoList)
         {
@@ -84,15 +84,15 @@ internal static partial class PhysicalSelectCompiler
                 noGrpHavingMap[alias] = resultBase + ciN;
         }
 
-        if (hiddenWrappedAggs.Count > 0)
+        for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
         {
-            for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
-            {
-                var (wfn, _, _, _, _, wAggExpr) = hiddenWrappedAggs[wh];
-                b.AddOp4Str(Opcode.AggFinal, noGrpHidRegs[wh], noGrpHidRegs[wh], 0, wfn);
-                AddHavingResultMapping(noGrpHavingMap, noGrpHavingExprMap, wAggExpr, noGrpHidRegs[wh]);
-            }
+            var (wfn, _, _, _, _, wAggExpr) = hiddenWrappedAggs[wh];
+            b.AddOp4Str(Opcode.AggFinal, noGrpHidRegs[wh], noGrpHidRegs[wh], 0, wfn);
+            AddHavingResultMapping(noGrpHavingMap, noGrpHavingExprMap, wAggExpr, noGrpHidRegs[wh]);
+        }
 
+        if (wrappedAggColSet.Count > 0)
+        {
             var savedMap = ctx.HavingResultMap;
             var savedExprMap = ctx.HavingResultExprMap;
             ctx.HavingResultMap = noGrpHavingMap;
@@ -113,6 +113,7 @@ internal static partial class PhysicalSelectCompiler
     }
 
     private static void EmitNoGroupAggregateRowSteps(
+        Select sel,
         VdbeBuilder b,
         CompileContext ctx,
         List<ResultColumn> resultExprs,
@@ -123,21 +124,7 @@ internal static partial class PhysicalSelectCompiler
         int[] noGrpHidRegs,
         Dictionary<(int Cursor, int Column), int>? columnRegs = null)
     {
-        for (int i = 0; i < nCols; i++)
-        {
-            var expr = resultExprs[i].Expression;
-            if (IsAggCall(expr))
-            {
-                EmitAggStepForExpression(expr!, resultBase + i, ctx, b, columnRegs);
-            }
-            else if (!wrappedAggColSet.Contains(i))
-            {
-                if (columnRegs != null)
-                    ExprCompiler.CompileWithColumnCache(expr!, resultBase + i, ctx, columnRegs);
-                else
-                    ExprCompiler.Compile(expr!, resultBase + i, ctx);
-            }
-        }
+        EmitNoGroupAggregateVisibleAggSteps(b, ctx, resultExprs, resultBase, nCols, columnRegs);
 
         for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
         {
@@ -155,6 +142,61 @@ internal static partial class PhysicalSelectCompiler
             }
             b.AddOp4Str(Opcode.AggStep, wArgCount, argReg, noGrpHidRegs[wh], wfn);
         }
+
+        bool hasBareColumns = false;
+        for (int i = 0; i < nCols; i++)
+            hasBareColumns |= !IsAggCall(resultExprs[i].Expression) && !wrappedAggColSet.Contains(i);
+        if (!hasBareColumns)
+            return;
+
+        int load = b.MakeLabel();
+        int skip = b.MakeLabel();
+        int check = b.MakeLabel();
+        b.AddOp2(Opcode.Once, b.Vdbe.NOp, check);
+        b.AddOp2(Opcode.Goto, 0, load);
+        b.ResolveLabel(check);
+        int decider = NoGroupBareColumnDecider(sel, resultExprs, resultBase, nCols, hiddenWrappedAggs, noGrpHidRegs);
+        if (decider >= 0)
+            b.AddOp2(Opcode.AggSkipsBareColumns, decider, skip);
+        else
+            b.AddOp2(Opcode.Goto, 0, skip);
+        b.ResolveLabel(load);
+        for (int i = 0; i < nCols; i++)
+        {
+            var expr = resultExprs[i].Expression;
+            if (IsAggCall(expr) || wrappedAggColSet.Contains(i))
+                continue;
+            if (columnRegs != null)
+                ExprCompiler.CompileWithColumnCache(expr!, resultBase + i, ctx, columnRegs);
+            else
+                ExprCompiler.Compile(expr!, resultBase + i, ctx);
+        }
+        b.ResolveLabel(skip);
+    }
+
+    private static int NoGroupBareColumnDecider(
+        Select sel,
+        List<ResultColumn> resultExprs,
+        int resultBase,
+        int nCols,
+        List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> hiddenWrappedAggs,
+        int[] noGrpHidRegs)
+    {
+        string? decider = LastMinMaxAggregateKey(sel);
+        if (decider == null)
+            return -1;
+        for (int i = 0; i < nCols; i++)
+        {
+            if (IsAggCall(resultExprs[i].Expression) &&
+                SqlIdentifier.Equals(StatementSerializer.ExprToSql(resultExprs[i].Expression), decider))
+                return resultBase + i;
+        }
+        for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
+        {
+            if (SqlIdentifier.Equals(StatementSerializer.ExprToSql(hiddenWrappedAggs[wh].aggExpr), decider))
+                return noGrpHidRegs[wh];
+        }
+        return -1;
     }
 
     private static void EmitNoGroupAggregateVisibleAggSteps(
@@ -190,13 +232,10 @@ internal static partial class PhysicalSelectCompiler
     {
         public NoGroupAggregateScanContext Scan = null!;
         public List<(int cursor, int endLabel)> CursorMap = [];
-        public int[] MatchedRegs = [];
-        public Expr?[] RowidProbeExpr = [];
         public IndexJoinProbe?[] IndexProbe = [];
         public int[] IdxProbeCursor = [];
         public int[] IdxProbeKeyReg = [];
         public int[] IdxProbeKeyCols = [];
-        public Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> TvfJoinInfo = [];
     }
 
     private sealed class NoGroupAggregateExecutionContext
@@ -555,135 +594,48 @@ internal static partial class PhysicalSelectCompiler
         }
 
         EmitNoGroupAggregateOuterScanStart(setup.Scan, cursorMap, ctx, b);
-
-        for (int i = 1; i < cursorMap.Count; i++)
-        {
-            if (setup.MatchedRegs[i] >= 0)
-                b.AddOp2(Opcode.Integer, 0, setup.MatchedRegs[i]);
-
-            if (setup.TvfJoinInfo.TryGetValue(cursorMap[i].cursor, out var tvfJoin))
-            {
-                for (int argIndex = 0; argIndex < tvfJoin.args.Count; argIndex++)
-                    ExprCompiler.Compile(tvfJoin.args[argIndex], tvfJoin.argReg + argIndex, ctx);
-                if (tvfJoin.args.Count == 0)
-                    b.AddOp2(Opcode.Null, 0, tvfJoin.argReg);
-                b.AddOp4Str(Opcode.TvfOpen, cursorMap[i].cursor, tvfJoin.argReg, tvfJoin.args.Count, tvfJoin.funcName);
-            }
-
-            if (setup.RowidProbeExpr[i] != null)
-            {
-                setup.Scan.LoopTops.Add(-1);
-            }
-            else if (setup.IndexProbe[i] != null)
-            {
-                CompileIndexProbeKey(setup.IndexProbe[i]!.Value, setup.IdxProbeKeyReg[i], ctx, setup.Scan.ColumnRegs);
-                if (setup.MatchedRegs[i] >= 0)
-                {
-                    for (int keyCol = 0; keyCol < setup.IdxProbeKeyCols[i]; keyCol++)
-                        b.AddOp2(Opcode.IsNull, setup.IdxProbeKeyReg[i] + keyCol, cursorMap[i].endLabel);
-                }
-
-                b.AddOp4Int(Opcode.SeekGE, setup.IdxProbeCursor[i], cursorMap[i].endLabel,
-                    setup.IdxProbeKeyReg[i], setup.IdxProbeKeyCols[i]);
-                setup.Scan.LoopTops.Add(b.Vdbe.NOp);
-            }
-            else
-            {
-                b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, cursorMap[i].endLabel);
-                setup.Scan.LoopTops.Add(b.Vdbe.NOp);
-            }
-        }
     }
 
-    private static void EmitNoGroupAggregatePredicates(
-        Select sel,
-        NoGroupAggregateScanContext scan,
-        List<ResultColumn> resultExprs,
-        List<(int ci, string fn, int na, bool star, int slot)> aggInfoList,
-        List<(int ci, int slot)> nonAggInfoList,
-        List<(int cursor, int endLabel)> cursorMap,
-        Expr?[] joinOnConds,
-        Expr?[] rowidProbeExpr,
-        IndexJoinProbe?[] indexProbe,
-        int[] matchedRegs,
-        int[] idxProbeCursor,
-        int[] idxProbeKeyReg,
-        int[] idxProbeKeyCols,
-        TableInfo?[] innerTableInfo,
-        IndexInfo?[] innerIndexInfo,
+    private static InnerJoinLoopInputs EmitNoGroupAggregatePredicates(
+        NoGroupAggregateExecutionContext execution,
         int skipLabel,
         CompileContext ctx,
-        VdbeBuilder b)
+        VdbeBuilder b,
+        out InnerJoinLoopFrame? frame)
     {
-        for (int i = 1; i < cursorMap.Count; i++)
+        var sel = execution.Sel;
+        var scan = execution.Scan;
+        var cursorMap = execution.CursorMap;
+        var inputs = new InnerJoinLoopInputs
         {
-            if (joinOnConds[i] == null)
-            {
-                if (matchedRegs[i] >= 0)
-                    b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
-                continue;
-            }
+            JoinOnConds = execution.JoinOnConds,
+            MatchedRegs = execution.MatchedRegs,
+            RowidProbeExpr = execution.RowidProbeExpr,
+            IndexProbe = execution.IndexProbe,
+            IdxProbeCursor = execution.IdxProbeCursor,
+            IdxProbeKeyReg = execution.IdxProbeKeyReg,
+            IdxProbeKeyCols = execution.IdxProbeKeyCols,
+            InnerIndexInfo = execution.InnerIndexInfo,
+            InnerTableInfo = execution.InnerTableInfo,
+            TvfJoinInfo = execution.TvfJoinInfo,
+            RowidProbeExistsOnly = i => InnerCursorUnusedAfterPlanning(scan.LateWhere, sel.GroupBy, sel.Having, sel.OrderBy,
+                execution.ResultExprs, execution.AggInfoList, execution.NonAggInfoList, cursorMap[i].cursor, ctx),
+        };
 
-            if (rowidProbeExpr[i] != null)
-            {
-                int rowidReg = ctx.AllocTemp();
-                if (scan.ColumnRegs != null)
-                    ExprCompiler.CompileWithColumnCache(rowidProbeExpr[i]!, rowidReg, ctx, scan.ColumnRegs);
-                else
-                    ExprCompiler.Compile(rowidProbeExpr[i]!, rowidReg, ctx);
-
-                b.AddOp2(Opcode.MustBeInt, rowidReg, skipLabel);
-                int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidReg);
-                if (InnerCursorUnusedAfterPlanning(scan.LateWhere, sel.GroupBy, sel.Having, sel.OrderBy,
-                        resultExprs, aggInfoList, nonAggInfoList, cursorMap[i].cursor, ctx))
-                    b.Vdbe.AOp[notExistsOp].P5 = NotExistsExistsOnly;
-                else
-                    b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfo[i]);
-                continue;
-            }
-
-            if (indexProbe[i] != null)
-            {
-                b.AddOp4Int(Opcode.IdxGT, idxProbeCursor[i], cursorMap[i].endLabel, idxProbeKeyReg[i], idxProbeKeyCols[i]);
-                int rowidReg = ctx.AllocTemp();
-                b.AddOp2(Opcode.IdxRowid, idxProbeCursor[i], rowidReg);
-                int notExistsOp = b.AddOp3(Opcode.NotExists, cursorMap[i].cursor, skipLabel, rowidReg);
-                b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(innerTableInfo[i], innerIndexInfo[i]);
-
-                if (indexProbe[i]!.Value.Residual != null)
-                {
-                    int residualReg = ctx.AllocTemp();
-                    if (scan.ColumnRegs != null)
-                        ExprCompiler.CompileWithColumnCache(indexProbe[i]!.Value.Residual!, residualReg, ctx, scan.ColumnRegs);
-                    else
-                        ExprCompiler.Compile(indexProbe[i]!.Value.Residual!, residualReg, ctx);
-                    b.AddOp2(Opcode.IfNot, residualReg, skipLabel);
-                }
-
-                if (matchedRegs[i] >= 0)
-                    b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
-                continue;
-            }
-
-            int condReg = ctx.AllocTemp();
-            if (scan.ColumnRegs != null)
-                ExprCompiler.CompileWithColumnCache(joinOnConds[i]!, condReg, ctx, scan.ColumnRegs);
-            else
-                ExprCompiler.Compile(joinOnConds[i]!, condReg, ctx);
-            b.AddOp2(Opcode.IfNot, condReg, skipLabel);
-            if (matchedRegs[i] >= 0)
-                b.AddOp2(Opcode.Integer, 1, matchedRegs[i]);
-        }
+        frame = null;
+        var columnRegs = scan.ColumnRegs;
+        if (cursorMap.Count > 0)
+            frame = EmitInnerJoinLoopHeads(inputs, cursorMap, ctx, b, ref columnRegs);
+        scan.ColumnRegs = columnRegs;
 
         if (scan.LateWhere != null)
         {
             int condReg = ctx.AllocTemp();
-            if (scan.ColumnRegs != null)
-                ExprCompiler.CompileWithColumnCache(scan.LateWhere, condReg, ctx, scan.ColumnRegs);
-            else
-                ExprCompiler.Compile(scan.LateWhere, condReg, ctx);
+            CompileWithOptionalCache(scan.LateWhere, condReg, ctx, scan.ColumnRegs);
             b.AddOp2(Opcode.IfNot, condReg, skipLabel);
         }
+
+        return inputs;
     }
 
     private static void EmitNoGroupAggregateExecution(
@@ -697,40 +649,20 @@ internal static partial class PhysicalSelectCompiler
             {
                 Scan = execution.Scan,
                 CursorMap = execution.CursorMap,
-                MatchedRegs = execution.MatchedRegs,
-                RowidProbeExpr = execution.RowidProbeExpr,
                 IndexProbe = execution.IndexProbe,
                 IdxProbeCursor = execution.IdxProbeCursor,
                 IdxProbeKeyReg = execution.IdxProbeKeyReg,
                 IdxProbeKeyCols = execution.IdxProbeKeyCols,
-                TvfJoinInfo = execution.TvfJoinInfo
             },
             ctx,
             b,
             ref cursorCount);
 
         int skipLabel = b.MakeLabel();
-        EmitNoGroupAggregatePredicates(
-            execution.Sel,
-            execution.Scan,
-            execution.ResultExprs,
-            execution.AggInfoList,
-            execution.NonAggInfoList,
-            execution.CursorMap,
-            execution.JoinOnConds,
-            execution.RowidProbeExpr,
-            execution.IndexProbe,
-            execution.MatchedRegs,
-            execution.IdxProbeCursor,
-            execution.IdxProbeKeyReg,
-            execution.IdxProbeKeyCols,
-            execution.InnerTableInfo,
-            execution.InnerIndexInfo,
-            skipLabel,
-            ctx,
-            b);
+        var loopInputs = EmitNoGroupAggregatePredicates(execution, skipLabel, ctx, b, out var loopFrame);
 
         EmitNoGroupAggregateRowSteps(
+            execution.Sel,
             b,
             ctx,
             execution.ResultExprs,
@@ -741,20 +673,28 @@ internal static partial class PhysicalSelectCompiler
             execution.HiddenAggRegs,
             execution.Scan.ColumnRegs);
 
-        EmitNoGroupAggregateLoopAdvance(
-            execution.Scan,
-            execution.Sel,
-            execution.ResultExprs,
-            execution.ResultBase,
-            execution.NCols,
-            execution.CursorMap,
-            execution.JoinOnConds,
-            execution.MatchedRegs,
-            execution.IndexProbe,
-            execution.IdxProbeCursor,
-            skipLabel,
-            ctx,
-            b);
+        b.ResolveLabel(skipLabel);
+        EmitPhysicalJoinLoopTail(new PhysicalJoinLoopTailContext
+        {
+            Builder = b,
+            CursorMap = execution.CursorMap,
+            LoopTops = execution.Scan.LoopTops,
+            InnerInputs = loopInputs,
+            InnerFrame = loopFrame,
+            OuterAdvanceLabel = b.MakeLabel(),
+            OuterIndexCursor = -1,
+            OuterInValueCursor = -1,
+        });
+
+        var cursorMap = execution.CursorMap;
+        for (int i = 1; i < cursorMap.Count; i++)
+        {
+            if ((execution.Sel.From[i].Join & JoinType.Full) == 0)
+                continue;
+
+            EmitPhysicalFullOuterUnmatchedRows(cursorMap[i - 1].cursor, cursorMap[i].cursor, execution.JoinOnConds[i], ctx, b,
+                () => EmitNoGroupAggregateVisibleAggSteps(b, ctx, execution.ResultExprs, execution.ResultBase, execution.NCols));
+        }
 
         EmitNoGroupAggregateFinalResult(
             execution.Sel,
@@ -773,60 +713,5 @@ internal static partial class PhysicalSelectCompiler
             execution.AggOutSortBase,
             execution.AggLimitReg,
             execution.AggOffsetReg);
-    }
-
-    private static void EmitNoGroupAggregateLoopAdvance(
-        NoGroupAggregateScanContext scan,
-        Select sel,
-        List<ResultColumn> resultExprs,
-        int resultBase,
-        int nCols,
-        List<(int cursor, int endLabel)> cursorMap,
-        Expr?[] joinOnConds,
-        int[] matchedRegs,
-        IndexJoinProbe?[] indexProbe,
-        int[] idxProbeCursor,
-        int skipLabel,
-        CompileContext ctx,
-        VdbeBuilder b)
-    {
-        b.ResolveLabel(skipLabel);
-
-        for (int i = cursorMap.Count - 1; i >= 0; i--)
-        {
-            var (cursor, endLabel) = cursorMap[i];
-            if (i > 0 && scan.LoopTops[i] < 0)
-            {
-                b.ResolveLabel(endLabel);
-                continue;
-            }
-
-            int nextCursor = (i > 0 && indexProbe[i] != null) ? idxProbeCursor[i] : cursor;
-            b.AddOp2(Opcode.Next, nextCursor, scan.LoopTops[i]);
-            b.ResolveLabel(endLabel);
-
-            if (i > 0 && matchedRegs[i] >= 0)
-            {
-                int afterNull = b.MakeLabel();
-                b.AddOp2(Opcode.If, matchedRegs[i], afterNull);
-                b.AddOp2(Opcode.NullRow, cursor, 0);
-                EmitNoGroupAggregateVisibleAggSteps(b, ctx, resultExprs, resultBase, nCols);
-                b.ResolveLabel(afterNull);
-            }
-        }
-
-        for (int i = 1; i < cursorMap.Count; i++)
-        {
-            var fi = sel.From[i];
-            if ((fi.Join & JoinType.Full) == 0)
-                continue;
-
-            int leftCursor = cursorMap[i - 1].cursor;
-            int rightCursor = cursorMap[i].cursor;
-            EmitPhysicalFullOuterUnmatchedRows(leftCursor, rightCursor, joinOnConds[i], ctx, b, () =>
-            {
-                EmitNoGroupAggregateVisibleAggSteps(b, ctx, resultExprs, resultBase, nCols);
-            });
-        }
     }
 }

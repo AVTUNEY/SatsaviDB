@@ -1,10 +1,11 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Execution;
 using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool IsLiteralOrParam(Expr e) => QueryPlanningHelpers.IsLiteralOrParam(e);
@@ -36,8 +37,8 @@ internal static partial class PhysicalSelectCompiler
             var cname = colExpr.Name ?? "";
             var calias = colExpr.TableName ?? "";
             if (colName == null) { colName = cname; tableAlias = calias; }
-            else if (!string.Equals(colName, cname, StringComparison.OrdinalIgnoreCase)
-                  || !string.Equals(tableAlias, calias, StringComparison.OrdinalIgnoreCase)) return null;
+            else if (!SqlIdentifier.Equals(colName, cname)
+                  || !SqlIdentifier.Equals(tableAlias, calias)) return null;
             values.Add(valExpr);
         }
         if (colName == null || values.Count < 2) return null;
@@ -51,7 +52,7 @@ internal static partial class PhysicalSelectCompiler
 
     private static void CollectOrLeaves(Expr e, List<Expr> result)
     {
-        if (e.Kind == ExprKind.Binary && string.Equals(e.Name, "OR", StringComparison.OrdinalIgnoreCase))
+        if (e.Kind == ExprKind.Binary && SqlIdentifier.Equals(e.Name, "OR"))
         {
             if (e.Args?.Count > 0) CollectOrLeaves(e.Args[0], result);
             if (e.Args?.Count > 1) CollectOrLeaves(e.Args[1], result);
@@ -74,7 +75,7 @@ internal static partial class PhysicalSelectCompiler
         var conjuncts = new List<Expr>();
         void Flatten(Expr e)
         {
-            if (e.Kind == ExprKind.Binary && string.Equals(e.Name, "AND", StringComparison.OrdinalIgnoreCase)
+            if (e.Kind == ExprKind.Binary && SqlIdentifier.Equals(e.Name, "AND")
                 && e.Args != null && e.Args.Count == 2)
             {
                 Flatten(e.Args[0]);
@@ -96,7 +97,7 @@ internal static partial class PhysicalSelectCompiler
             return true;
         }
 
-        var eqMap = new Dictionary<string, (int ConjunctIdx, Expr OuterExpr)>(StringComparer.OrdinalIgnoreCase);
+        var eqMap = new Dictionary<string, (int ConjunctIdx, Expr OuterExpr, Affinity KeyAffinity)>(SqlIdentifier.Comparer);
 
         for (int ci = 0; ci < conjuncts.Count; ci++)
         {
@@ -106,16 +107,21 @@ internal static partial class PhysicalSelectCompiler
 
             var L = cj.Args[0];
             var R = cj.Args[1];
+            if (ExprCompiler.ComparisonCollation(L, R, ctx) != null) continue;
             string? innerColName;
             Expr? outerExpr = null;
+            Expr innerExpr;
             if (TryInnerCol(L, out innerColName) && ExprRefsOnlyOuterCursors(R, innerCursor, ctx))
-                outerExpr = R;
+                (innerExpr, outerExpr) = (L, R);
             else if (TryInnerCol(R, out innerColName) && ExprRefsOnlyOuterCursors(L, innerCursor, ctx))
-                outerExpr = L;
+                (innerExpr, outerExpr) = (R, L);
             else
                 continue;
+            var innerColumn = ctx.ResolveColumnFull(innerExpr.TableName, innerExpr.Name ?? "").colInfo;
+            if (innerColumn == null || !ExprCompiler.IndexColumnServesComparison(innerColumn, outerExpr, ctx))
+                continue;
 
-            eqMap[innerColName!] = (ci, outerExpr);
+            eqMap[innerColName!] = (ci, outerExpr, ExprCompiler.ProbeKeyAffinity(innerColumn, outerExpr, ctx));
         }
 
         if (eqMap.Count == 0) return null;
@@ -123,8 +129,9 @@ internal static partial class PhysicalSelectCompiler
         IndexJoinProbe? bestProbe = null;
         int bestMatchCount = 0;
 
-        foreach (var idx in schema.IndexesForTable(innerTable.Name))
+        foreach (var idx in schema.IndexesForTable(innerTable))
         {
+            if (idx.HasCollatedKeyColumns) continue;
             if (idx.Columns.Count == 0) continue;
             if (idx.WhereExpr != null) continue;
             if (idx.ColumnExprs.Count > 0 && idx.ColumnExprs[0] != null) continue;
@@ -132,15 +139,17 @@ internal static partial class PhysicalSelectCompiler
             int matchCount = 0;
             var matchedConjuncts = new List<int>();
             var matchedExprs = new List<Expr>();
+            var matchedAffinities = new List<Affinity>();
 
             for (int i = 0; i < idx.Columns.Count; i++)
             {
                 if (eqMap.TryGetValue(idx.Columns[i], out var entry))
                 {
-                    var (conjIdx, outerExpr) = entry;
+                    var (conjIdx, outerExpr, keyAffinity) = entry;
                     matchCount++;
                     matchedConjuncts.Add(conjIdx);
                     matchedExprs.Add(outerExpr);
+                    matchedAffinities.Add(keyAffinity);
                 }
                 else
                 {
@@ -170,6 +179,7 @@ internal static partial class PhysicalSelectCompiler
                     IndexName = idx.Name,
                     OuterKeyExpr = matchedExprs[0],
                     OuterKeyExprs = matchedExprs,
+                    KeyAffinities = matchedAffinities,
                     KeyColumnCount = matchCount,
                     Residual = residual
                 };
@@ -188,7 +198,7 @@ internal static partial class PhysicalSelectCompiler
         var conjuncts = new List<Expr>();
         void Flatten(Expr e)
         {
-            if (e.Kind == ExprKind.Binary && string.Equals(e.Name, "AND", StringComparison.OrdinalIgnoreCase)
+            if (e.Kind == ExprKind.Binary && SqlIdentifier.Equals(e.Name, "AND")
                 && e.Args != null && e.Args.Count == 2)
             { Flatten(e.Args[0]); Flatten(e.Args[1]); }
             else conjuncts.Add(e);
@@ -210,15 +220,35 @@ internal static partial class PhysicalSelectCompiler
         foreach (var cj in conjuncts)
         {
             if (cj.Kind != ExprKind.Binary || cj.Name != "="
-                || cj.Args == null || cj.Args.Count != 2) continue;
+                || cj.Args == null || cj.Args.Count != 2 || IsFtsMatchTerm(cj, ctx)) continue;
             var L = cj.Args[0];
             var R = cj.Args[1];
-            if (TryInnerCol(L, out var innerExpr) && ExprRefsOnlyOuterCursors(R, innerCursor, ctx))
+            if (ExprCompiler.ComparisonCollation(L, R, ctx) != null) continue;
+            if (TryInnerCol(L, out var innerExpr) && ExprRefsOnlyOuterCursors(R, innerCursor, ctx) &&
+                HashKeyNeedsNoConversion(innerExpr!, R, ctx))
                 return (innerExpr!, R);
-            if (TryInnerCol(R, out innerExpr) && ExprRefsOnlyOuterCursors(L, innerCursor, ctx))
+            if (TryInnerCol(R, out innerExpr) && ExprRefsOnlyOuterCursors(L, innerCursor, ctx) &&
+                HashKeyNeedsNoConversion(innerExpr!, L, ctx))
                 return (innerExpr!, L);
         }
         return null;
+    }
+
+    private static bool IsFtsMatchTerm(Expr term, CompileContext ctx)
+    {
+        foreach (var (alias, table, _) in ctx.Tables)
+        {
+            if (table.IsFts5 && FtsMatchTarget.IsMatchTerm(term, alias, table, out _))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HashKeyNeedsNoConversion(Expr innerColumn, Expr outerKey, CompileContext ctx)
+    {
+        var column = ctx.ResolveColumnFull(innerColumn.TableName, innerColumn.Name ?? "").colInfo;
+        return column != null && ExprCompiler.ProbeKeyNeedsNoConversion(column, outerKey, ctx);
     }
 
     private static bool ShouldUseRowidPayloadCache(IndexInfo? innerIndex)
@@ -293,7 +323,7 @@ internal static partial class PhysicalSelectCompiler
 
         var (resultColumn, funcName, nArg, star, _) = aggInfoList[0];
         if (resultColumn != 0 || star || nArg != 1 ||
-            !string.Equals(funcName, "sum", StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(funcName, "sum"))
             return false;
 
         var sumExpr = resultExprs[0].Expression;
@@ -343,7 +373,7 @@ internal static partial class PhysicalSelectCompiler
         var groupResultExpr = resultExprs[0].Expression;
         if (groupResultExpr?.Kind != ExprKind.Column ||
             groupBy[0].Kind != ExprKind.Column ||
-            !string.Equals(groupResultExpr.Name, groupBy[0].Name, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(groupResultExpr.Name, groupBy[0].Name))
         {
             return false;
         }
@@ -355,7 +385,7 @@ internal static partial class PhysicalSelectCompiler
             if (resultColumn == 1 &&
                 star &&
                 nArg == 0 &&
-                string.Equals(funcName, "count", StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(funcName, "count"))
             {
                 hasCount = true;
                 continue;
@@ -364,7 +394,7 @@ internal static partial class PhysicalSelectCompiler
             if (resultColumn == 2 &&
                 !star &&
                 nArg == 1 &&
-                string.Equals(funcName, "sum", StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(funcName, "sum"))
             {
                 var sumExpr = resultExprs[2].Expression;
                 if (sumExpr?.Args == null || sumExpr.Args.Count != 1 || sumExpr.Filter != null)

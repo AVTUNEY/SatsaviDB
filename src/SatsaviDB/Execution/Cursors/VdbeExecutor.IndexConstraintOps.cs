@@ -49,7 +49,7 @@ internal sealed partial class VdbeExecutor
 
         int position = cursor.IndexData.FindFirstGE(keys, columnCount);
         bool conflict = position < cursor.IndexData.Entries.Count &&
-                        IndexInfo.CompareKeys(
+                        cursor.IndexData.CompareKeys(
                             cursor.IndexData.Entries[position].Keys,
                             keys,
                             columnCount) == 0;

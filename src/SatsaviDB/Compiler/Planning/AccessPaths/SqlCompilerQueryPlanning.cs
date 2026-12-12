@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -37,6 +38,7 @@ internal struct IndexJoinProbe
     public string IndexName = "";
     public Expr OuterKeyExpr = null!;
     public List<Expr>? OuterKeyExprs;
+    public List<Execution.Affinity>? KeyAffinities;
     public int KeyColumnCount;
     public Expr? Residual;
 
@@ -58,25 +60,37 @@ internal static class QueryPlanningHelpers
     {
         var result = new List<WhereTerm>();
         if (where == null) return result;
-        CollectWhereTermsRec(where, result);
+        CollectWhereTermsRec(where, result, exactKeyTermsOnly: false);
         return result;
     }
 
-    private static void CollectWhereTermsRec(Expr e, List<WhereTerm> result)
+    public static List<WhereTerm> CollectExactKeyTerms(Expr? where)
+    {
+        var result = new List<WhereTerm>();
+        if (where == null) return result;
+        CollectWhereTermsRec(where, result, exactKeyTermsOnly: true);
+        return result;
+    }
+
+    private static void CollectWhereTermsRec(Expr e, List<WhereTerm> result, bool exactKeyTermsOnly)
     {
         if (e.Kind == ExprKind.Binary &&
-            string.Equals(e.Name, "AND", StringComparison.OrdinalIgnoreCase))
+            SqlIdentifier.Equals(e.Name, "AND"))
         {
-            if (e.Args?.Count > 0 && e.Args[0] != null) CollectWhereTermsRec(e.Args[0], result);
-            if (e.Args?.Count > 1 && e.Args[1] != null) CollectWhereTermsRec(e.Args[1], result);
+            if (e.Args?.Count > 0 && e.Args[0] != null) CollectWhereTermsRec(e.Args[0], result, exactKeyTermsOnly);
+            if (e.Args?.Count > 1 && e.Args[1] != null) CollectWhereTermsRec(e.Args[1], result, exactKeyTermsOnly);
             return;
         }
-        if (e.Kind == ExprKind.Between && !e.Negated && e.Args?.Count == 3)
+        if (e.Kind == ExprKind.Between && !e.Negated && e.Args?.Count == 3 && !HasCollatedOperand(e))
         {
             var col = e.Args[0];
             var lower = e.Args[1];
             var upper = e.Args[2];
-            if (col.Kind == ExprKind.Column && IsLiteralOrParam(lower) && IsLiteralOrParam(upper))
+            bool comparable = exactKeyTermsOnly
+                ? IsComparableOperand(lower, exactKeys: true) && IsComparableOperand(upper, exactKeys: true) &&
+                  (!IsComparableOperand(lower, exactKeys: false) || !IsComparableOperand(upper, exactKeys: false))
+                : IsComparableOperand(lower, exactKeys: false) && IsComparableOperand(upper, exactKeys: false);
+            if (col.Kind == ExprKind.Column && comparable)
             {
                 result.Add(new WhereTerm
                 {
@@ -95,12 +109,22 @@ internal static class QueryPlanningHelpers
                 return;
             }
         }
-        var term = TryExtractColTerm(e);
+        if (exactKeyTermsOnly)
+        {
+            if (TryExtractColTerm(e, exactKeys: false) == null && TryExtractColTerm(e, exactKeys: true) is { } exactTerm)
+                result.Add(exactTerm);
+            return;
+        }
+
+        var term = TryExtractColTerm(e, exactKeys: false);
         if (term != null) result.Add(term.Value);
     }
 
-    private static WhereTerm? TryExtractColTerm(Expr e)
+    private static WhereTerm? TryExtractColTerm(Expr e, bool exactKeys)
     {
+        if (HasCollatedOperand(e))
+            return null;
+
         if (e.Kind == ExprKind.In_List && !e.Negated)
         {
             var col = e.Args?.Count > 0 ? e.Args[0] : null;
@@ -108,7 +132,7 @@ internal static class QueryPlanningHelpers
             {
                 bool allLiteral = true;
                 for (int i = 1; i < e.Args.Count; i++)
-                    if (!IsLiteralOrParam(e.Args[i])) { allLiteral = false; break; }
+                    if (!IsLiteralOrParam(e.Args[i]) || (!exactKeys && IsInexactIndexKey(e.Args[i]))) { allLiteral = false; break; }
                 if (allLiteral)
                     return new WhereTerm { ColName = col.Name ?? "", TableAlias = col.TableName ?? "", Op = "IN", ValueExpr = e };
             }
@@ -169,14 +193,14 @@ internal static class QueryPlanningHelpers
         var rhs = e.Args?.Count > 1 ? e.Args[1] : null;
         if (lhs == null || rhs == null) return null;
 
-        if (lhs.Kind == ExprKind.Column && IsLiteralOrParam(rhs))
+        if (lhs.Kind == ExprKind.Column && IsComparableOperand(rhs, exactKeys))
         {
             string name = lhs.Name ?? "";
             string alias = lhs.TableName ?? "";
             return new WhereTerm { ColName = name, TableAlias = alias, Op = op, ValueExpr = rhs };
         }
 
-        if (rhs.Kind == ExprKind.Column && IsLiteralOrParam(lhs))
+        if (rhs.Kind == ExprKind.Column && IsComparableOperand(lhs, exactKeys))
         {
             string name = rhs.Name ?? "";
             string alias = rhs.TableName ?? "";
@@ -185,15 +209,15 @@ internal static class QueryPlanningHelpers
             return new WhereTerm { ColName = name, TableAlias = alias, Op = flippedOp, ValueExpr = lhs, Reversed = true };
         }
 
-        if (lhs.Kind == ExprKind.Function && IsLiteralOrParam(rhs))
+        if (lhs.Kind == ExprKind.Function && IsComparableOperand(rhs, exactKeys))
         {
-            string exprSql = StatementSerializer.ExprToSql(lhs).ToLowerInvariant();
+            string exprSql = SqlIdentifier.ToLowerAscii(StatementSerializer.ExprToSql(lhs));
             return new WhereTerm { ColName = "", TableAlias = "", Op = op, ValueExpr = rhs, ExprSql = exprSql };
         }
 
-        if (rhs.Kind == ExprKind.Function && IsLiteralOrParam(lhs))
+        if (rhs.Kind == ExprKind.Function && IsComparableOperand(lhs, exactKeys))
         {
-            string exprSql = StatementSerializer.ExprToSql(rhs).ToLowerInvariant();
+            string exprSql = SqlIdentifier.ToLowerAscii(StatementSerializer.ExprToSql(rhs));
             string flippedOp = op switch { "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", _ => op };
             return new WhereTerm { ColName = "", TableAlias = "", Op = flippedOp, ValueExpr = lhs, Reversed = true, ExprSql = exprSql };
         }
@@ -201,13 +225,120 @@ internal static class QueryPlanningHelpers
         return null;
     }
 
+    public static bool TryBuildDistinctInValues(IReadOnlyList<Expr> values, out List<Expr> distinct)
+        => TryBuildDistinctInValues(values, out distinct, null, exactKeys: false);
+
+    public static bool TryBuildDistinctInValues(
+        IReadOnlyList<Expr> values, out List<Expr> distinct, string? keyCollation, bool exactKeys)
+    {
+        distinct = new List<Expr>(values.Count);
+        bool hasParameter = false;
+        foreach (var value in values)
+        {
+            if (value.Collation != null || !IsLiteralOrParam(value) || (!exactKeys && IsInexactIndexKey(value)))
+                return false;
+            if (value.Kind == ExprKind.Lit_Null)
+                continue;
+            if (value.Kind == ExprKind.Variable)
+            {
+                hasParameter = true;
+                distinct.Add(value);
+                continue;
+            }
+
+            bool duplicate = false;
+            foreach (var kept in distinct)
+            {
+                if (SameIndexKeyLiteral(kept, value, keyCollation))
+                {
+                    duplicate = true;
+                    break;
+                }
+            }
+
+            if (!duplicate)
+                distinct.Add(value);
+        }
+
+        return distinct.Count > 0 && (!hasParameter || distinct.Count == 1);
+    }
+
+    private static bool SameIndexKeyLiteral(Expr left, Expr right, string? keyCollation)
+    {
+        if (left.Kind == ExprKind.Variable || right.Kind == ExprKind.Variable)
+            return false;
+
+        if (left.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float &&
+            right.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float)
+        {
+            if (left.Kind == ExprKind.Lit_Int && right.Kind == ExprKind.Lit_Int)
+                return left.IntVal == right.IntVal;
+            if (left.Kind == ExprKind.Lit_Float && right.Kind == ExprKind.Lit_Float)
+                return left.FloatVal.Equals(right.FloatVal);
+
+            long integer = left.Kind == ExprKind.Lit_Int ? left.IntVal : right.IntVal;
+            double real = left.Kind == ExprKind.Lit_Float ? left.FloatVal : right.FloatVal;
+            return real >= -9223372036854775808.0 && real < 9223372036854775808.0 &&
+                   Math.Floor(real) == real && (long)real == integer;
+        }
+
+        if (keyCollation != null && left.Kind == ExprKind.Lit_String && right.Kind == ExprKind.Lit_String)
+        {
+            return Execution.VdbeMem.CompareText(
+                System.Text.Encoding.UTF8.GetBytes(left.StrVal ?? ""),
+                System.Text.Encoding.UTF8.GetBytes(right.StrVal ?? ""),
+                keyCollation) == 0;
+        }
+
+        return left.Kind == right.Kind &&
+               left.Kind is ExprKind.Lit_String or ExprKind.Lit_Blob &&
+               string.Equals(left.StrVal, right.StrVal, StringComparison.Ordinal);
+    }
+
+    private static bool HasCollatedOperand(Expr e)
+    {
+        if (e.Collation != null)
+            return true;
+        if (e.Args == null)
+            return false;
+        foreach (var arg in e.Args)
+        {
+            if (arg.Collation != null)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsComparableOperand(Expr e, bool exactKeys)
+        => e.Kind != ExprKind.Lit_Null && IsLiteralOrParam(e) && (exactKeys || !IsInexactIndexKey(e));
+
+    public static bool IsInexactIndexKey(Expr e) => e.Kind switch
+    {
+        ExprKind.Lit_Int => e.IntVal >= MaxExactIndexInteger || e.IntVal <= -MaxExactIndexInteger,
+        ExprKind.Lit_Float => Math.Abs(e.FloatVal) >= MaxExactIndexInteger,
+        _ => false,
+    };
+
+    private const long MaxExactIndexInteger = 1L << 53;
+
+    public static bool HasTextAffinity(ColumnInfo column)
+    {
+        string type = column.TypeName ?? "";
+        if (type.Contains("INT", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return type.Contains("CHAR", StringComparison.OrdinalIgnoreCase) ||
+               type.Contains("CLOB", StringComparison.OrdinalIgnoreCase) ||
+               type.Contains("TEXT", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsNonNullLiteral(Expr e)
+        => e.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String or ExprKind.Lit_Blob;
+
     public static bool IsLiteralOrParam(Expr e)
         => e.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String
                    or ExprKind.Lit_Blob or ExprKind.Lit_Null or ExprKind.Variable;
 
-    public static bool IsIntegerPrimaryKey(ColumnInfo col)
-        => col.PrimaryKey &&
-           (col.TypeName ?? "").StartsWith("INT", StringComparison.OrdinalIgnoreCase);
+    public static bool IsIntegerPrimaryKey(ColumnInfo col) => col.IsRowidAlias;
 
     public static bool ExprRefsOnlyOuterCursors(Expr? e, int innerCursor, CompileContext ctx)
     {

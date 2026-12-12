@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Text;
 using SatsaviDB.Functions;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Execution;
 
@@ -11,20 +12,20 @@ internal sealed partial class VdbeExecutor
         if (name == null)
             return false;
 
-        if (string.Equals(name, "length", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(name, "char_length", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(name, "length") ||
+            SqlIdentifier.Equals(name, "char_length"))
         {
             FastLength(in arg, ref result);
             return true;
         }
 
-        if (string.Equals(name, "lower", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(name, "lower"))
         {
             FastAsciiCase(in arg, ref result, toUpper: false);
             return true;
         }
 
-        if (string.Equals(name, "upper", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(name, "upper"))
         {
             FastAsciiCase(in arg, ref result, toUpper: true);
             return true;
@@ -71,13 +72,6 @@ internal sealed partial class VdbeExecutor
             for (int i = 0; i < source.Length; i++)
             {
                 byte b = source[i];
-                if (b >= 0x80)
-                {
-                    string text = Encoding.UTF8.GetString(source);
-                    result.SetStringSpan(Encoding.UTF8.GetBytes(
-                        toUpper ? text.ToUpperInvariant() : text.ToLowerInvariant()));
-                    return;
-                }
                 changed |= toUpper
                     ? b >= (byte)'a' && b <= (byte)'z'
                     : b >= (byte)'A' && b <= (byte)'Z';
@@ -114,7 +108,8 @@ internal sealed partial class VdbeExecutor
             return;
         }
 
-        result.SetStringSpan(Encoding.UTF8.GetBytes(MemToInvariantString(in arg).ToLowerInvariant()));
+        string text = MemToInvariantString(in arg);
+        result.SetStringSpan(Encoding.UTF8.GetBytes(toUpper ? text.ToUpperInvariant() : text.ToLowerInvariant()));
     }
 
     private static int CountUtf8CodePoints(ReadOnlySpan<byte> utf8)
@@ -150,7 +145,7 @@ internal sealed partial class VdbeExecutor
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
             return m.I.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if ((m.Flags & MemFlags.Real) != 0)
-            return m.R.ToString("G", System.Globalization.CultureInfo.InvariantCulture);
+            return VdbeMem.FormatDouble(m.R);
         if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
             return Encoding.UTF8.GetString(m.Z, 0, m.N);
         return string.Empty;
@@ -165,7 +160,7 @@ internal sealed partial class VdbeExecutor
         var function = op.P4.FuncCache;
         if (function == null)
         {
-            function = FunctionRegistry.Lookup(op.P4.Z);
+            function = FunctionRegistry.LookupScalar(op.P4.Z, argumentCount);
             op.P4.FuncCache = function;
         }
 
@@ -202,15 +197,15 @@ internal sealed partial class VdbeExecutor
             return false;
 
         if ((argumentCount == 2 || argumentCount == 3) &&
-            (string.Equals(name, "substr", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(name, "substring", StringComparison.OrdinalIgnoreCase)))
+            (SqlIdentifier.Equals(name, "substr") ||
+             SqlIdentifier.Equals(name, "substring")))
         {
             return TryFastAsciiSubstring(
                 registers, argumentBase, argumentCount, ref result);
         }
 
         if (argumentCount == 3 &&
-            string.Equals(name, "replace", StringComparison.OrdinalIgnoreCase))
+            SqlIdentifier.Equals(name, "replace"))
         {
             return TryFastUtf8Replace(registers, argumentBase, ref result);
         }
@@ -232,29 +227,29 @@ internal sealed partial class VdbeExecutor
 
         ReadOnlySpan<byte> source = value.Z.AsSpan(0, value.N);
         for (int i = 0; i < source.Length; i++)
-            if (source[i] >= 0x80) return false;
+            if (source[i] >= 0x80 || source[i] == 0) return false;
 
-        long start = IntVal(in registers[argumentBase + 1]);
-        long length = argumentCount == 3
-            ? IntVal(in registers[argumentBase + 2])
-            : source.Length;
-        if (start < 1)
+        ref Mem startValue = ref registers[argumentBase + 1];
+        if ((startValue.Flags & MemFlags.Int) == 0)
+            return false;
+        long p1 = startValue.I;
+        long p2 = SatsaviLimits.MaxLength;
+        if (argumentCount == 3)
         {
-            if (length > 0) length += start - 1;
-            start = 1;
+            ref Mem lengthValue = ref registers[argumentBase + 2];
+            if ((lengthValue.Flags & MemFlags.Int) == 0)
+                return false;
+            p2 = lengthValue.I;
         }
 
-        long index = start - 1;
-        if (index >= source.Length || length <= 0)
+        BuiltinFunctions.SubstrRange(ref p1, ref p2, source.Length);
+        if (p1 >= source.Length)
         {
             result.SetStringSpan(ReadOnlySpan<byte>.Empty);
             return true;
         }
-        if (index < 0 || index > int.MaxValue)
-            return false;
-
-        int offset = (int)index;
-        int count = (int)Math.Min(length, source.Length - offset);
+        int offset = (int)p1;
+        int count = (int)Math.Min(p2, source.Length - offset);
         result.SetStringSpan(source.Slice(offset, count));
         return true;
     }
@@ -278,6 +273,12 @@ internal sealed partial class VdbeExecutor
              ((toValue.Flags & MemFlags.Str) == 0 || toValue.Z == null)))
         {
             return false;
+        }
+
+        if ((fromValue.Flags & MemFlags.Null) != 0 || (toValue.Flags & MemFlags.Null) != 0)
+        {
+            result.SetNull();
+            return true;
         }
 
         ReadOnlySpan<byte> source = value.Z.AsSpan(0, value.N);
@@ -356,7 +357,7 @@ internal sealed partial class VdbeExecutor
         var function = op.P4.FuncCache;
         if (function == null)
         {
-            function = FunctionRegistry.Lookup(op.P4.Z);
+            function = FunctionRegistry.LookupAggregate(op.P4.Z);
             op.P4.FuncCache = function;
         }
 
@@ -392,7 +393,7 @@ internal sealed partial class VdbeExecutor
         var function = op.P4.FuncCache;
         if (function == null)
         {
-            function = FunctionRegistry.Lookup(op.P4.Z);
+            function = FunctionRegistry.LookupAggregate(op.P4.Z);
             op.P4.FuncCache = function;
         }
 
@@ -410,11 +411,12 @@ internal sealed partial class VdbeExecutor
         }
         var context = aggregate!;
 
+        bool keepsState = op.Opcode == Opcode.AggValue;
         if (TryFinalAggFast(function.AggFastKind, context, ref registers[resultRegister]))
         {
             if (rentedForFinalOnly)
                 AggregateContextPool.Return(context);
-            else
+            else if (!keepsState)
                 RemoveAgg(accumulatorRegister);
             return;
         }
@@ -424,7 +426,7 @@ internal sealed partial class VdbeExecutor
 
         if (rentedForFinalOnly)
             AggregateContextPool.Return(context);
-        else
+        else if (!keepsState)
             RemoveAgg(accumulatorRegister);
     }
 }

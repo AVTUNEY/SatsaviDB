@@ -26,9 +26,6 @@ internal sealed class Wal
     private uint _generation;
     private ulong _snapshotSequence;
     private readonly Dictionary<uint, uint> _index = new();
-    // Checkpoint scratch state is protected by _indexLock. Retaining its
-    // capacity avoids rebuilding two potentially large collections on every
-    // automatic checkpoint.
     private readonly Dictionary<uint, uint> _checkpointPageFrames = new();
     private readonly List<(uint Pgno, uint FrameNo)> _checkpointPages = new();
     private readonly ReaderWriterLockSlim _indexLock = new();
@@ -50,8 +47,11 @@ internal sealed class Wal
     private byte[]? _frameWriteBuffer;
     private byte[]? _batchWriteBuffer;
 
-    public ResultCode Open(IVirtualFileSystem vfs, string walPath, int pageSize)
+    public ResultCode Open(IVirtualFileSystem vfs, string walPath, int pageSize,
+        StorageConnectionProbe? connectionProbe = null)
     {
+        _connectionProbe = connectionProbe;
+        bool ownsWriterRole = connectionProbe?.HoldsWriterRole == true;
         _vfs = vfs;
         _walPath = walPath;
         _pageSize = pageSize;
@@ -64,53 +64,131 @@ internal sealed class Wal
         var rc = vfs.Open(walPath, flags, out _fd, out _);
         if (rc != ResultCode.OK) return rc;
 
-        Span<byte> hdr = stackalloc byte[WalHeaderSize];
-        bool recovered = _fd!.Read(hdr, WalHeaderSize, 0) == ResultCode.OK && RecoverFromExistingWal(hdr);
-        if (!recovered)
+        for (int attempt = 0; ; attempt++)
         {
-            rc = WriteWalHeader();
+            var published = _sharedIndex.ReadState();
+            if (ScanWal() && IndexDescribesScannedWal(published))
+            {
+                if (TryAdoptPublishedState(published, ownsWriterRole))
+                    return RefreshSnapshot();
+            }
+            else
+            {
+                rc = TryInitializeIndex(ownsWriterRole, out bool initialized);
+                if (rc != ResultCode.OK) return rc;
+                if (initialized) return RefreshSnapshot();
+            }
+            if (attempt == MaxOpenReconciliationAttempts) return ResultCode.Busy;
+            Thread.Sleep(1);
+        }
+    }
+
+    private const int MaxOpenReconciliationAttempts = 1000;
+    private StorageConnectionProbe? _connectionProbe;
+
+    private bool ScanWal()
+    {
+        Span<byte> header = stackalloc byte[WalHeaderSize];
+        if (_fd!.Read(header, WalHeaderSize, 0) == ResultCode.OK && RecoverFromExistingWal(header))
+            return true;
+        _index.Clear();
+        _frames.Clear();
+        _nFrames = 0;
+        _dbSize = 0;
+        return false;
+    }
+
+    private bool IndexDescribesScannedWal(WalIndexState published)
+        => published.Sequence != 0 &&
+            published.Salt1 == _salt1 && published.Salt2 == _salt2 &&
+            published.CommittedFrame <= _nFrames;
+
+    private bool TryAdoptPublishedState(WalIndexState published, bool ownsWriterRole)
+    {
+        if (published.CommittedFrame < _nFrames)
+        {
+            using var writer = TryAcquireReconciliationWriter(ownsWriterRole);
+            if (writer == null)
+                TrimSnapshotTo(published.CommittedFrame);
+            else if (!TryPublishUnpublishedTail(ref published))
+                return false;
+        }
+        SetSnapshotBaseline(published);
+        return true;
+    }
+
+    private bool TryPublishUnpublishedTail(ref WalIndexState published)
+    {
+        var current = _sharedIndex!.ReadState();
+        if (current.Sequence != published.Sequence)
+            return false;
+        if (_sharedIndex.HasLiveStagedCommit(_connectionProbe?.ProcessCommitInFlight == true))
+        {
+            TrimSnapshotTo(published.CommittedFrame);
+            return true;
+        }
+        if (!ScanWal() || !IndexDescribesScannedWal(current))
+            return false;
+        if (current.CommittedFrame == _nFrames)
+            return true;
+        if (!_sharedIndex.TryPublish(current.Sequence, current.Generation, _salt1, _salt2,
+            _nFrames, _dbSize, out var recoveredState, _frames))
+            return false;
+        published = recoveredState;
+        return true;
+    }
+
+    private ResultCode TryInitializeIndex(bool ownsWriterRole, out bool initialized)
+    {
+        initialized = false;
+        using var writer = TryAcquireReconciliationWriter(ownsWriterRole);
+        if (writer == null) return ResultCode.OK;
+
+        var published = _sharedIndex!.ReadState();
+        bool validWal = ScanWal();
+        if (validWal && IndexDescribesScannedWal(published))
+        {
+            initialized = TryAdoptPublishedState(published, ownsWriterRole: true);
+            return ResultCode.OK;
+        }
+        if (!validWal)
+        {
+            var rc = WriteWalHeader();
             if (rc != ResultCode.OK) return rc;
         }
 
-        var published = _sharedIndex.ReadState();
-        _generation = published.Generation;
-        if (published.Salt1 == _salt1 && published.Salt2 == _salt2 &&
-            published.CommittedFrame <= _nFrames)
-        {
-            if (published.CommittedFrame < _nFrames)
-            {
-                try
-                {
-                    using var recoveryWriter = _sharedIndex.AcquireWriter(0, default);
-                    if (_sharedIndex.TryPublish(published.Sequence, _generation, _salt1, _salt2,
-                        _nFrames, _dbSize, out var recoveredState, _frames))
-                    {
-                        published = recoveredState;
-                    }
-                }
-                catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
-                {
-                    TrimSnapshotTo(published.CommittedFrame);
-                }
-            }
-        }
-        else
-        {
-            _generation++;
-            if (_sharedIndex.TryPublish(published.Sequence, _generation, _salt1, _salt2,
-                _nFrames, _dbSize, out var initializedState, _frames))
-            {
-                published = initializedState;
-            }
-        }
+        _generation = published.Generation + 1;
+        if (!_sharedIndex.TryPublish(published.Sequence, _generation, _salt1, _salt2,
+            _nFrames, _dbSize, out var initializedState, _frames))
+            return ResultCode.OK;
+        SetSnapshotBaseline(initializedState);
+        initialized = true;
+        return ResultCode.OK;
+    }
 
-        // The local frame map represents exactly 'published'. A concurrent
-        // writer may advance the shared head after that point; refresh from
-        // this known baseline instead of adopting a newer sequence before its
-        // frame-map changes have been loaded.
+    private void SetSnapshotBaseline(WalIndexState published)
+    {
         _snapshotSequence = published.Sequence;
         _generation = published.Generation;
-        return RefreshSnapshot();
+    }
+
+    private IDisposable? TryAcquireReconciliationWriter(bool ownsWriterRole)
+    {
+        if (ownsWriterRole) return OwnedWriterRole.Instance;
+        try
+        {
+            return _sharedIndex!.AcquireWriter(0, default);
+        }
+        catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
+        {
+            return null;
+        }
+    }
+
+    private sealed class OwnedWriterRole : IDisposable
+    {
+        internal static readonly OwnedWriterRole Instance = new();
+        public void Dispose() { }
     }
 
     public ResultCode Close()
@@ -265,6 +343,38 @@ internal sealed class Wal
         finally { RecordTicks(ref _publishTicks, publishStarted); }
     }
 
+    internal bool PublishedCovers(uint frame)
+    {
+        if (_sharedIndex == null) return true;
+        var published = _sharedIndex.ReadState();
+        return published.Generation == _generation && published.Salt1 == _salt1 &&
+            published.Salt2 == _salt2 && published.CommittedFrame >= frame;
+    }
+
+    internal bool TryGetPendingStagedFrame(out uint frame)
+    {
+        frame = 0;
+        if (_sharedIndex == null) return false;
+        var staged = _sharedIndex.ReadStagedState();
+        if (staged.IsEmpty ||
+            staged.OwnerProcessId != unchecked((uint)Environment.ProcessId) ||
+            staged.BasePublishedSequence != _sharedIndex.ReadState().Sequence)
+            return false;
+        frame = staged.CommittedFrame;
+        return true;
+    }
+
+    internal ResultCode PromotePendingStagedBatch()
+    {
+        if (_sharedIndex == null || !TryGetPendingStagedFrame(out _))
+            return ResultCode.OK;
+        var rc = Sync(SyncFlags.Full);
+        if (rc != ResultCode.OK) return rc;
+        PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalSync);
+        _sharedIndex.TryPromoteLatestStaged(out _);
+        return ResultCode.OK;
+    }
+
     internal ResultCode ObservePromotedBatch(
         uint requiredFrame,
         out bool includesLaterFrames)
@@ -285,6 +395,20 @@ internal sealed class Wal
         finally { RecordTicks(ref _snapshotRefreshTicks, started); }
     }
 
+    internal void ForgetUnpublishedCommit()
+    {
+        AbandonStagedCommit();
+        var published = _sharedIndex?.ReadState() ?? WalIndexState.Empty;
+        if (published.Generation == _generation && published.Salt1 == _salt1 &&
+            published.Salt2 == _salt2 && published.CommittedFrame <= _nFrames)
+        {
+            TrimSnapshotTo(published.CommittedFrame);
+            _snapshotSequence = published.Sequence;
+            return;
+        }
+        _snapshotSequence = 0;
+    }
+
     private void DiscardStagedBatch()
     {
         if (_sharedIndex == null) return;
@@ -300,6 +424,16 @@ internal sealed class Wal
     public WalReaderRegistration? RegisterReaderSnapshot(int timeoutMilliseconds)
         => _sharedIndex?.RegisterReader(
             new WalReaderSnapshot(_generation, _nFrames), timeoutMilliseconds, default);
+
+    internal bool PublishedStateMovedPastSnapshot()
+    {
+        if (_sharedIndex == null) return false;
+        var published = _sharedIndex.ReadState();
+        return published.Generation != _generation ||
+            published.Salt1 != _salt1 ||
+            published.Salt2 != _salt2 ||
+            published.CommittedFrame > _nFrames;
+    }
 
     public uint OldestReaderFrame()
         => _sharedIndex?.OldestReaderFrame(_generation, _nFrames) ?? _nFrames;
@@ -434,8 +568,6 @@ internal sealed class Wal
             ResultCode rc;
             if (PagerCrashInjection.IsConfigured)
             {
-                // Preserve deterministic header/data crash boundaries during
-                // fault campaigns. Production writes use one contiguous call.
                 rc = _fd.Write(hdr, FrameHeaderSize, offset);
                 if (rc != ResultCode.OK) { _nFrames--; return rc; }
                 Interlocked.Add(ref _bytesAppended, FrameHeaderSize);
@@ -698,6 +830,11 @@ internal sealed class Wal
                     uint committedSize = BinaryPrimitives.ReadUInt32BigEndian(commitHeader[4..]);
                     if (committedSize != 0) checkpointDbSize = committedSize;
                 }
+                if (_checkpointPages.Count > 0)
+                {
+                    var walSyncRc = _fd!.Sync(SyncFlags.Full);
+                    if (walSyncRc != ResultCode.OK) return walSyncRc;
+                }
                 foreach (var (pgno, frameNo) in _checkpointPages)
                 {
                     long walOffset = FrameOffset(frameNo) + FrameHeaderSize;
@@ -725,17 +862,11 @@ internal sealed class Wal
                 if (syncRc != ResultCode.OK) return syncRc;
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointDbSync);
 
-                // Readers continue resolving their snapshot through the current
-                // WAL generation. Copying safe frames is allowed; resetting or
-                // recycling frame numbers is not.
                 if (hasReaders)
                     return mode == (int)SatsaviCheckpointMode.Passive
                         ? ResultCode.OK
                         : ResultCode.Busy;
 
-                // FULL guarantees that every committed frame has reached the
-                // database file but deliberately preserves the current WAL
-                // generation. RESTART and TRUNCATE additionally recycle it.
                 if (mode == (int)SatsaviCheckpointMode.Full)
                     return ResultCode.OK;
 

@@ -1,10 +1,10 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool IsRowidOrderedExpr(Expr expr, CompileContext ctx, TableInfo table)
@@ -26,8 +26,21 @@ internal static partial class PhysicalSelectCompiler
         string alias,
         TableInfo ti,
         DatabaseSchema schema,
-        bool caseSensitiveLike = false)
-        => AccessPathPlanner.Plan(terms, alias, ti, schema, caseSensitiveLike);
+        bool caseSensitiveLike = false,
+        Expr? where = null)
+        => AccessPathPlanner.Plan(terms, alias, ti, schema, caseSensitiveLike, ExactKeyTerms(where, ti, schema));
+
+    private static List<WhereTerm>? ExactKeyTerms(Expr? where, TableInfo table, DatabaseSchema schema)
+    {
+        if (where == null)
+            return null;
+        foreach (var index in schema.IndexesForTable(table))
+        {
+            if (index.UsesCollatedOrder)
+                return QueryPlanningHelpers.CollectExactKeyTerms(where);
+        }
+        return null;
+    }
 
     private static string? IncrementString(string s)
     {
@@ -70,15 +83,20 @@ internal static partial class PhysicalSelectCompiler
             for (int ci = 0; ci < cols.Count; ci++)
             {
                 var rc = cols[ci];
-                if (rc.Alias != null && string.Equals(rc.Alias, obExpr.Name, StringComparison.OrdinalIgnoreCase))
+                if (rc.Alias != null && SqlIdentifier.Equals(rc.Alias, obExpr.Name))
                     return ci;
                 if (rc.Expression?.Kind == ExprKind.Column &&
-                    string.Equals(rc.Expression.Name, obExpr.Name, StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(rc.Expression.Name, obExpr.Name))
                     return ci;
             }
         }
         return -1;
     }
+
+    internal static bool IsBinaryColumnReference(Expr expr)
+        => expr.Kind == ExprKind.Column &&
+           !string.IsNullOrEmpty(expr.Name) &&
+           expr.Collation == null;
 
     internal static bool TryUseIndexForSingleColumnOrder(
         IndexInfo index,
@@ -98,9 +116,9 @@ internal static partial class PhysicalSelectCompiler
             return false;
 
         var expr = orderBy[0].Expr;
-        if (expr.Kind != ExprKind.Column || string.IsNullOrEmpty(expr.Name))
+        if (!IsBinaryColumnReference(expr))
             return false;
-        if (!string.Equals(index.Columns[0], expr.Name, StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(index.Columns[0], expr.Name))
             return false;
 
         bool indexDesc = index.Descending.Count > 0 && index.Descending[0];
@@ -130,13 +148,13 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < orderBy.Count; i++)
         {
             var expr = orderBy[i].Expr;
-            if (expr.Kind != ExprKind.Column || string.IsNullOrEmpty(expr.Name))
+            if (!IsBinaryColumnReference(expr))
                 return false;
 
             int indexCol = prefixCount + i;
             if (index.ColumnExprs.Count > indexCol && index.ColumnExprs[indexCol] != null)
                 return false;
-            if (!string.Equals(index.Columns[indexCol], expr.Name, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(index.Columns[indexCol], expr.Name))
                 return false;
 
             bool indexDesc = index.Descending.Count > indexCol && index.Descending[indexCol];
@@ -163,27 +181,29 @@ internal static partial class PhysicalSelectCompiler
         orderedValues = null;
         if (withTies || distinct || orderBy == null || inValues == null || inValues.Count == 0)
             return false;
-        if (index.Columns.Count == 0 || (index.Descending.Count > 0 && index.Descending[0]))
+        if (index.Columns.Count == 0 || (index.Descending.Count > 0 && index.Descending[0]) ||
+            index.KeyCollation(0) != null)
             return false;
         if (orderBy.Count is < 1 or > 2)
             return false;
 
         var first = orderBy[0];
-        if (first.Desc || first.Expr.Kind != ExprKind.Column || first.Expr.Name == null)
+        if (first.Desc || !IsBinaryColumnReference(first.Expr))
             return false;
-        if (!string.Equals(first.Expr.Name, index.Columns[0], StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(first.Expr.Name, index.Columns[0]))
             return false;
 
         if (orderBy.Count == 2)
         {
+            if (index.Columns.Count != 1)
+                return false;
+
             var second = orderBy[1];
             if (second.Desc || second.Expr.Kind != ExprKind.Column || second.Expr.Name == null)
                 return false;
             int secondColIdx = table.ColumnIndex(second.Expr.Name);
-            bool rowidOrder = string.Equals(second.Expr.Name, "rowid", StringComparison.OrdinalIgnoreCase)
-                || (table.PkColumnIndex >= 0 &&
-                    string.Equals(second.Expr.Name, table.Columns[table.PkColumnIndex].Name, StringComparison.OrdinalIgnoreCase))
-                || (secondColIdx >= 0 && table.Columns[secondColIdx].PrimaryKey);
+            bool rowidOrder = SqlIdentifier.Equals(second.Expr.Name, "rowid")
+                || (secondColIdx >= 0 && IsIntegerPrimaryKey(table.Columns[secondColIdx]));
             if (!rowidOrder)
                 return false;
         }
@@ -200,7 +220,7 @@ internal static partial class PhysicalSelectCompiler
         return true;
     }
 
-    private sealed class LiteralExprComparer : IComparer<Expr>
+    internal sealed class LiteralExprComparer : IComparer<Expr>
     {
         internal static readonly LiteralExprComparer Instance = new();
 
@@ -214,9 +234,13 @@ internal static partial class PhysicalSelectCompiler
             bool yNum = y.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float;
             if (xNum && yNum)
             {
-                double xd = x.Kind == ExprKind.Lit_Int ? x.IntVal : x.FloatVal;
-                double yd = y.Kind == ExprKind.Lit_Int ? y.IntVal : y.FloatVal;
-                return xd.CompareTo(yd);
+                if (x.Kind == ExprKind.Lit_Int && y.Kind == ExprKind.Lit_Int)
+                    return x.IntVal.CompareTo(y.IntVal);
+                if (x.Kind == ExprKind.Lit_Int)
+                    return Execution.VdbeMem.CompareIntegerToReal(x.IntVal, y.FloatVal);
+                if (y.Kind == ExprKind.Lit_Int)
+                    return -Execution.VdbeMem.CompareIntegerToReal(y.IntVal, x.FloatVal);
+                return x.FloatVal.CompareTo(y.FloatVal);
             }
 
             if (x.Kind == ExprKind.Lit_String && y.Kind == ExprKind.Lit_String)

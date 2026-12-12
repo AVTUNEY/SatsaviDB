@@ -91,17 +91,29 @@ internal sealed partial class VdbeExecutor
 
                     _v.EVdbeState = VdbeState.Halt;
                     _v.Rc = op.P1;
+                    _haltConstraintAction = op.P1 != 0 ? op.P2 : ConstraintAction.Abort;
                     if (!string.IsNullOrEmpty(op.P4.Z)) _v.ZErrMsg = op.P4.Z;
                     if (op.P1 == 0)
                     {
                         bool inExplicit = _v.Db is global::SatsaviDB.SatsaviConnection hc && hc.InExplicitTransaction;
-                        if (!_v.NoAutoCommit && !inExplicit)
+                        if (!_v.NoAutoCommit && !inExplicit && !_statementJoinedWriteTransaction)
                         {
+                            if (_v.Db is global::SatsaviDB.SatsaviConnection fkConnection &&
+                                !fkConnection.ResolveDeferredForeignKeyViolations())
+                            {
+                                fkConnection.DeferredFkViolations = 0;
+                                _v.Rc = ExtendedResultCode.ConstraintForeignKey;
+                                _v.ZErrMsg = "FOREIGN KEY constraint failed";
+                                return StepResult.Error;
+                            }
                             bool wasWrite = _v.Btree?.TxnState() == (int)TransactionStatePublic.Write;
-                            var commitRc = _v.Btree?.Commit() ?? ResultCode.OK;
+                            var commitRc = _v.Db is global::SatsaviDB.SatsaviConnection commitConnection
+                                ? commitConnection.CommitDatabases()
+                                : _v.Btree?.Commit() ?? ResultCode.OK;
                             if (commitRc != ResultCode.OK)
                             {
                                 _v.Btree?.Rollback((int)commitRc, 0);
+                                (_v.Db as global::SatsaviDB.SatsaviConnection)?.MarkFtsIndexesStale();
                                 _v.Rc = (int)commitRc;
                                 _v.ZErrMsg = $"commit failed: {commitRc}";
                                 return StepResult.Error;
@@ -112,7 +124,6 @@ internal sealed partial class VdbeExecutor
                         return StepResult.Done;
                     }
 
-                    _v.Btree?.Rollback(op.P1, 0);
                     return StepResult.Error;
 
                 case Opcode.Noop:
@@ -170,7 +181,8 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.SoftNull:
-                    aMem[op.P2].Flags = MemFlags.Null | MemFlags.Cleared;
+                    aMem[op.P2].SetNull();
+                    aMem[op.P2].Flags |= MemFlags.Cleared;
                     break;
 
                 case Opcode.Move:
@@ -374,9 +386,6 @@ internal sealed partial class VdbeExecutor
                         ref var m = ref aMem[op.P1];
                         if ((m.Flags & MemFlags.Null) != 0)
                         {
-                            // In a WHERE/ON/HAVING context UNKNOWN rejects the
-                            // row just like false. P3 preserves the explicit
-                            // callers that request NULL to fall through.
                             if (op.P3 == 0)
                             {
                                 pc = op.P2;
@@ -555,7 +564,8 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.NewRowid:
-                    ExecuteNewRowid(in op, aMem);
+                    if (!ExecuteNewRowid(in op, aMem))
+                        return StepResult.Error;
                     break;
 
                 case Opcode.FastColumn:
@@ -809,19 +819,30 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.ReadCookie:
-                    ExecuteReadCookie(in op, aMem);
+                    if (!ExecuteReadCookie(in op, aMem))
+                        return StepResult.Error;
                     break;
 
                 case Opcode.SetCookie:
-                    ExecuteSetCookie(in op, aMem);
+                    if (!ExecuteSetCookie(in op, aMem))
+                        return StepResult.Error;
                     break;
 
                 case Opcode.Affinity:
                     {
                         string? affinities = op.P4.Z;
-                        if (affinities != null)
+                        if (affinities == null)
+                            break;
+                        if (op.P3 != 0)
+                        {
+                            for (int i = 0; i < affinities.Length && i < op.P2; i++)
+                                VdbeMem.ApplyStorageAffinity(ref aMem[op.P1 + i], (Affinity)affinities[i], TextEncoding.Utf8);
+                        }
+                        else
+                        {
                             for (int i = 0; i < affinities.Length && i < op.P2; i++)
                                 VdbeMem.ApplyAffinity(ref aMem[op.P1 + i], (Affinity)affinities[i], TextEncoding.Utf8);
+                        }
                         break;
                     }
 
@@ -833,17 +854,7 @@ internal sealed partial class VdbeExecutor
                         if (srcReg != dstReg)
                             ShallowCopy(aMem[srcReg], ref aMem[dstReg]);
                         if (!string.IsNullOrEmpty(affStr))
-                        {
-                            var aff = affStr[0] switch
-                            {
-                                'I' or 'D' or 'd' => Affinity.Integer,
-                                'R' or 'E' or 'e' => Affinity.Real,
-                                'N' or 'C' or 'c' => Affinity.Numeric,
-                                'T' or 'B' or 'b' => Affinity.Text,
-                                _ => Affinity.Blob,
-                            };
-                            VdbeMem.ApplyAffinity(ref aMem[dstReg], aff, TextEncoding.Utf8);
-                        }
+                            CastValue(ref aMem[dstReg], char.ToUpperInvariant(affStr[0]));
 
                         break;
                     }
@@ -869,25 +880,32 @@ internal sealed partial class VdbeExecutor
                     {
                         bool matched = false;
                         bool known = false;
+                        var cur = _v.Cursor(op.P1);
+                        if (cur == null || cur.NullRow)
+                        {
+                            aMem[op.P3].SetNull();
+                            break;
+                        }
                         if (op.P4.Z != null)
                         {
-                            var cur = _v.Cursor(op.P1);
-                            if (cur != null && !cur.NullRow)
-                            {
-                                byte[] prefix = op.P4.Blob ??= Encoding.UTF8.GetBytes(op.P4.Z);
-                                bool caseSensitive = _v.Db is SatsaviConnection likeConn && likeConn.CaseSensitiveLike;
-                                known = TryReadTextColumnPrefixMatch(
-                                    cur,
-                                    op.P2,
-                                    prefix.AsSpan(0, prefix.Length),
-                                    caseSensitive,
-                                    _v.CacheCtr,
-                                    out matched);
-                            }
+                            byte[] prefix = op.P4.Blob ??= Encoding.UTF8.GetBytes(op.P4.Z);
+                            bool caseSensitive = _v.Db is SatsaviConnection likeConn && likeConn.CaseSensitiveLike;
+                            known = TryReadTextColumnPrefixMatch(
+                                cur,
+                                op.P2,
+                                prefix.AsSpan(0, prefix.Length),
+                                caseSensitive,
+                                _v.CacheCtr,
+                                out matched);
                         }
 
                         if (!known)
                             matched = false;
+                        if (!matched && IsCachedFieldNull(cur, op.P2))
+                        {
+                            aMem[op.P3].SetNull();
+                            break;
+                        }
                         if (op.P5 != 0)
                             matched = !matched;
                         aMem[op.P3].SetInt64(matched ? 1 : 0);
@@ -909,6 +927,14 @@ internal sealed partial class VdbeExecutor
                 case Opcode.AggFinal:
                 case Opcode.AggValue:
                     ExecuteAggregateFinal(ref op, aMem);
+                    break;
+
+                case Opcode.AggSkipsBareColumns:
+                    if (!TryGetAgg(op.P1, out var minMaxAggregate) || minMaxAggregate!.SkipBareColumnLoad)
+                    {
+                        pc = op.P2;
+                        continue;
+                    }
                     break;
 
                 case Opcode.Once:
@@ -1080,7 +1106,7 @@ internal sealed partial class VdbeExecutor
                         for (int i = 1; i <= entries.Count; i++)
                         {
                             bool groupEnded = i == entries.Count ||
-                                IndexInfo.CompareFirstKey(entries[groupStart].Keys, in entries[i].Keys[0]) != 0;
+                                index.CompareFirstKey(entries[groupStart].Keys, in entries[i].Keys[0]) != 0;
                             if (!groupEnded)
                                 continue;
 
@@ -1113,7 +1139,7 @@ internal sealed partial class VdbeExecutor
                         for (int i = 1; i <= entries.Count; i++)
                         {
                             bool groupEnded = i == entries.Count ||
-                                IndexInfo.CompareFirstKey(entries[groupStart].Keys, in entries[i].Keys[0]) != 0;
+                                index.CompareFirstKey(entries[groupStart].Keys, in entries[i].Keys[0]) != 0;
                             if (!groupEnded)
                                 continue;
 
@@ -1342,10 +1368,8 @@ internal sealed partial class VdbeExecutor
 
                 case Opcode.AttachDb:
                     {
-                        string raw = op.P4.Z ?? "";
-                        int sep = raw.IndexOf("|||", StringComparison.Ordinal);
-                        string filename = sep >= 0 ? raw[..sep] : raw;
-                        string schemaName = sep >= 0 ? raw[(sep + 3)..] : "aux";
+                        string filename = MemToInvariantString(aMem[op.P2]);
+                        string schemaName = op.P4.Z ?? "aux";
                         if (_v.Db is SatsaviDB.SatsaviConnection conn2)
                             conn2.AttachDatabase(filename, schemaName);
                         break;
@@ -1374,29 +1398,17 @@ internal sealed partial class VdbeExecutor
                         int typeCode = op.P2;
                         bool typeOk = typeCode switch
                         {
-                            1 =>
-                                (tcMem.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ||
-                                ((tcMem.Flags & MemFlags.Real) != 0 && tcMem.R == Math.Floor(tcMem.R)),
-                            2 =>
-                                (tcMem.Flags & (MemFlags.Int | MemFlags.IntReal | MemFlags.Real)) != 0,
-                            3 =>
-                                (tcMem.Flags & MemFlags.Str) != 0,
-                            4 =>
-                                (tcMem.Flags & MemFlags.Blob) != 0,
+                            1 => (tcMem.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0,
+                            2 => (tcMem.Flags & (MemFlags.Int | MemFlags.IntReal | MemFlags.Real)) != 0,
+                            3 => (tcMem.Flags & MemFlags.Str) != 0,
+                            4 => (tcMem.Flags & MemFlags.Blob) != 0,
                             _ => true
                         };
                         if (!typeOk)
                         {
-                            string typeNames2 = typeCode switch
-                            {
-                                1 => "INTEGER",
-                                2 => "REAL",
-                                3 => "TEXT",
-                                4 => "BLOB",
-                                _ => "?"
-                            };
-                            throw new InvalidOperationException(
-                                $"cannot store {GetMemTypeName(tcMem)} value in {typeNames2} column {op.P4.Z}");
+                            throw new SatsaviException(
+                                $"cannot store {GetStrictValueTypeName(tcMem)} value in {op.P4.Z}",
+                                (int)ResultCode.Constraint, ExtendedResultCode.ConstraintDataType);
                         }
 
                         break;
@@ -1463,6 +1475,13 @@ internal sealed partial class VdbeExecutor
                     ExecuteIncrementalVacuumMarker(in op);
                     break;
 
+                case Opcode.UpgradeIndexKeyOrder:
+                    if (!ExecuteUpgradeIndexKeyOrder(in op, out bool skipIndexKeyOrderUpgrade))
+                        return StepResult.Error;
+                    if (skipIndexKeyOrderUpgrade)
+                        nextPc = op.P2;
+                    break;
+
                 case Opcode.Vacuum:
                     ExecuteVacuum();
                     break;
@@ -1518,11 +1537,6 @@ internal sealed partial class VdbeExecutor
                     ExecuteReadDatabasePageSize(in op, aMem);
                     break;
 
-                case Opcode.ForeignKeyCheck:
-                    if (ExecuteForeignKeyCheck(in op, nextPc, aMem))
-                        return StepResult.Row;
-                    break;
-
                 case Opcode.SetSubtype:
                     ExecuteSetSubtype(in op, aMem);
                     break;
@@ -1568,10 +1582,6 @@ internal sealed partial class VdbeExecutor
                     ExecuteGetDatabaseString(in op, aMem);
                     break;
 
-                case Opcode.CreateVirtualTable:
-                    ExecuteCreateVirtualTable(in op);
-                    break;
-
                 case Opcode.Yield:
                     {
                         var tmp = IntVal(aMem[op.P1]);
@@ -1595,20 +1605,9 @@ internal sealed partial class VdbeExecutor
                     {
                         ref var m = ref aMem[op.P1];
                         if ((m.Flags & MemFlags.Int) != 0) break;
-                        if ((m.Flags & MemFlags.Real) != 0 && m.R == Math.Floor(m.R))
-                        {
-                            aMem[op.P1].SetInt64((long)m.R);
-                            break;
-                        }
-
-                        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
-                        {
-                            if (Utf8Parser.TryParse(m.Z.AsSpan(0, m.N), out long iv, out _))
-                            {
-                                aMem[op.P1].SetInt64(iv);
-                                break;
-                            }
-                        }
+                        if ((m.Flags & MemFlags.Null) == 0)
+                            VdbeMem.ApplyAffinity(ref m, Affinity.Numeric, TextEncoding.Utf8);
+                        if ((m.Flags & MemFlags.Int) != 0) break;
 
                         if (op.P2 != 0)
                         {
@@ -1786,11 +1785,13 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.Clear:
-                    ExecuteClear(in op, aMem);
+                    if (!ExecuteClear(in op, aMem))
+                        return StepResult.Error;
                     break;
 
                 case Opcode.Destroy:
-                    ExecuteDestroy(in op, aMem);
+                    if (!ExecuteDestroy(in op, aMem))
+                        return StepResult.Error;
                     break;
 
                 case Opcode.Checkpoint:
@@ -1834,7 +1835,7 @@ internal sealed partial class VdbeExecutor
                         var func = op.P4.FuncCache;
                         if (func == null)
                         {
-                            func = FunctionRegistry.Lookup(op.P4.Z);
+                            func = FunctionRegistry.LookupAggregate(op.P4.Z);
                             op.P4.FuncCache = func;
                         }
 
@@ -1922,17 +1923,17 @@ internal sealed partial class VdbeExecutor
         _v.NCursor = Math.Max(_v.NCursor, idx + 1);
     }
 
-    // Returns a compiled subquery statement, reusing a cached one (reset to PC=0) when possible.
-    // This avoids repeated parse+compile for both correlated and non-correlated subqueries.
     private SatsaviStatement GetOrPrepareStatement(global::SatsaviDB.SatsaviConnection conn, string key, string sql)
     {
         if (_frame.PreparedStatements.TryGetValue(key, out var stmt))
         {
             stmt.Reset();
+            BindOuterParameters(stmt);
             return stmt;
         }
         stmt = conn.GetOrPrepareSubquery(sql);
         _frame.PreparedStatements[key] = stmt;
+        BindOuterParameters(stmt);
         return stmt;
     }
 

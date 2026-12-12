@@ -96,6 +96,8 @@ internal sealed class EphemeralRecordArena : IPoolable
 
     internal ReadOnlySpan<byte> GetSpan(int index) => _records[index].Span;
 
+    internal void ReplaceRecord(int index, EphemeralRecordSlice record) => _records[index] = record;
+
     internal void MoveRecord(int sourceIndex, int destinationIndex)
     {
         if (sourceIndex != destinationIndex)

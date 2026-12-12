@@ -14,7 +14,7 @@ internal static class PatternMatchCache
     {
         public readonly string Pattern;
         public readonly string Text;
-        public readonly byte Type; // 0 = Like, 1 = Glob
+        public readonly byte Type;
 
         public CacheKey(string pattern, string text, byte type)
         {

@@ -1,5 +1,6 @@
 using System;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -294,7 +295,7 @@ internal static partial class PhysicalPlanCompiler
         {
             if (!TryGetColumnLessThanInt(expr.Args[2], table, from, out string? secondColumnName, out long parsedSecondCut) ||
                 expr.Args[3].Kind != ExprKind.Lit_String ||
-                !string.Equals(columnName, secondColumnName, StringComparison.OrdinalIgnoreCase) ||
+                !SqlIdentifier.Equals(columnName, secondColumnName) ||
                 firstCut >= parsedSecondCut)
             {
                 return false;
@@ -334,7 +335,7 @@ internal static partial class PhysicalPlanCompiler
         columnName = "";
         value = 0;
         if (expr.Kind != ExprKind.Binary ||
-            !string.Equals(expr.Name, "<", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(expr.Name, "<") ||
             expr.Args is not { Count: 2 })
         {
             return false;
@@ -350,8 +351,8 @@ internal static partial class PhysicalPlanCompiler
         }
 
         if (!string.IsNullOrEmpty(left.TableName) &&
-            !string.Equals(left.TableName, from.Alias ?? from.TableName, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(left.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(left.TableName, from.Alias ?? from.TableName) &&
+            !SqlIdentifier.Equals(left.TableName, table.Name))
         {
             return false;
         }
@@ -367,7 +368,7 @@ internal static partial class PhysicalPlanCompiler
             Kind: ExprKind.Function,
             Args.Count: 1
         } &&
-           string.Equals(expr.Name, "COUNT", StringComparison.OrdinalIgnoreCase) &&
+           SqlIdentifier.Equals(expr.Name, "COUNT") &&
            expr.Args![0].Kind == ExprKind.Star &&
            expr.Filter == null &&
            !expr.Distinct;
@@ -382,21 +383,20 @@ internal static partial class PhysicalPlanCompiler
 
         var projected = select.Columns[resultColumnIndex].Expression;
         return projected != null &&
-               string.Equals(
-                   StatementSerializer.ExprToSql(expression),
-                   StatementSerializer.ExprToSql(projected),
-                   StringComparison.OrdinalIgnoreCase);
+               SqlIdentifier.Equals(StatementSerializer.ExprToSql(expression),
+                   StatementSerializer.ExprToSql(projected));
     }
 
     private static IndexInfo? FindSingleColumnCountIndex(DatabaseSchema schema, TableInfo table, string columnName)
     {
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr == null &&
                 index.Columns.Count == 1 &&
                 (index.ColumnExprs.Count == 0 || index.ColumnExprs[0] == null) &&
                 (index.Descending.Count == 0 || !index.Descending[0]) &&
-                string.Equals(index.Columns[0], columnName, StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(index.Columns[0], columnName))
             {
                 return index;
             }

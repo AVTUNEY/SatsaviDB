@@ -72,6 +72,28 @@ public sealed class SavepointTests : IDisposable
     }
 
     [Fact]
+    public void Savepoint_OutsideTransaction_HidesChangesUntilOutermostRelease()
+    {
+        string path = Path.Combine(_tempDir, "test.satsavi");
+        using var reader = DbHelper.OpenFile(path);
+        DbHelper.Exec(_conn, "SAVEPOINT outer_sp");
+        Assert.True(_conn.InExplicitTransaction);
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(1,'a')");
+        DbHelper.Exec(_conn, "SAVEPOINT inner_sp");
+        DbHelper.Exec(_conn, "INSERT INTO t VALUES(2,'b')");
+        DbHelper.Exec(_conn, "RELEASE inner_sp");
+        Assert.Equal("0", DbHelper.Scalar(reader, "SELECT count(*) FROM t"));
+
+        DbHelper.Exec(_conn, "RELEASE outer_sp");
+
+        Assert.False(_conn.InExplicitTransaction);
+        Assert.Equal("2", DbHelper.Scalar(reader, "SELECT count(*) FROM t"));
+        _conn.Dispose();
+        using var reopened = DbHelper.OpenFile(path);
+        Assert.Equal(new[] { "1", "2" }, DbHelper.Column(reopened, "SELECT id FROM t ORDER BY id"));
+    }
+
+    [Fact]
     public void Savepoint_OpenDoesNotCopyTheEntireFileBackedPageCache()
     {
         var payload = new string('x', 1000);

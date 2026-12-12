@@ -55,14 +55,12 @@ internal sealed partial class VdbeExecutor
         return str;
     }
 
-    private static string GetMemTypeName(in Mem m)
+    private static string GetStrictValueTypeName(in Mem m)
     {
-        if ((m.Flags & MemFlags.Null) != 0) return "NULL";
-        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return "integer";
-        if ((m.Flags & MemFlags.Real) != 0) return "real";
-        if ((m.Flags & MemFlags.Str) != 0) return "text";
-        if ((m.Flags & MemFlags.Blob) != 0) return "blob";
-        return "unknown";
+        if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return "INT";
+        if ((m.Flags & MemFlags.Real) != 0) return "REAL";
+        if ((m.Flags & MemFlags.Str) != 0) return "TEXT";
+        return "BLOB";
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -170,91 +168,6 @@ internal sealed partial class VdbeExecutor
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ArithOp(in Mem a, in Mem b, ref Mem res, char op)
-    {
-        if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
-        {
-            res.SetNull();
-            return;
-        }
-
-        bool aInt = (a.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
-        bool bInt = (b.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
-        if (aInt && bInt && op != '/')
-        {
-            long ia = a.I, ib = b.I;
-            long r = op switch
-            {
-                '+' => ia + ib,
-                '-' => ia - ib,
-                '*' => ia * ib,
-                '%' => ib == 0 ? 0 : ia % ib,
-                _ => 0
-            };
-            res.SetInt64(r);
-        }
-        else if (aInt && bInt && op == '/')
-        {
-            if (b.I == 0)
-            {
-                res.SetNull();
-                return;
-            }
-
-            res.SetInt64(a.I / b.I);
-        }
-        else
-        {
-            double da = aInt ? (double)a.I : a.R;
-            double db = bInt ? (double)b.I : b.R;
-            double dr = op switch
-            {
-                '+' => da + db,
-                '-' => da - db,
-                '*' => da * db,
-                '/' => db == 0 ? 0.0 : da / db,
-                '%' => db == 0 ? 0.0 : da % db,
-                _ => 0
-            };
-            res.SetDouble(dr);
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void DivideOp(in Mem a, in Mem b, ref Mem res)
-    {
-        if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
-        {
-            res.SetNull();
-            return;
-        }
-
-        bool aInt = (a.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
-        bool bInt = (b.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
-        if (aInt && bInt)
-        {
-            if (b.I == 0)
-            {
-                res.SetNull();
-                return;
-            }
-
-            res.SetInt64(a.I / b.I);
-            return;
-        }
-
-        double da = aInt ? (double)a.I : a.R;
-        double db = bInt ? (double)b.I : b.R;
-        if (db == 0)
-        {
-            res.SetNull();
-            return;
-        }
-
-        res.SetDouble(da / db);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void ConcatOp(Mem a, Mem b, ref Mem res)
     {
         if ((a.Flags & MemFlags.Null) != 0 || (b.Flags & MemFlags.Null) != 0)
@@ -330,6 +243,8 @@ internal sealed partial class VdbeExecutor
             return CacheIntMemString(m.I);
         if ((m.Flags & MemFlags.Real) != 0)
         {
+            if (m.R >= -9223372036854775808.0 && m.R < 9223372036854775808.0 && Math.Floor(m.R) == m.R)
+                return CacheIntMemString((long)m.R);
             Span<char> buf = stackalloc char[33];
             buf[0] = 'R';
             m.R.TryFormat(buf[1..], out int written, "G17", System.Globalization.CultureInfo.InvariantCulture);
@@ -354,9 +269,6 @@ internal sealed partial class VdbeExecutor
             return CacheTextMemString(Utf8Cache.GetOrCreate(m.Z, 0, m.N));
         return "\x00N";
     }
-
-    [ThreadStatic]
-    private static StringBuilder? _fkQueryBuilder;
 
     private static RowFingerprint MakeRowFingerprint(ReadOnlySpan<Mem> row)
     {

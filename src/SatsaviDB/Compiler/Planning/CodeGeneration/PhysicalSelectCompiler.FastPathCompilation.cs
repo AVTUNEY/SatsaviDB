@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Functions;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool TryCompilePhysicalFastPath(
@@ -97,8 +97,9 @@ internal static partial class PhysicalSelectCompiler
         if (!table.IsFts5 && !table.IsRTree && !table.IsFts5Vocab)
         {
             IndexInfo? fullIndex = null;
-            foreach (var index in schema.IndexesForTable(table.Name))
+            foreach (var index in schema.IndexesForTable(table))
             {
+                if (index.HasCollatedKeyColumns) continue;
                 if (index.WhereExpr == null)
                 {
                     fullIndex = index;
@@ -283,7 +284,8 @@ internal static partial class PhysicalSelectCompiler
             if (expr?.Kind != ExprKind.Function ||
                 expr.Over != null ||
                 expr.Filter != null ||
-                expr.Distinct)
+                expr.Distinct ||
+                AggregateCollationSuffix(expr, ctx) != null)
             {
                 return false;
             }
@@ -319,8 +321,8 @@ internal static partial class PhysicalSelectCompiler
 
                 var colExpr = expr.Args[0];
                 if (!string.IsNullOrEmpty(colExpr.TableName) &&
-                    !string.Equals(colExpr.TableName, ctx.Tables[0].Alias, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(colExpr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                    !SqlIdentifier.Equals(colExpr.TableName, ctx.Tables[0].Alias) &&
+                    !SqlIdentifier.Equals(colExpr.TableName, table.Name))
                 {
                     return false;
                 }
@@ -328,8 +330,11 @@ internal static partial class PhysicalSelectCompiler
                 columnIndex = -1;
                 foreach (var col in table.Columns)
                 {
-                    if (string.Equals(col.Name, colExpr.Name, StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(col.Name, colExpr.Name))
                     {
+                        if (ExprCompiler.HasMissingFieldDefault(col) ||
+                            (QueryPlanningHelpers.IsIntegerPrimaryKey(col) && !table.WithoutRowid))
+                            return false;
                         columnIndex = col.Index;
                         break;
                     }
@@ -468,7 +473,7 @@ internal static partial class PhysicalSelectCompiler
     {
         probe = default;
         if (leaf.Kind != ExprKind.Binary ||
-            !string.Equals(leaf.Name, "=", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(leaf.Name, "=") ||
             leaf.Args == null ||
             leaf.Args.Count != 2)
         {
@@ -498,13 +503,14 @@ internal static partial class PhysicalSelectCompiler
         if (IsIntegerPrimaryKey(colInfo))
             return false;
 
-        foreach (var idx in schema.IndexesForTable(table.Name))
+        foreach (var idx in schema.IndexesForTable(table))
         {
+            if (idx.HasCollatedKeyColumns) continue;
             if (idx.Columns.Count == 0 || idx.WhereExpr != null)
                 continue;
             if (idx.ColumnExprs.Count > 0 && idx.ColumnExprs[0] != null)
                 continue;
-            if (string.Equals(idx.Columns[0], colInfo.Name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(idx.Columns[0], colInfo.Name))
             {
                 probe = new IndexedOrProbe(idx, valueExpr);
                 return true;
@@ -522,7 +528,7 @@ internal static partial class PhysicalSelectCompiler
             return true;
         if (expr.Kind != ExprKind.Column || expr.Name == null)
             return false;
-        if (string.Equals(expr.Name, "rowid", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(expr.Name, "rowid"))
             return true;
         var col = table.FindColumn(expr.Name);
         return col != null && IsIntegerPrimaryKey(col);
@@ -592,19 +598,20 @@ internal static partial class PhysicalSelectCompiler
             return false;
 
         string caseSql = StatementSerializer.ExprToSql(caseExpr);
-        if (!string.Equals(StatementSerializer.ExprToSql(sel.GroupBy[0]), caseSql, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(StatementSerializer.ExprToSql(sel.OrderBy[0].Expr), caseSql, StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(StatementSerializer.ExprToSql(sel.GroupBy[0]), caseSql) ||
+            !SqlIdentifier.Equals(StatementSerializer.ExprToSql(sel.OrderBy[0].Expr), caseSql))
             return false;
 
         var table = ctx.Tables[0].Table;
         IndexInfo? countIndexInfo = null;
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr == null &&
                 index.Columns.Count == 1 &&
                 (index.ColumnExprs.Count == 0 || index.ColumnExprs[0] == null) &&
                 (index.Descending.Count == 0 || !index.Descending[0]) &&
-                string.Equals(index.Columns[0], table.Columns[columnIndex].Name, StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(index.Columns[0], table.Columns[columnIndex].Name))
             {
                 countIndexInfo = index;
                 break;
@@ -749,7 +756,7 @@ internal static partial class PhysicalSelectCompiler
             Kind: ExprKind.Function,
             Args.Count: 1
         } &&
-           string.Equals(expr.Name, "COUNT", StringComparison.OrdinalIgnoreCase) &&
+           SqlIdentifier.Equals(expr.Name, "COUNT") &&
            expr.Args![0].Kind == ExprKind.Star &&
            expr.Filter == null &&
            !expr.Distinct;
@@ -779,7 +786,7 @@ internal static partial class PhysicalSelectCompiler
             !TryGetColumnLessThanInt(expr.Args[2], table, out string? secondColumnName, out secondCut) ||
             expr.Args[3].Kind != ExprKind.Lit_String ||
             expr.Args[4].Kind != ExprKind.Lit_String ||
-            !string.Equals(columnName, secondColumnName, StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(columnName, secondColumnName) ||
             firstCut >= secondCut)
             return false;
 
@@ -806,7 +813,7 @@ internal static partial class PhysicalSelectCompiler
         columnName = "";
         value = 0;
         if (expr.Kind != ExprKind.Binary ||
-            !string.Equals(expr.Name, "<", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(expr.Name, "<") ||
             expr.Args is not { Count: 2 })
             return false;
 
@@ -818,7 +825,7 @@ internal static partial class PhysicalSelectCompiler
             return false;
 
         if (left.TableName != null &&
-            !string.Equals(left.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(left.TableName, table.Name))
             return false;
 
         columnName = left.Name;

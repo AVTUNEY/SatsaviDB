@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void EmitHavingAndResult(Select sel, int resultBase, int nCols,
@@ -37,17 +37,21 @@ internal static partial class PhysicalSelectCompiler
             {
                 if (limitReg >= 0)
                     b.AddOp2(Opcode.IfNot, limitReg, skipTarget);
+                int offsetSkipLabel = 0;
                 if (offsetReg >= 0)
                 {
                     int dontSkip = b.MakeLabel();
+                    offsetSkipLabel = b.MakeLabel();
                     b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
                     b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                    b.AddOp2(Opcode.Goto, 0, skipTarget);
+                    b.AddOp2(Opcode.Goto, 0, offsetSkipLabel);
                     b.ResolveLabel(dontSkip);
                 }
                 b.AddOp2(Opcode.ResultRow, resultBase, nCols);
                 if (limitReg >= 0)
                     b.AddOp2(Opcode.DecrJumpZero, limitReg, skipTarget);
+                if (offsetReg >= 0)
+                    b.ResolveLabel(offsetSkipLabel);
             }
         }
 
@@ -109,33 +113,23 @@ internal static partial class PhysicalSelectCompiler
         var result = new List<ResultColumn>();
         foreach (var rc in cols)
         {
-            if (rc.IsStar)
-            {
-
-                foreach (var (_, table, _) in ctx.Tables)
-                    foreach (var col in table.Columns)
-                        result.Add(new ResultColumn
-                        {
-                            Expression = new Expr { Kind = ExprKind.Column, Name = col.Name },
-                            Alias = col.Name,
-                        });
-
-                if (ctx.Tables.Count == 0)
-                    result.Add(rc);
-            }
-            else if (rc.TableStar != null)
+            string? tableStar = TableStarName(rc);
+            if (tableStar != null)
             {
                 var entry = ctx.Tables.Find(t =>
-                    string.Equals(t.Alias, rc.TableStar, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(t.Table.Name, rc.TableStar, StringComparison.OrdinalIgnoreCase));
+                    SqlIdentifier.Equals(t.Alias, tableStar) ||
+                    SqlIdentifier.Equals(t.Table.Name, tableStar));
                 if (entry != default)
-                    foreach (var col in entry.Table.Columns)
-                        result.Add(new ResultColumn
-                        {
-                            Expression = new Expr { Kind = ExprKind.Column, TableName = rc.TableStar, Name = col.Name },
-                            Alias = col.Name,
-                        });
+                    AddQualifiedColumns(result, tableStar, entry.Table);
                 else
+                    result.Add(rc);
+            }
+            else if (rc.IsStar || rc.Expression?.Kind == ExprKind.Star)
+            {
+                foreach (var (alias, table, _) in ctx.Tables)
+                    AddQualifiedColumns(result, alias ?? table.Name, table);
+
+                if (ctx.Tables.Count == 0)
                     result.Add(rc);
             }
             else
@@ -147,6 +141,19 @@ internal static partial class PhysicalSelectCompiler
         if (result.Count == 0)
             result.Add(new ResultColumn { Expression = new Expr { Kind = ExprKind.Lit_Null } });
         return result;
+    }
+
+    internal static string? TableStarName(ResultColumn column)
+        => column.TableStar ?? (column.Expression?.Kind == ExprKind.Star ? column.Expression.TableName : null);
+
+    private static void AddQualifiedColumns(List<ResultColumn> result, string qualifier, TableInfo table)
+    {
+        foreach (var col in table.Columns)
+            result.Add(new ResultColumn
+            {
+                Expression = new Expr { Kind = ExprKind.Column, TableName = qualifier, Name = col.Name },
+                Alias = col.Name,
+            });
     }
 
     private static string? ExprToName(Expr? e)
@@ -181,7 +188,7 @@ internal static partial class PhysicalSelectCompiler
             for (int i = 0; i < resultExprs.Count; i++)
             {
                 var rc = resultExprs[i];
-                if (rc.Alias != null && string.Equals(rc.Alias, name, StringComparison.OrdinalIgnoreCase)
+                if (rc.Alias != null && SqlIdentifier.Equals(rc.Alias, name)
                     && rc.Expression != null)
                 {
                     oi.Expr = rc.Expression;
@@ -201,10 +208,8 @@ internal static partial class PhysicalSelectCompiler
             if (orderBy[i].Desc)
                 return false;
 
-            if (!string.Equals(
-                    StatementSerializer.ExprToSql(orderBy[i].Expr),
-                    StatementSerializer.ExprToSql(groupBy[i]),
-                    StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(StatementSerializer.ExprToSql(orderBy[i].Expr),
+                    StatementSerializer.ExprToSql(groupBy[i])))
             {
                 return false;
             }
@@ -242,32 +247,35 @@ internal static partial class PhysicalSelectCompiler
     {
         int nRet = returning.Count;
         int retBase = ctx.AllocTemp(nRet);
+        var rowContext = table == null
+            ? ctx
+            : new CompileContext(ctx)
+            {
+                RowBaseReg = baseReg,
+                RowRowidReg = rowidReg,
+                RowTable = table,
+                RowTableName = ctx.Tables.Count > 0 ? ctx.Tables[0].Alias ?? table.Name : table.Name,
+            };
         for (int ri = 0; ri < nRet; ri++)
         {
             var rc = returning[ri];
-            if (rc.IsStar)
+            if (rc.Expression == null)
             {
-
-                for (int ci = 0; ci < nCols && ri + ci < nRet; ci++)
-                    b.AddOp2(Opcode.SCopy, baseReg + ci, retBase + ri + ci);
-                break;
+                b.AddOp2(Opcode.Null, 0, retBase + ri);
+                continue;
             }
-            else if (rc.Expression != null)
-            {
 
-                bool placed = false;
-                if (rc.Expression.Kind == ExprKind.Column && table != null)
+            if (rc.Expression.Kind == ExprKind.Column && table != null)
+            {
+                int colIdx = table.ColumnIndex(rc.Expression.Name ?? "");
+                if (colIdx >= 0 && colIdx < nCols)
                 {
-                    int colIdx = table.ColumnIndex(rc.Expression.Name ?? "");
-                    if (colIdx >= 0 && colIdx < nCols)
-                    {
-                        b.AddOp2(Opcode.SCopy, baseReg + colIdx, retBase + ri);
-                        placed = true;
-                    }
+                    b.AddOp2(Opcode.SCopy, baseReg + colIdx, retBase + ri);
+                    continue;
                 }
-                if (!placed)
-                    ExprCompiler.Compile(rc.Expression, retBase + ri, ctx);
             }
+
+            ExprCompiler.Compile(rc.Expression, retBase + ri, rowContext);
         }
         b.AddOp3(Opcode.ResultRow, retBase, nRet, 0);
     }
@@ -276,7 +284,7 @@ internal static partial class PhysicalSelectCompiler
     {
         if (e == null) return false;
         if (e.Kind == ExprKind.Column &&
-            string.Equals(e.Name, colName, StringComparison.OrdinalIgnoreCase))
+            SqlIdentifier.Equals(e.Name, colName))
             return true;
         if (e.LeftExpr != null && ExprReferencesColumn(e.LeftExpr, colName)) return true;
         if (e.Args != null)

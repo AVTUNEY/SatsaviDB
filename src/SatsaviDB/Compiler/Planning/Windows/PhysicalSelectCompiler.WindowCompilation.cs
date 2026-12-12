@@ -1,12 +1,123 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
+    private static void EnsureSingleWindowOrdering(List<Expr> windowFunctions)
+    {
+        string? ordering = null;
+        foreach (var function in windowFunctions)
+        {
+            string current = DescribeWindowOrdering(function.Over);
+            if (ordering == null)
+                ordering = current;
+            else if (!SqlIdentifier.Equals(ordering, current))
+                throw new SatsaviException(
+                    "window functions with different PARTITION BY or ORDER BY in one SELECT are not supported");
+        }
+    }
+
+    private static string DescribeWindowOrdering(WindowSpec? spec)
+    {
+        var text = new System.Text.StringBuilder();
+        if (spec?.PartitionBy != null)
+        {
+            foreach (var expr in spec.PartitionBy)
+                text.Append(StatementSerializer.ExprToSql(expr)).Append(',');
+        }
+        text.Append('|');
+        if (spec?.OrderBy != null)
+        {
+            foreach (var item in spec.OrderBy)
+                text.Append(StatementSerializer.ExprToSql(item.Expr)).Append(item.Desc ? " DESC," : ",");
+        }
+        return text.ToString();
+    }
+
+    private static void ExpandUnorderedPeerFrames(List<Expr> windowFunctions)
+    {
+        foreach (var function in windowFunctions)
+        {
+            var spec = function.Over;
+            if (spec == null || spec.OrderBy is { Count: > 0 } || spec.FrameType == WindowFrameType.Rows)
+                continue;
+            if (spec.FrameStart is not (WindowFrameBound.UnboundedPreceding or WindowFrameBound.CurrentRow) ||
+                spec.FrameEnd is not (WindowFrameBound.CurrentRow or WindowFrameBound.UnboundedFollowing))
+                continue;
+
+            function.Over = new WindowSpec
+            {
+                WindowName = spec.WindowName,
+                PartitionBy = spec.PartitionBy,
+                OrderBy = spec.OrderBy,
+                FrameType = WindowFrameType.Rows,
+                FrameStart = WindowFrameBound.UnboundedPreceding,
+                FrameEnd = WindowFrameBound.UnboundedFollowing,
+            };
+        }
+    }
+
+    private static void RewriteWindowSumTotal(Expr? expr)
+    {
+        if (expr == null)
+            return;
+
+        if (expr.Kind == ExprKind.Function && expr.Over != null && expr.Args is { Count: 1 } &&
+            (SqlIdentifier.Equals(expr.Name, "SUM") ||
+             SqlIdentifier.Equals(expr.Name, "TOTAL")))
+        {
+            var call = new Expr
+            {
+                Kind = ExprKind.Function,
+                Name = expr.Name,
+                Args = expr.Args,
+                Distinct = expr.Distinct,
+                Over = expr.Over,
+                Filter = expr.Filter,
+            };
+            bool isTotal = SqlIdentifier.Equals(expr.Name, "TOTAL");
+            expr.Name = null;
+            expr.Over = null;
+            expr.Filter = null;
+            expr.Distinct = false;
+            if (isTotal)
+            {
+                expr.Kind = ExprKind.Binary;
+                expr.Name = "+";
+                expr.Args = new List<Expr> { call, new Expr { Kind = ExprKind.Lit_Float, FloatVal = 0.0 } };
+                return;
+            }
+
+            var count = new Expr
+            {
+                Kind = ExprKind.Function,
+                Name = "COUNT",
+                Args = call.Args,
+                Distinct = call.Distinct,
+                Over = call.Over,
+                Filter = call.Filter,
+            };
+            expr.Kind = ExprKind.Case;
+            expr.LeftExpr = null;
+            expr.Args = new List<Expr>
+            {
+                new Expr { Kind = ExprKind.Binary, Name = "=", Args = new List<Expr> { count, new Expr { Kind = ExprKind.Lit_Int, IntVal = 0 } } },
+                new Expr { Kind = ExprKind.Lit_Null },
+                call,
+            };
+            return;
+        }
+
+        if (expr.Args != null)
+            foreach (var arg in expr.Args)
+                RewriteWindowSumTotal(arg);
+        RewriteWindowSumTotal(expr.LeftExpr);
+    }
+
     private static bool TryCompilePhysicalWindowSelect(
         Select sel,
         PhysicalResultShape resultShape,
@@ -20,6 +131,14 @@ internal static partial class PhysicalSelectCompiler
 
         var resultExprs = resultShape.ResultExprs;
         int nCols = resultShape.ColumnCount;
+        foreach (var rc in resultExprs)
+            RewriteWindowSumTotal(rc.Expression);
+
+        var windowFunctions = new List<Expr>(8);
+        foreach (var rc in resultExprs)
+            CollectWindowFuncExprs(rc.Expression, windowFunctions);
+        EnsureSingleWindowOrdering(windowFunctions);
+        ExpandUnorderedPeerFrames(windowFunctions);
 
         List<OrderByItem>? overOrderBy = null;
         List<Expr>? partitionBy = null;
@@ -54,7 +173,7 @@ internal static partial class PhysicalSelectCompiler
         var aggWinFuncs = new List<(Expr expr, string name, int argDataCol)>(8);
         var aggWinArgExprs = new List<Expr>(8);
         var aggWinArgCols = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
-        var winAggNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        var winAggNames = new HashSet<string>(SqlIdentifier.Comparer)
             { "SUM", "AVG", "COUNT", "MIN", "MAX", "TOTAL" };
 
         var tempWinExprs = new List<Expr>(8);
@@ -69,17 +188,17 @@ internal static partial class PhysicalSelectCompiler
                 var eName = e.Name;
                 if (eName != null)
                 {
-                    if (eName.Equals("NTILE", StringComparison.OrdinalIgnoreCase) ||
-                        eName.Equals("PERCENT_RANK", StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(eName, "NTILE") ||
+                        SqlIdentifier.Equals(eName, "PERCENT_RANK"))
                         needsTotalRowsFromExprs = true;
-                    if (eName.Equals("CUME_DIST", StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(eName, "CUME_DIST"))
                     { needsTotalRowsFromExprs = true; needsCumeDist = true; }
                 }
 
                 if (e.Over == null || !winAggNames.Contains(eName ?? "")) continue;
                 if (aggWinArgCols.ContainsKey(e)) continue;
                 Expr? argExpr = (e.Args?.Count >= 1
-                    && !(string.Equals(eName, "COUNT", StringComparison.OrdinalIgnoreCase)
+                    && !(SqlIdentifier.Equals(eName, "COUNT")
                          && e.Args[0].Kind == ExprKind.Star))
                     ? e.Args[0] : null;
                 int dataCol;
@@ -108,8 +227,8 @@ internal static partial class PhysicalSelectCompiler
             foreach (var e in tempWinExprs)
             {
                 if (e.Args?.Count >= 1 &&
-                    (string.Equals(e.Name, "LAG", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(e.Name, "LEAD", StringComparison.OrdinalIgnoreCase)))
+                    (SqlIdentifier.Equals(e.Name, "LAG") ||
+                     SqlIdentifier.Equals(e.Name, "LEAD")))
                 {
                     if (!lagLeadSorterCols.ContainsKey(e))
                     {
@@ -123,7 +242,7 @@ internal static partial class PhysicalSelectCompiler
 
         var firstLastNthArgExprs = new List<Expr>();
         var firstLastNthSorterCols = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
-        var flnNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        var flnNames = new HashSet<string>(SqlIdentifier.Comparer)
             { "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE" };
         foreach (var re in resultExprs)
         {
@@ -151,7 +270,8 @@ internal static partial class PhysicalSelectCompiler
             nStoredData += outerOBStoredExprs.Count;
         }
 
-        bool needsTotalRows = needsTotalRowsFromExprs;
+        bool needsTotalRows = needsTotalRowsFromExprs || (nSortKey > 0 && aggWinFuncs.Count > 0) ||
+                              lagLeadArgExprs.Count > 0 || firstLastNthArgExprs.Count > 0;
         if (!needsTotalRows)
             foreach (var f in aggWinFuncs)
             {
@@ -205,25 +325,28 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.IfNot, wCondReg, wSkipLabel);
         }
 
+        int sorterKeySlots = Math.Max(nSortKey, 1);
+        if (nSortKey == 0)
+            b.AddOp2(Opcode.Null, 0, wSortBase);
         for (int k = 0; k < nPartitionBy; k++)
             ExprCompiler.Compile(partitionBy[k], wSortBase + k, ctx);
         for (int k = 0; k < nWinOrderBy; k++)
             ExprCompiler.Compile(overOrderBy[k].Expr, wSortBase + nPartitionBy + k, ctx);
 
         for (int k = 0; k < nNonWin; k++)
-            ExprCompiler.Compile(nonWinCols[k].Expression!, wSortBase + nSortKey + k, ctx);
+            ExprCompiler.Compile(nonWinCols[k].Expression!, wSortBase + sorterKeySlots + k, ctx);
 
         for (int k = 0; k < aggWinArgExprs.Count; k++)
-            ExprCompiler.Compile(aggWinArgExprs[k], wSortBase + nSortKey + nNonWin + k, ctx);
+            ExprCompiler.Compile(aggWinArgExprs[k], wSortBase + sorterKeySlots + nNonWin + k, ctx);
 
         for (int k = 0; k < lagLeadArgExprs.Count; k++)
-            ExprCompiler.Compile(lagLeadArgExprs[k], wSortBase + nSortKey + nNonWin + aggWinArgExprs.Count + k, ctx);
+            ExprCompiler.Compile(lagLeadArgExprs[k], wSortBase + sorterKeySlots + nNonWin + aggWinArgExprs.Count + k, ctx);
 
         int flnBaseOff = nNonWin + aggWinArgExprs.Count + lagLeadArgExprs.Count;
         for (int k = 0; k < firstLastNthArgExprs.Count; k++)
-            ExprCompiler.Compile(firstLastNthArgExprs[k], wSortBase + nSortKey + flnBaseOff + k, ctx);
+            ExprCompiler.Compile(firstLastNthArgExprs[k], wSortBase + sorterKeySlots + flnBaseOff + k, ctx);
         for (int k = 0; k < outerOBStoredExprs.Count; k++)
-            ExprCompiler.Compile(outerOBStoredExprs[k], wSortBase + nSortKey + outerOBStoredOffset + k, ctx);
+            ExprCompiler.Compile(outerOBStoredExprs[k], wSortBase + sorterKeySlots + outerOBStoredOffset + k, ctx);
         b.AddOp3(Opcode.SorterInsert, wSorterCur, wSortBase, Math.Max(nSortKey, 1) + nStoredData);
 
         b.ResolveLabel(wSkipLabel);
@@ -237,9 +360,19 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp1(Opcode.SorterSort, wSorterCur);
 
         var windowAggRegs = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
+        var sumAccumulators = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
+        var frameSumStates = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
         foreach (var (aggExpr, aggFn, _) in aggWinFuncs)
         {
             string fn = aggFn.ToUpperInvariant();
+            if (fn is "SUM" or "TOTAL" or "AVG")
+            {
+                sumAccumulators[aggExpr] = ctx.AllocTemp();
+                int frameState = ctx.AllocTemp(3);
+                b.AddOp2(Opcode.Integer, -1, frameState);
+                b.AddOp2(Opcode.Integer, -1, frameState + 1);
+                frameSumStates[aggExpr] = frameState;
+            }
             if (fn == "AVG")
             {
                 int sumR = ctx.AllocTemp();
@@ -354,28 +487,20 @@ internal static partial class PhysicalSelectCompiler
         }
 
         bool needsPartEnd = nPartitionBy > 0 && wTotalRowsReg >= 0;
-        if (needsPartEnd)
-        {
-            needsPartEnd = false;
-            foreach (var f in aggWinFuncs)
-            {
-                var over = f.expr.Over;
-                var ft = over?.FrameType ?? WindowFrameType.Rows;
-                if (over?.FrameEnd == WindowFrameBound.UnboundedFollowing ||
-                    (ft == WindowFrameType.Range &&
-                     (over?.FrameEnd == WindowFrameBound.Following ||
-                      over?.FrameEnd == WindowFrameBound.CurrentRow ||
-                      over?.FrameStart == WindowFrameBound.Preceding ||
-                      over?.FrameStart == WindowFrameBound.Following)))
-                { needsPartEnd = true; break; }
-            }
-        }
         int wPartEndReg = -1;
         if (needsPartEnd)
         {
             wPartEndReg = ctx.AllocTemp();
             b.AddOp2(Opcode.Integer, 0, wPartEndReg);
+            ctx.WindowPartLastReg = wPartEndReg;
         }
+        else if (wTotalRowsReg >= 0)
+        {
+            ctx.WindowPartLastReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.SCopy, wTotalRowsReg, ctx.WindowPartLastReg);
+            b.AddOp2(Opcode.AddImm, ctx.WindowPartLastReg, -1);
+        }
+        ctx.WindowRowReg = wTotalRowsReg >= 0 ? wAbsRowIdxReg : -1;
 
         int orderBySorterKeyIdx = nPartitionBy;
 
@@ -480,6 +605,8 @@ internal static partial class PhysicalSelectCompiler
                 if (!IsDefaultFrame(wAggExpr.Over)) continue;
                 int runReg = windowAggRegs[wAggExpr];
                 string wFn = wAggFn.ToUpperInvariant();
+                if (sumAccumulators.TryGetValue(wAggExpr, out int resetAccumulator))
+                    EmitSumAccumulatorReset(resetAccumulator, wFn, ctx, b);
                 if (wFn is "COUNT" or "SUM" or "TOTAL")
                     b.AddOp2(Opcode.Integer, 0, runReg);
                 else if (wFn == "AVG")
@@ -487,9 +614,14 @@ internal static partial class PhysicalSelectCompiler
                 else if (wFn is "MIN" or "MAX")
                     b.AddOp2(Opcode.Null, 0, runReg);
             }
-            foreach (var (wAggExpr2, _, _) in aggWinFuncs)
-                if (rangeRunningRegs.TryGetValue(wAggExpr2, out int rr))
-                    b.AddOp2(Opcode.Integer, 0, rr);
+            foreach (var (wAggExpr2, wAggFn2, _) in aggWinFuncs)
+            {
+                if (!rangeRunningRegs.TryGetValue(wAggExpr2, out int rr))
+                    continue;
+                b.AddOp2(Opcode.Integer, 0, rr);
+                if (sumAccumulators.TryGetValue(wAggExpr2, out int rangeAccumulator))
+                    EmitSumAccumulatorReset(rangeAccumulator, wAggFn2.ToUpperInvariant(), ctx, b);
+            }
             for (int k = 0; k < nSortKey; k++)
                 b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
             if (needsPartEnd)
@@ -550,9 +682,9 @@ internal static partial class PhysicalSelectCompiler
                     if (argDataCol >= 0 && aggArgBase >= 0)
                     {
                         int argReg = aggArgBase + (argDataCol - nNonWin);
+                        EmitSumAccumulatorStep(sumAccumulators[aggExpr], argReg, runReg, "AVG", b);
                         int skipNullL = b.MakeLabel();
                         b.AddOp2(Opcode.IsNull, argReg, skipNullL);
-                        b.AddOp3(Opcode.Add, runReg, argReg, runReg);
                         b.AddOp2(Opcode.AddImm, runReg + 1, 1);
                         b.ResolveLabel(skipNullL);
                     }
@@ -562,10 +694,7 @@ internal static partial class PhysicalSelectCompiler
                     if (argDataCol >= 0 && aggArgBase >= 0)
                     {
                         int argReg = aggArgBase + (argDataCol - nNonWin);
-                        int skipNullL = b.MakeLabel();
-                        b.AddOp2(Opcode.IsNull, argReg, skipNullL);
-                        b.AddOp3(Opcode.Add, runReg, argReg, runReg);
-                        b.ResolveLabel(skipNullL);
+                        EmitSumAccumulatorStep(sumAccumulators[aggExpr], argReg, runReg, fn, b);
                     }
                 }
                 else if (fn == "MIN")
@@ -628,19 +757,18 @@ internal static partial class PhysicalSelectCompiler
                         else
                             b.AddOp2(Opcode.AddImm, rangeRunReg, 1);
                     }
-                    else if (fn is "SUM" or "TOTAL" && argDataCol >= 0 && aggArgBase >= 0)
+                    else if (fn is "SUM" or "TOTAL")
                     {
-                        int argReg = aggArgBase + (argDataCol - nNonWin);
-                        int skipNullL = b.MakeLabel();
-                        b.AddOp2(Opcode.IsNull, argReg, skipNullL);
-                        b.AddOp3(Opcode.Add, rangeRunReg, argReg, rangeRunReg);
-                        b.ResolveLabel(skipNullL);
+                        EmitRangePeerGroupSum(wSorterCur, wAbsRowIdxReg, wPartEndReg, wTotalRowsReg,
+                            curKeyBase, nSortKey, argDataCol, frameSumStates[aggExpr] + 1, sumAccumulators[aggExpr],
+                            resultReg, SumAccumulatorFunction(fn), ctx, b);
+                        continue;
                     }
 
                     int peerExtraReg = ctx.AllocTemp();
                     EmitRangeForwardPeerScan(
                         wSorterCur, wAbsRowIdxReg, wPartEndReg, wTotalRowsReg,
-                        orderBySorterKeyIdx, fn, argDataCol,
+                        curKeyBase, nSortKey, fn, argDataCol,
                         peerExtraReg, ctx, b);
 
                     b.AddOp3(Opcode.Add, rangeRunReg, peerExtraReg, resultReg);
@@ -658,14 +786,29 @@ internal static partial class PhysicalSelectCompiler
                 aggFn, argDataCol,
                 spec.FrameStartOffset, spec.FrameEndOffset,
                 spec.FrameStart, spec.FrameEnd,
-                spec.FrameType, orderBySorterKeyIdx,
+                spec.FrameType, orderBySorterKeyIdx, curKeyBase, nSortKey,
                 windowAggRegs[aggExpr],
+                sumAccumulators.TryGetValue(aggExpr, out int frameAccumulator) ? frameAccumulator : -1,
+                frameSumStates.TryGetValue(aggExpr, out int frameState) ? frameState : -1,
                 ctx, b);
         }
 
 
 
-        var winResultMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (firstLastNthSorterCols.Count > 0)
+        {
+            var valueFrames = new Dictionary<Expr, (int Start, int End)>(ReferenceEqualityComparer.Instance);
+            foreach (var valueExpr in firstLastNthSorterCols.Keys)
+            {
+                var spec = valueExpr.Over!;
+                valueFrames[valueExpr] = EmitFrameBounds(wSorterCur, wAbsRowIdxReg, wPartStartReg, wTotalRowsReg,
+                    wPartEndReg, spec.FrameStartOffset, spec.FrameEndOffset, spec.FrameStart, spec.FrameEnd,
+                    spec.FrameType, orderBySorterKeyIdx, curKeyBase, nSortKey, ctx, b);
+            }
+            ctx.WindowValueFrames = valueFrames;
+        }
+
+        var winResultMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
         var winResultExprMap = new Dictionary<Expr, int>();
         for (int k = 0; k < nNonWin; k++)
         {
@@ -712,22 +855,26 @@ internal static partial class PhysicalSelectCompiler
         if (hasOuterOrderBy)
         {
             for (int k = 0; k < nOuterOB; k++)
-                b.AddOp2(Opcode.SCopy, wDataBase + outerOBStoredOffset + k, outerSortBase + k);
+            {
+                if (HasWindowFunc(sel.OrderBy![k].Expr))
+                    ExprCompiler.Compile(sel.OrderBy[k].Expr, outerSortBase + k, ctx);
+                else
+                    b.AddOp2(Opcode.SCopy, wDataBase + outerOBStoredOffset + k, outerSortBase + k);
+            }
             for (int k = 0; k < nCols; k++)
                 b.AddOp2(Opcode.SCopy, wResultBase + k, outerSortBase + nOuterOB + k);
             b.AddOp3(Opcode.SorterInsert, outerSortCur, outerSortBase, nOuterOB + nCols);
         }
         else
         {
-            // OFFSET: if offset > 0 decrement and skip this row
             int wSkipRowLabel = -1;
             if (wOffsetReg >= 0)
             {
                 wSkipRowLabel = b.MakeLabel();
                 int wDontSkipLabel = b.MakeLabel();
-                b.AddOp2(Opcode.IfNot, wOffsetReg, wDontSkipLabel);  // offset==0 → don't skip
-                b.AddOp2(Opcode.AddImm, wOffsetReg, -1);              // decrement offset
-                b.AddOp2(Opcode.Goto, 0, wSkipRowLabel);              // jump past ResultRow
+                b.AddOp2(Opcode.IfNot, wOffsetReg, wDontSkipLabel);
+                b.AddOp2(Opcode.AddImm, wOffsetReg, -1);
+                b.AddOp2(Opcode.Goto, 0, wSkipRowLabel);
                 b.ResolveLabel(wDontSkipLabel);
             }
             b.AddOp2(Opcode.ResultRow, wResultBase, nCols);
@@ -784,4 +931,16 @@ internal static partial class PhysicalSelectCompiler
         }
         return true;
     }
+
+    private static string SumAccumulatorFunction(string fn) => fn == "SUM" ? "sum" : "total";
+
+    private static void EmitSumAccumulatorStep(int accumulatorReg, int argReg, int resultReg, string fn, VdbeBuilder b)
+    {
+        string function = SumAccumulatorFunction(fn);
+        b.AddOp4Str(Opcode.AggStep, 1, argReg, accumulatorReg, function);
+        b.AddOp4Str(Opcode.AggValue, accumulatorReg, resultReg, 0, function);
+    }
+
+    private static void EmitSumAccumulatorReset(int accumulatorReg, string fn, CompileContext ctx, VdbeBuilder b)
+        => b.AddOp4Str(Opcode.AggFinal, accumulatorReg, ctx.AllocTemp(), 0, SumAccumulatorFunction(fn));
 }

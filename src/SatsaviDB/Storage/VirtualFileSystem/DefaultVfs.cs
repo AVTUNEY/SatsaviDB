@@ -4,27 +4,12 @@ using System.Runtime.InteropServices;
 
 namespace SatsaviDB.IO;
 
-/// <summary>
-/// Represents default vfs.
-/// </summary>
 public sealed class DefaultVfs : IVirtualFileSystem
 {
-    /// <summary>
-    /// Gets vfs name.
-    /// </summary>
     public const string VfsName = "default";
-    /// <summary>
-    /// Gets name.
-    /// </summary>
     public string Name => VfsName;
-    /// <summary>
-    /// Gets max path length.
-    /// </summary>
     public int MaxPathLength => 4096;
 
-    /// <summary>
-    /// Opens the requested resource.
-    /// </summary>
     public ResultCode Open(string? path, OpenFlags flags, out IVirtualFile? file, out OpenFlags flagsOut)
     {
         flagsOut = flags;
@@ -63,7 +48,17 @@ public sealed class DefaultVfs : IVirtualFileSystem
             var stream = new FileStream(path, mode, access, share, 4096, options);
             CrossProcessFileLock? crossProcessLock = null;
             if ((flags & OpenFlags.MainDb) != 0)
-                crossProcessLock = new CrossProcessFileLock(path);
+            {
+                try
+                {
+                    crossProcessLock = new CrossProcessFileLock(path);
+                }
+                catch
+                {
+                    stream.Dispose();
+                    throw;
+                }
+            }
 
             file = new DefaultFile(path, stream, flags, crossProcessLock);
             return ResultCode.OK;
@@ -74,9 +69,6 @@ public sealed class DefaultVfs : IVirtualFileSystem
         catch (IOException ex) { VfsErrorState.Capture(ex); return ResultCode.CantOpen; }
     }
 
-    /// <summary>
-    /// Performs the delete operation.
-    /// </summary>
     public ResultCode Delete(string path, bool syncDir)
     {
         try
@@ -91,9 +83,6 @@ public sealed class DefaultVfs : IVirtualFileSystem
         catch (UnauthorizedAccessException ex) { VfsErrorState.Capture(ex); return ResultCode.Perm; }
     }
 
-    /// <summary>
-    /// Performs the access operation.
-    /// </summary>
     public ResultCode Access(string path, AccessType access, out bool result)
     {
         result = false;
@@ -113,9 +102,6 @@ public sealed class DefaultVfs : IVirtualFileSystem
         catch (ArgumentException ex) { VfsErrorState.Capture(ex); return ResultCode.IoErr; }
     }
 
-    /// <summary>
-    /// Performs the full pathname operation.
-    /// </summary>
     public ResultCode FullPathname(string path, out string fullPath)
     {
         try
@@ -132,18 +118,12 @@ public sealed class DefaultVfs : IVirtualFileSystem
         }
     }
 
-    /// <summary>
-    /// Performs the randomness operation.
-    /// </summary>
     public ResultCode Randomness(Span<byte> buf)
     {
         SatsaviRandom.Instance.NextBytes(buf);
         return ResultCode.OK;
     }
 
-    /// <summary>
-    /// Performs the sleep operation.
-    /// </summary>
     public int Sleep(int microseconds)
     {
         int ms = Math.Max(1, microseconds / 1000);
@@ -151,9 +131,6 @@ public sealed class DefaultVfs : IVirtualFileSystem
         return ms * 1000;
     }
 
-    /// <summary>
-    /// Performs the current time int64 operation.
-    /// </summary>
     public ResultCode CurrentTimeInt64(out long unixMs)
     {
 
@@ -161,9 +138,6 @@ public sealed class DefaultVfs : IVirtualFileSystem
         return ResultCode.OK;
     }
 
-    /// <summary>
-    /// Gets last error.
-    /// </summary>
     public int GetLastError() => VfsErrorState.LastError;
 
     private static bool IsLocked(IOException ex) =>
@@ -206,6 +180,33 @@ internal static class DirectoryMetadataSync
     private static extern int Close(int descriptor);
 }
 
+internal static class CanonicalFilePath
+{
+    internal static string Resolve(string path)
+    {
+        string full = Path.GetFullPath(path);
+        if (OperatingSystem.IsWindows())
+            return full;
+        IntPtr resolved = RealPath(full, IntPtr.Zero);
+        if (resolved == IntPtr.Zero)
+            return full;
+        try
+        {
+            return Marshal.PtrToStringUTF8(resolved) ?? full;
+        }
+        finally
+        {
+            Free(resolved);
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "realpath", SetLastError = true)]
+    private static extern IntPtr RealPath([MarshalAs(UnmanagedType.LPUTF8Str)] string path, IntPtr resolved);
+
+    [DllImport("libc", EntryPoint = "free")]
+    private static extern void Free(IntPtr pointer);
+}
+
 internal static class VfsErrorState
 {
     [ThreadStatic]
@@ -224,6 +225,7 @@ internal sealed class DefaultFile : IVirtualFile
     private readonly CrossProcessFileLock? _crossProcessLock;
     private LockType _lockLevel = LockType.None;
     private bool _disposed;
+    private bool _directorySynced;
 
     internal DefaultFile(string path, FileStream stream, OpenFlags flags, CrossProcessFileLock? crossProcessLock = null)
     {
@@ -279,9 +281,20 @@ internal sealed class DefaultFile : IVirtualFile
                 VfsErrorState.CaptureNative();
                 return ResultCode.IoErr;
             }
-            return ResultCode.OK;
+            return SyncCreatedSuperJournalDirectory();
         }
         catch (IOException ex) { VfsErrorState.Capture(ex); return ResultCode.IoErr; }
+    }
+
+    private ResultCode SyncCreatedSuperJournalDirectory()
+    {
+        if (_directorySynced || (_flags & (OpenFlags.SuperJournal | OpenFlags.Create)) !=
+            (OpenFlags.SuperJournal | OpenFlags.Create))
+            return ResultCode.OK;
+        if (!DirectoryMetadataSync.Flush(Path.GetDirectoryName(Path.GetFullPath(_path))!))
+            return ResultCode.IoErr;
+        _directorySynced = true;
+        return ResultCode.OK;
     }
 
     public ResultCode FileSize(out long size)
@@ -293,16 +306,25 @@ internal sealed class DefaultFile : IVirtualFile
     public ResultCode Lock(LockType lockType)
     {
         if (lockType <= _lockLevel) return ResultCode.OK;
+        if (lockType == LockType.Exclusive && _lockLevel >= LockType.Reserved)
+        {
+            if (_lockLevel < LockType.Pending && !TryRaiseLock(LockType.Pending))
+                return ResultCode.Busy;
+            return TryRaiseLock(LockType.Exclusive) ? ResultCode.OK : ResultCode.Busy;
+        }
+        return TryRaiseLock(lockType) ? ResultCode.OK : ResultCode.Busy;
+    }
 
-        bool ok = FileLockTable.TryAcquire(_path, lockType, _lockLevel);
-        if (!ok) return ResultCode.Busy;
+    private bool TryRaiseLock(LockType lockType)
+    {
+        if (!FileLockTable.TryAcquire(_path, lockType, _lockLevel)) return false;
         if (_crossProcessLock != null && !_crossProcessLock.TryAcquire(lockType, _lockLevel))
         {
             FileLockTable.Release(_path, lockType, _lockLevel);
-            return ResultCode.Busy;
+            return false;
         }
         _lockLevel = lockType;
-        return ResultCode.OK;
+        return true;
     }
 
     public ResultCode Unlock(LockType lockType)
@@ -410,8 +432,9 @@ internal sealed class CrossProcessFileLock : IDisposable
     private const long SharedStart = 2;
     private const int SharedSlots = 256;
 
-    private readonly FileStream _stream;
-    private readonly FileStream? _pendingStream;
+    private readonly FileStream? _stream;
+    private readonly int _lockDescriptor = -1;
+    private readonly int _pendingDescriptor = -1;
     private readonly string _writerPath;
     private int _sharedSlot = -1;
     private bool _reserved;
@@ -422,14 +445,46 @@ internal sealed class CrossProcessFileLock : IDisposable
     {
         var lockPath = Path.GetFullPath(databasePath) + ".lock";
         _writerPath = lockPath + ".writer";
-        _stream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite,
-            FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None);
-        if (OperatingSystem.IsWindows() && _stream.Length < SharedStart + SharedSlots)
-            _stream.SetLength(SharedStart + SharedSlots);
-        if (!OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows())
         {
-            _pendingStream = OpenLockFile(lockPath + ".pending");
+            _stream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None);
+            if (_stream.Length < SharedStart + SharedSlots)
+                _stream.SetLength(SharedStart + SharedSlots);
+            return;
         }
+
+        _lockDescriptor = OpenUnlockedDescriptor(lockPath);
+        try
+        {
+            _pendingDescriptor = OpenUnlockedDescriptor(lockPath + ".pending");
+        }
+        catch
+        {
+            NativeClose(_lockDescriptor);
+            throw;
+        }
+    }
+
+    private static int OpenUnlockedDescriptor(string path)
+    {
+        if (!File.Exists(path))
+        {
+            try
+            {
+                using FileStream created = new(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                    FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+            }
+        }
+
+        int descriptor = NativeOpen(path, OpenReadWrite);
+        if (descriptor < 0)
+            throw new IOException(
+                $"Cannot open lock file '{path}' (errno {Marshal.GetLastPInvokeError()}).");
+        return descriptor;
     }
 
     public bool TryAcquire(LockType requested, LockType current)
@@ -505,11 +560,6 @@ internal sealed class CrossProcessFileLock : IDisposable
             TryUnlock(PendingByte, 1);
         }
 
-        // Handles opened by the same thread must not all contend for the same
-        // byte. FileStream.Lock treats overlapping ranges from separate handles
-        // as conflicting on some platforms, even when both are shared readers.
-        // Give each handle a different starting point and probe all slots so a
-        // hash collision cannot reject a valid reader while capacity remains.
         int start = (Interlocked.Increment(ref _nextSharedSlot) & int.MaxValue) % SharedSlots;
         for (int i = 0; i < SharedSlots; i++)
         {
@@ -534,12 +584,12 @@ internal sealed class CrossProcessFileLock : IDisposable
         {
             if (offset == ReservedByte)
                 return CrossProcessWriterTable.TryAcquire(_writerPath, this);
-            var stream = offset == PendingByte ? _pendingStream! : _stream;
+            int descriptor = offset == PendingByte ? _pendingDescriptor : _lockDescriptor;
             int operation = offset >= SharedStart && length == 1 ? LockShared : LockExclusive;
-            return Flock(stream.SafeFileHandle.DangerousGetHandle().ToInt32(), operation | LockNonBlocking) == 0;
+            return Flock(descriptor, operation | LockNonBlocking) == 0;
         }
 #pragma warning disable CA1416
-        try { _stream.Lock(offset, length); return true; }
+        try { _stream!.Lock(offset, length); return true; }
 #pragma warning restore CA1416
         catch (IOException exception)
         {
@@ -557,12 +607,11 @@ internal sealed class CrossProcessFileLock : IDisposable
                 CrossProcessWriterTable.Release(_writerPath, this);
                 return;
             }
-            var stream = offset == PendingByte ? _pendingStream! : _stream;
-            Flock(stream.SafeFileHandle.DangerousGetHandle().ToInt32(), LockUnlock);
+            Flock(offset == PendingByte ? _pendingDescriptor : _lockDescriptor, LockUnlock);
             return;
         }
 #pragma warning disable CA1416
-        try { _stream.Unlock(offset, length); }
+        try { _stream!.Unlock(offset, length); }
 #pragma warning restore CA1416
         catch (IOException exception) { VfsErrorState.Capture(exception); }
     }
@@ -570,14 +619,12 @@ internal sealed class CrossProcessFileLock : IDisposable
     public void Dispose()
     {
         Release(LockType.Exclusive, LockType.None);
-        _pendingStream?.Dispose();
-        _stream.Dispose();
+        if (_pendingDescriptor >= 0) NativeClose(_pendingDescriptor);
+        if (_lockDescriptor >= 0) NativeClose(_lockDescriptor);
+        _stream?.Dispose();
     }
 
-    private static FileStream OpenLockFile(string path) =>
-        new(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
-            FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None);
-
+    private const int OpenReadWrite = 0x0002;
     private const int LockShared = 1;
     private const int LockExclusive = 2;
     private const int LockNonBlocking = 4;
@@ -585,6 +632,12 @@ internal sealed class CrossProcessFileLock : IDisposable
 
     [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
     private static extern int Flock(int fd, int operation);
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int NativeOpen(string path, int flags);
+
+    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static extern int NativeClose(int descriptor);
 }
 
 internal static class CrossProcessWriterTable

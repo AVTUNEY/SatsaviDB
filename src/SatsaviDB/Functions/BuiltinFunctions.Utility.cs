@@ -29,8 +29,9 @@ internal static partial class BuiltinFunctions
 
     private static void Coalesce(SatsaviContext ctx, Mem[] args)
     {
-        foreach (var m in args)
+        for (int argIndex = 0; argIndex < ctx.ArgCount; argIndex++)
         {
+            Mem m = args[argIndex];
             if (!IsNull(m)) { ShallowCopyMem(m, ref ctx.Result); return; }
         }
         ctx.SetNull();
@@ -50,29 +51,27 @@ internal static partial class BuiltinFunctions
     private static void Iif(SatsaviContext ctx, Mem[] args)
     {
         bool cond = !IsNull(args[0]) &&
-            ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? args[0].I != 0 :
-             (args[0].Flags & MemFlags.Real) != 0 ? args[0].R != 0.0 : (Str(args[0]) != "0"));
+            ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? args[0].I != 0 : Dbl(args[0]) != 0.0);
         ShallowCopyMem(cond ? args[1] : args[2], ref ctx.Result);
     }
 
-    private static void ScalarMax(SatsaviContext ctx, Mem[] args)
-    {
-        if (args.Length == 0) { ctx.SetNull(); return; }
-        Mem best = args[0];
-        for (int i = 1; i < args.Length; i++)
-            if (!IsNull(args[i]) && (IsNull(best) || MemCompare(args[i], best) > 0))
-                best = args[i];
-        ShallowCopyMem(best, ref ctx.Result);
-    }
+    private static void ScalarMax(SatsaviContext ctx, Mem[] args) => ScalarExtreme(ctx, args, pickGreater: true);
 
-    private static void ScalarMin(SatsaviContext ctx, Mem[] args)
+    private static void ScalarMin(SatsaviContext ctx, Mem[] args) => ScalarExtreme(ctx, args, pickGreater: false);
+
+    private static void ScalarExtreme(SatsaviContext ctx, Mem[] args, bool pickGreater)
     {
-        if (args.Length == 0) { ctx.SetNull(); return; }
-        Mem best = args[0];
-        for (int i = 1; i < args.Length; i++)
-            if (!IsNull(args[i]) && (IsNull(best) || MemCompare(args[i], best) < 0))
-                best = args[i];
-        ShallowCopyMem(best, ref ctx.Result);
+        int count = ctx.ArgCount;
+        if (count == 0) { ctx.SetNull(); return; }
+        int best = 0;
+        for (int i = 0; i < count; i++)
+        {
+            if (IsNull(args[i])) { ctx.SetNull(); return; }
+            int cmp = MemCompare(args[i], args[best]);
+            if (pickGreater ? cmp > 0 : cmp <= 0)
+                best = i;
+        }
+        ShallowCopyMem(args[best], ref ctx.Result);
     }
 
     private static void Soundex(SatsaviContext ctx, Mem[] args)
@@ -83,7 +82,6 @@ internal static partial class BuiltinFunctions
         const string codes = "0120600122455012623010202";
         char first = char.ToUpperInvariant(raw[0]);
         if (first < 'A' || first > 'Z') { ctx.SetText("?000"); return; }
-        // Result is always exactly 4 chars — use stackalloc, no StringBuilder needed.
         Span<char> buf = stackalloc char[4];
         buf[0] = first;
         int len = 1;
@@ -104,19 +102,22 @@ internal static partial class BuiltinFunctions
     {
         var sb = _utilitySb ??= new StringBuilder(256);
         sb.Clear();
-        foreach (var m in args)
+        for (int argIndex = 0; argIndex < ctx.ArgCount; argIndex++)
+        {
+            Mem m = args[argIndex];
             if (!IsNull(m)) sb.Append(Str(m) ?? "");
+        }
         ctx.SetText(sb.ToString());
     }
 
     private static void ConcatWs(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length < 1 || IsNull(args[0])) { ctx.SetNull(); return; }
+        if (ctx.ArgCount < 1 || IsNull(args[0])) { ctx.SetNull(); return; }
         string sep = Str(args[0]) ?? "";
         var sb = _utilitySb ??= new StringBuilder(256);
         sb.Clear();
         bool first = true;
-        for (int i = 1; i < args.Length; i++)
+        for (int i = 1; i < ctx.ArgCount; i++)
         {
             if (IsNull(args[i])) continue;
             if (!first) sb.Append(sep);
@@ -128,80 +129,13 @@ internal static partial class BuiltinFunctions
 
     private static void Format(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length == 0 || IsNull(args[0])) { ctx.SetNull(); return; }
-        string fmt = Str(args[0]) ?? "";
-        try
-        {
-            ctx.SetText(SatsaviPrintf(fmt, args, 1));
-        }
-        catch (FormatException) { ctx.SetNull(); }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsFormatChar(char c) => c is '+' or '-' or '.' or ' ' or (>= '0' and <= '9');
-
-    private static string SatsaviPrintf(string fmt, Mem[] args, int firstArg)
-    {
-        var sb = _utilitySb ??= new StringBuilder(256);
-        sb.Clear();
-        Span<char> fmtSpec = stackalloc char[4];   // "F" + up to 3 precision digits
-        Span<char> dblBuf  = stackalloc char[64];  // formatted double output
-        int ai = firstArg;
-        for (int i = 0; i < fmt.Length; i++)
-        {
-            if (fmt[i] != '%') { sb.Append(fmt[i]); continue; }
-            i++;
-            if (i >= fmt.Length) break;
-
-            int specStart = i;
-            while (i < fmt.Length && IsFormatChar(fmt[i])) i++;
-            if (i >= fmt.Length) break;
-            char conv = fmt[i];
-            if (ai >= args.Length && conv != '%') { sb.Append('?'); continue; }
-            Mem a = ai < args.Length ? args[ai] : default!;
-            switch (conv)
-            {
-                case '%': sb.Append('%'); break;
-                case 'd': case 'i': ai++; sb.Append(Int64(a)); break;
-                case 'f':
-                    ai++;
-                    int prec = 6;
-                    int dotIdx = fmt.IndexOf('.', specStart, i - specStart);
-                    if (dotIdx >= 0 && int.TryParse(fmt.AsSpan(dotIdx + 1, i - dotIdx - 1), out int p2)) prec = p2;
-                    fmtSpec[0] = 'F';
-                    prec.TryFormat(fmtSpec[1..], out int specLen, null, CultureInfo.InvariantCulture);
-                    Dbl(a).TryFormat(dblBuf, out int dblLen, fmtSpec[..(1 + specLen)], CultureInfo.InvariantCulture);
-                    sb.Append(dblBuf[..dblLen]);
-                    break;
-                case 'g':
-                case 'e':
-                    ai++;
-                    Dbl(a).TryFormat(dblBuf, out int gLen, "G", CultureInfo.InvariantCulture);
-                    sb.Append(dblBuf[..gLen]);
-                    break;
-                case 's': ai++; sb.Append(Str(a) ?? ""); break;
-                case 'q':
-                    ai++;
-                    string sq = Str(a) ?? "";
-                    sb.Append('\'');
-                    foreach (char qc in sq) { if (qc == '\'') sb.Append("''"); else sb.Append(qc); }
-                    sb.Append('\'');
-                    break;
-                case 'Q':
-                    ai++;
-                    if (IsNull(a)) sb.Append("NULL");
-                    else
-                    {
-                        string sq2 = Str(a) ?? "";
-                        sb.Append('\'');
-                        foreach (char qc in sq2) { if (qc == '\'') sb.Append("''"); else sb.Append(qc); }
-                        sb.Append('\'');
-                    }
-                    break;
-                default: sb.Append('%'); sb.Append(conv); break;
-            }
-        }
-        return sb.ToString();
+        if (ctx.ArgCount == 0 || IsNull(args[0])) { ctx.SetNull(); return; }
+        ReadOnlySpan<byte> format = TextOrBlobBytes(args[0]);
+        int nul = format.IndexOf((byte)0);
+        if (nul >= 0) format = format.Slice(0, nul);
+        byte[]? text = SqlPrintf.Format(format, args, 1, ctx.ArgCount);
+        if (text == null) ctx.SetNull();
+        else ctx.SetText(Encoding.UTF8.GetString(text));
     }
 
     private static void Unistr(SatsaviContext ctx, Mem[] args)
@@ -252,40 +186,23 @@ internal static partial class BuiltinFunctions
 
     private static void UnistrQuote(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) { ctx.SetText("NULL"); return; }
-        string? s = StrVal(args[0]);
-        if (s == null) { ctx.SetNull(); return; }
+        if (ctx.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0) { ctx.SetText("NULL"); return; }
+        if ((args[0].Flags & MemFlags.Str) == 0) { Quote(ctx, args); return; }
+        string s = StrVal(args[0]) ?? "";
+        bool hasControl = false;
+        foreach (char c in s)
+            hasControl |= c < 0x20;
         var sb = _utilitySb ??= new StringBuilder(256);
         sb.Clear();
-        sb.Append('\'');
-        foreach (var c in s)
+        sb.Append(hasControl ? "unistr('" : "'");
+        foreach (char c in s)
         {
-            if (c == '\'') { sb.Append("''"); }
-            else if (c < 0x80) { sb.Append(c); }
-            else if (c <= 0xFFFF)
-            {
-                int v = (int)c;
-                sb.Append('\\'); sb.Append('u');
-                sb.Append(HexDigit((v >> 12) & 0xF));
-                sb.Append(HexDigit((v >> 8) & 0xF));
-                sb.Append(HexDigit((v >> 4) & 0xF));
-                sb.Append(HexDigit(v & 0xF));
-            }
-            else
-            {
-                int v = (int)c;
-                sb.Append('\\'); sb.Append('U');
-                sb.Append(HexDigit((v >> 28) & 0xF));
-                sb.Append(HexDigit((v >> 24) & 0xF));
-                sb.Append(HexDigit((v >> 20) & 0xF));
-                sb.Append(HexDigit((v >> 16) & 0xF));
-                sb.Append(HexDigit((v >> 12) & 0xF));
-                sb.Append(HexDigit((v >> 8) & 0xF));
-                sb.Append(HexDigit((v >> 4) & 0xF));
-                sb.Append(HexDigit(v & 0xF));
-            }
+            if (c == '\'') sb.Append("''");
+            else if (hasControl && c == '\\') sb.Append("\\\\");
+            else if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+            else sb.Append(c);
         }
-        sb.Append('\'');
+        sb.Append(hasControl ? "')" : "'");
         ctx.SetText(sb.ToString());
     }
 
@@ -334,7 +251,7 @@ internal static partial class BuiltinFunctions
 
     private static void Likelihood(SatsaviContext ctx, Mem[] args)
     {
-        if (args.Length == 0 || IsNull(args[0])) { ctx.SetNull(); return; }
+        if (ctx.ArgCount == 0 || IsNull(args[0])) { ctx.SetNull(); return; }
         var m = args[0];
         if ((m.Flags & MemFlags.Int) != 0) ctx.SetInt64(m.I);
         else if ((m.Flags & MemFlags.Real) != 0) ctx.SetDouble(m.R);

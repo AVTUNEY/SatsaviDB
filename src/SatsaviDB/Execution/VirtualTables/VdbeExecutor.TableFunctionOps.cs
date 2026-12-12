@@ -1,4 +1,5 @@
 using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Execution;
 
@@ -33,16 +34,24 @@ internal sealed partial class VdbeExecutor
         cursor.PVCur = null;
         ResetMaterializedTableCursor(cursor);
 
-        if (string.Equals(functionName, "pragma_table_info", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(functionName, "pragma_table_xinfo", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(functionName, "pragma_table_info") ||
+            SqlIdentifier.Equals(functionName, "pragma_table_xinfo"))
         {
             string? tableName = null;
             Mem argument = _v.AMem[argumentRegister];
             if ((argument.Flags & MemFlags.Str) != 0 && argument.Z != null)
                 tableName = Utf8Cache.GetOrCreate(argument.Z, 0, argument.N);
+            string? schemaName = null;
+            if (argumentCount >= 2)
+            {
+                Mem schemaArgument = _v.AMem[argumentRegister + 1];
+                if ((schemaArgument.Flags & MemFlags.Str) != 0 && schemaArgument.Z != null)
+                    schemaName = Utf8Cache.GetOrCreate(schemaArgument.Z, 0, schemaArgument.N);
+            }
             if (tableName != null && _v.Db is SatsaviConnection connection)
             {
-                var table = connection.Schema.FindTable(tableName, "main");
+                schemaName ??= connection.Schema.SearchSchemaOf(tableName) ?? "main";
+                var table = connection.Schema.FindTable(tableName, schemaName);
                 if (table != null)
                 {
                     var row = new Mem[6];
@@ -53,14 +62,14 @@ internal sealed partial class VdbeExecutor
                         row[1] = StringMem(column.Name);
                         row[2] = StringMem(column.TypeName ?? "");
                         row[3] = new Mem { Flags = MemFlags.Int, I = column.NotNull ? 1 : 0 };
-                        row[4] = new Mem { Flags = MemFlags.Null };
+                        row[4] = column.DefaultValue == null ? new Mem { Flags = MemFlags.Null } : StringMem(column.DefaultValue);
                         row[5] = new Mem { Flags = MemFlags.Int, I = column.PrimaryKey ? 1 : 0 };
                         AddSerializedEphRow(cursor.EphRows!, row);
                     }
                 }
             }
         }
-        else if (string.Equals(functionName, "generate_series", StringComparison.OrdinalIgnoreCase))
+        else if (SqlIdentifier.Equals(functionName, "generate_series"))
         {
             long start = 0, stop = 0, step = 1;
             if (argumentCount >= 1) start = IntVal(_v.AMem[argumentRegister]);
@@ -119,6 +128,12 @@ internal sealed partial class VdbeExecutor
         if ((jsonValue.Flags & MemFlags.Str) != 0 && jsonValue.Z != null)
         {
             opened = state.TryOpen(jsonValue.Z, jsonValue.N, basePath, isTree);
+            if (!opened && !SatsaviDB.Functions.JsonFunctions.IsWellFormedJson(jsonValue.Z.AsSpan(0, jsonValue.N)))
+            {
+                if (!SatsaviDB.Functions.Json5Text.TryConvert(jsonValue.Z.AsSpan(0, jsonValue.N), out byte[] converted))
+                    throw new SatsaviException("malformed JSON", ResultCode.Error);
+                opened = state.TryOpen(converted, converted.Length, basePath, isTree);
+            }
         }
         else
         {
@@ -142,10 +157,10 @@ internal sealed partial class VdbeExecutor
     }
 
     private static bool IsJsonTableFunction(string name)
-        => string.Equals(name, "json_each", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "json_tree", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "jsonb_each", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "jsonb_tree", StringComparison.OrdinalIgnoreCase);
+        => SqlIdentifier.Equals(name, "json_each") ||
+           SqlIdentifier.Equals(name, "json_tree") ||
+           SqlIdentifier.Equals(name, "jsonb_each") ||
+           SqlIdentifier.Equals(name, "jsonb_tree");
 
     private static void ResetMaterializedTableCursor(VdbeCursor cursor)
     {

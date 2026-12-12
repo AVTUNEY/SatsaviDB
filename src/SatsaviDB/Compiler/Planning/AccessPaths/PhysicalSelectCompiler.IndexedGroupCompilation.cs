@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool TryCompileIndexedCountGroupBy(
@@ -41,7 +41,7 @@ internal static partial class PhysicalSelectCompiler
         {
             var expr = resultExprs[i].Expression;
             if (expr?.Kind == ExprKind.Column &&
-                string.Equals(expr.Name, groupExpr.Name, StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(expr.Name, groupExpr.Name))
             {
                 groupResultIndex = i;
             }
@@ -79,8 +79,9 @@ internal static partial class PhysicalSelectCompiler
 
         IndexInfo? index = null;
         int sumIndexColumn = -1;
-        foreach (var candidate in schema.IndexesForTable(table.Name))
+        foreach (var candidate in schema.IndexesForTable(table))
         {
+            if (candidate.HasCollatedKeyColumns) continue;
             if (candidate.WhereExpr != null ||
                 candidate.Columns.Count == 0 ||
                 (candidate.ColumnExprs.Count > 0 && candidate.ColumnExprs[0] != null))
@@ -88,7 +89,7 @@ internal static partial class PhysicalSelectCompiler
                 continue;
             }
 
-            if (string.Equals(candidate.Columns[0], groupExpr.Name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(candidate.Columns[0], groupExpr.Name))
             {
                 if (countAndSum)
                 {
@@ -97,7 +98,7 @@ internal static partial class PhysicalSelectCompiler
                     {
                         if (candidate.ColumnExprs.Count > i && candidate.ColumnExprs[i] != null)
                             continue;
-                        if (string.Equals(candidate.Columns[i], sumColumnName, StringComparison.OrdinalIgnoreCase))
+                        if (SqlIdentifier.Equals(candidate.Columns[i], sumColumnName))
                         {
                             sumIndexColumn = i;
                             break;
@@ -138,7 +139,7 @@ internal static partial class PhysicalSelectCompiler
 
         int resultColumnCount = countAndSum ? 3 : 2;
         int resultBase = ctx.AllocTemp(resultColumnCount);
-        var havingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var havingMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
         var havingExprMap = new Dictionary<Expr, int>();
         for (int i = 0; i < resultColumnCount; i++)
         {
@@ -180,17 +181,16 @@ internal static partial class PhysicalSelectCompiler
                 if (expr.Name == null)
                     return false;
                 if (groupExpr.Kind == ExprKind.Column &&
-                    string.Equals(groupExpr.Name, expr.Name, StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(groupExpr.Name, expr.Name))
                     return true;
                 return resultExprs.Any(rc => rc.Expression?.Kind == ExprKind.Column &&
-                                             string.Equals(rc.Expression.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+                                             SqlIdentifier.Equals(rc.Expression.Name, expr.Name));
 
             case ExprKind.Function:
                 if (!IsCountStarExpr(expr) && !TryGetSimpleSumColumn(expr, out _))
                     return false;
                 return resultExprs.Any(rc =>
-                    string.Equals(StatementSerializer.ExprToSql(rc.Expression), StatementSerializer.ExprToSql(expr),
-                        StringComparison.OrdinalIgnoreCase));
+                    SqlIdentifier.Equals(StatementSerializer.ExprToSql(rc.Expression), StatementSerializer.ExprToSql(expr)));
 
             case ExprKind.Unary:
                 return expr.Args?.Count == 1 && CanEvaluateIndexedGroupHaving(expr.Args[0], groupExpr, resultExprs);
@@ -213,7 +213,7 @@ internal static partial class PhysicalSelectCompiler
     {
         columnName = null;
         if (expr?.Kind != ExprKind.Function ||
-            !string.Equals(expr.Name, "sum", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(expr.Name, "sum") ||
             expr.Over != null ||
             expr.Filter != null ||
             expr.Distinct ||
@@ -231,7 +231,7 @@ internal static partial class PhysicalSelectCompiler
     private static bool IsCountStarExpr(Expr? expr)
     {
         return expr?.Kind == ExprKind.Function &&
-            string.Equals(expr.Name, "count", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expr.Name, "count") &&
             expr.Over == null &&
             expr.Filter == null &&
             !expr.Distinct &&

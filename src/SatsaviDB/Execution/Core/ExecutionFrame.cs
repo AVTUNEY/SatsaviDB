@@ -13,8 +13,7 @@ internal sealed class ExecutionFrame
     internal readonly Mem[]?[] FunctionArgumentsBySize = new Mem[]?[16];
     internal Dictionary<int, Mem[]>? OversizedFunctionArguments;
     internal readonly Dictionary<int, HashJoinTable> HashTables = new();
-    internal readonly Dictionary<string, (HashSet<string>? inSet, Mem? scalarValue, bool cached)>
-        SubqueryCache = new();
+    internal readonly Dictionary<string, Mem?> ScalarSubqueryCache = new();
     internal readonly Dictionary<string, SatsaviStatement> PreparedStatements = new();
     internal readonly Dictionary<string, TriggerCommandSet> TriggerCommands = new();
     internal Utf8ConversionCache? Utf8Cache;
@@ -59,6 +58,7 @@ internal sealed class ExecutionFrame
 
     internal void BeginExecution()
     {
+        ScalarSubqueryCache.Clear();
         OnceFlags = null;
         LastCompare = 0;
         Permutation = null;
@@ -111,9 +111,6 @@ internal sealed class ExecutionFrame
         }
 
         ReleaseScratchBuffers();
-        // Plan-cache clones return to a template-specific object pool. Keeping their
-        // fixed-size buffers attached avoids three synchronized pool round trips on
-        // every short command while preserving exclusive ownership of the arrays.
         if (program.OwnerObjectPool == null)
         {
             program.ReturnRegistersToPool();
@@ -158,6 +155,7 @@ internal sealed class ExecutionFrame
 
     private void ResetScalarState()
     {
+        FunctionContext.Reset(Array.Empty<Mem>(), 0, 0);
         OnceFlags = null;
         Permutation = null;
         LastCompare = 0;
@@ -168,8 +166,10 @@ internal sealed class ExecutionFrame
 internal sealed class TriggerCommandSet : IDisposable
 {
     internal required string TableName { get; init; }
+    internal string ProgramKey { get; init; } = string.Empty;
     internal SatsaviCommand? WhenCommand { get; init; }
     internal SatsaviCommand? BodyCommand { get; init; }
+    internal bool ReadsRowValues { get; init; }
 
     public void Dispose()
     {

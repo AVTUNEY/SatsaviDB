@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool TryCompileStreamingBoundedRowsSumWindow(
@@ -69,13 +69,14 @@ internal static partial class PhysicalSelectCompiler
         if (amountCol < 0)
             return false;
         string? amountType = table.Columns[amountCol].TypeName;
-        if (amountType == null || amountType.IndexOf("INT", StringComparison.OrdinalIgnoreCase) < 0)
+        if (amountType == null || amountType.IndexOf("INT", StringComparison.OrdinalIgnoreCase) < 0 ||
+            ExprCompiler.HasMissingFieldDefault(table.Columns[amountCol]))
             return false;
 
         int rootPage = table.RootPage > 0 ? table.RootPage : 1;
         int currentCursor = cursorCount++;
         b.AllocCursor(currentCursor + 1);
-        b.AddOp3(Opcode.OpenRead, currentCursor, rootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, currentCursor, rootPage, table);
 
         int haltLabel = b.MakeLabel();
         b.AddOp2(Opcode.Rewind, currentCursor, haltLabel);
@@ -135,7 +136,7 @@ internal static partial class PhysicalSelectCompiler
             expr.Over == null ||
             expr.Filter != null ||
             expr.Distinct ||
-            !string.Equals(expr.Name, "SUM", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(expr.Name, "SUM") ||
             expr.Args is not { Count: 1 })
         {
             return false;
@@ -219,7 +220,7 @@ internal static partial class PhysicalSelectCompiler
                 if (lagDiffResultIndex >= 0)
                     return false;
                 amountColumn ??= lagAmountColumn;
-                if (!string.Equals(amountColumn, lagAmountColumn, StringComparison.OrdinalIgnoreCase))
+                if (!SqlIdentifier.Equals(amountColumn, lagAmountColumn))
                     return false;
                 lagDiffResultIndex = i;
                 continue;
@@ -230,7 +231,7 @@ internal static partial class PhysicalSelectCompiler
                 if (leadDiffResultIndex >= 0)
                     return false;
                 amountColumn ??= leadAmountColumn;
-                if (!string.Equals(amountColumn, leadAmountColumn, StringComparison.OrdinalIgnoreCase))
+                if (!SqlIdentifier.Equals(amountColumn, leadAmountColumn))
                     return false;
                 leadDiffResultIndex = i;
                 continue;
@@ -251,13 +252,14 @@ internal static partial class PhysicalSelectCompiler
         if (amountCol < 0)
             return false;
         string? amountType = table.Columns[amountCol].TypeName;
-        if (amountType == null || amountType.IndexOf("INT", StringComparison.OrdinalIgnoreCase) < 0)
+        if (amountType == null || amountType.IndexOf("INT", StringComparison.OrdinalIgnoreCase) < 0 ||
+            ExprCompiler.HasMissingFieldDefault(table.Columns[amountCol]))
             return false;
 
         int rootPage = table.RootPage > 0 ? table.RootPage : 1;
         int currentCursor = cursorCount++;
         b.AllocCursor(currentCursor + 1);
-        b.AddOp3(Opcode.OpenRead, currentCursor, rootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, currentCursor, rootPage, table);
 
         int haltLabel = b.MakeLabel();
         b.AddOp2(Opcode.Rewind, currentCursor, haltLabel);
@@ -322,7 +324,7 @@ internal static partial class PhysicalSelectCompiler
             return false;
 
         if (windowExpr.Kind != ExprKind.Function ||
-            !string.Equals(windowExpr.Name, fn, StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(windowExpr.Name, fn) ||
             windowExpr.Over == null ||
             windowExpr.Filter != null ||
             windowExpr.Distinct ||
@@ -332,7 +334,7 @@ internal static partial class PhysicalSelectCompiler
         }
 
         if (!TryGetSameTableColumn(windowExpr.Args[0], table, ctx, out var windowAmountColumn) ||
-            !string.Equals(amountColumn, windowAmountColumn, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(amountColumn, windowAmountColumn))
         {
             return false;
         }
@@ -345,7 +347,7 @@ internal static partial class PhysicalSelectCompiler
 
         if (windowExpr.Args.Count >= 3 &&
             (!TryGetSameTableColumn(windowExpr.Args[2], table, ctx, out var defaultAmountColumn) ||
-             !string.Equals(amountColumn, defaultAmountColumn, StringComparison.OrdinalIgnoreCase)))
+             !SqlIdentifier.Equals(amountColumn, defaultAmountColumn)))
         {
             return false;
         }
@@ -423,6 +425,8 @@ internal static partial class PhysicalSelectCompiler
 
         if (windowExpr == null || windowResultIndex < 0)
             return false;
+        if (windowFn == "TOTAL" || (windowFn == "SUM" && !WindowArgumentNeverNull(windowArg, ctx)))
+            return false;
 
         var orderBy = windowExpr.Over!.OrderBy!;
         var orderExpr = orderBy[0].Expr;
@@ -431,8 +435,9 @@ internal static partial class PhysicalSelectCompiler
         bool reverseIndexScan = false;
         if (!usesRowidOrder)
         {
-            foreach (var index in schema.IndexesForTable(table.Name))
+            foreach (var index in schema.IndexesForTable(table))
             {
+                if (index.HasCollatedKeyColumns) continue;
                 if (index.WhereExpr != null)
                     continue;
                 if (TryUseIndexForSingleColumnOrder(index, orderBy, withTies: false, distinct: false, out reverseIndexScan))
@@ -537,11 +542,9 @@ internal static partial class PhysicalSelectCompiler
         else
         {
             int argReg = ctx.AllocTemp();
+            int accumulatorReg = ctx.AllocTemp();
             ExprCompiler.Compile(windowArg!, argReg, ctx);
-            int skipNull = b.MakeLabel();
-            b.AddOp2(Opcode.IsNull, argReg, skipNull);
-            b.AddOp3(Opcode.Add, runningReg, argReg, runningReg);
-            b.ResolveLabel(skipNull);
+            EmitSumAccumulatorStep(accumulatorReg, argReg, runningReg, windowFn, b);
         }
 
         for (int i = 0; i < resultExprs.Count; i++)
@@ -575,6 +578,18 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < resultExprs.Count; i++)
             b.SetColName(i, 0, resultExprs[i].Alias ?? StatementSerializer.ExprToSql(resultExprs[i].Expression));
         return true;
+    }
+
+    private static bool WindowArgumentNeverNull(Expr? arg, CompileContext ctx)
+    {
+        if (arg == null)
+            return false;
+        if (arg.Kind == ExprKind.Rowid)
+            return true;
+        if (arg.Kind != ExprKind.Column || arg.Name == null)
+            return false;
+        var info = ctx.ResolveColumnFull(arg.TableName, arg.Name).colInfo;
+        return info != null && (info.NotNull || IsIntegerPrimaryKey(info));
     }
 
     private static bool TryGetStreamingRunningWindow(Expr? expr, out string fn, out Expr? arg)
@@ -668,8 +683,9 @@ internal static partial class PhysicalSelectCompiler
         var partitionBy = windowExpr.Over!.PartitionBy!;
         var orderBy = windowExpr.Over!.OrderBy!;
         IndexInfo? orderIndex = null;
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr != null)
                 continue;
             if (TryUseIndexForPartitionedWindowOrder(index, partitionBy, orderBy))
@@ -782,7 +798,7 @@ internal static partial class PhysicalSelectCompiler
             expr.Over == null ||
             expr.Filter != null ||
             expr.Distinct ||
-            !string.Equals(expr.Name, functionName, StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(expr.Name, functionName) ||
             expr.Args is { Count: > 0 })
             return false;
 
@@ -802,9 +818,8 @@ internal static partial class PhysicalSelectCompiler
         if (left is not { Count: 1 } || right is not { Count: 1 })
             return false;
         return left[0].Desc == right[0].Desc &&
-               string.Equals(StatementSerializer.ExprToSql(left[0].Expr),
-                   StatementSerializer.ExprToSql(right[0].Expr),
-                   StringComparison.OrdinalIgnoreCase);
+               SqlIdentifier.Equals(StatementSerializer.ExprToSql(left[0].Expr),
+                   StatementSerializer.ExprToSql(right[0].Expr));
     }
 
     private static bool TryCompileStreamingRankDenseRankWindow(
@@ -879,8 +894,9 @@ internal static partial class PhysicalSelectCompiler
 
         IndexInfo? orderIndex = null;
         bool reverseIndexScan = false;
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr != null)
                 continue;
             if (TryUseIndexForSingleColumnOrder(index, orderBy, withTies: false, distinct: false, out reverseIndexScan))
@@ -968,7 +984,7 @@ internal static partial class PhysicalSelectCompiler
             expr.Over == null ||
             expr.Filter != null ||
             expr.Distinct ||
-            !string.Equals(expr.Name, "ROW_NUMBER", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(expr.Name, "ROW_NUMBER") ||
             (expr.Args != null && expr.Args.Count > 0))
             return false;
 
@@ -1015,7 +1031,7 @@ internal static partial class PhysicalSelectCompiler
             var expr = partitionBy[k];
             if (expr.Kind != ExprKind.Column || string.IsNullOrEmpty(expr.Name))
                 return false;
-            if (!string.Equals(index.Columns[k], expr.Name, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(index.Columns[k], expr.Name))
                 return false;
         }
 
@@ -1025,7 +1041,7 @@ internal static partial class PhysicalSelectCompiler
             if (item.Desc || item.Expr.Kind != ExprKind.Column || string.IsNullOrEmpty(item.Expr.Name))
                 return false;
             int indexCol = partitionBy.Count + k;
-            if (!string.Equals(index.Columns[indexCol], item.Expr.Name, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(index.Columns[indexCol], item.Expr.Name))
                 return false;
         }
 
@@ -1055,7 +1071,7 @@ internal static partial class PhysicalSelectCompiler
                 return false;
 
             var colInfo = table.Columns.FirstOrDefault(c =>
-                string.Equals(c.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+                SqlIdentifier.Equals(c.Name, expr.Name));
             if (colInfo != null && IsIntegerPrimaryKey(colInfo))
                 continue;
 
@@ -1083,7 +1099,7 @@ internal static partial class PhysicalSelectCompiler
         }
 
         var colInfo = table.Columns.FirstOrDefault(c =>
-            string.Equals(c.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+            SqlIdentifier.Equals(c.Name, expr.Name));
         if (colInfo != null && IsIntegerPrimaryKey(colInfo))
         {
             b.AddOp2(Opcode.SCopy, rowidReg, targetReg);
@@ -1106,8 +1122,8 @@ internal static partial class PhysicalSelectCompiler
         {
             if (!ReferenceEquals(ti, table))
                 continue;
-            return string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase);
+            return SqlIdentifier.Equals(expr.TableName, alias) ||
+                   SqlIdentifier.Equals(expr.TableName, table.Name);
         }
 
         return false;
@@ -1119,7 +1135,7 @@ internal static partial class PhysicalSelectCompiler
         {
             if (index.ColumnExprs.Count > k && index.ColumnExprs[k] != null)
                 continue;
-            if (string.Equals(index.Columns[k], columnName, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(index.Columns[k], columnName))
                 return k;
         }
 

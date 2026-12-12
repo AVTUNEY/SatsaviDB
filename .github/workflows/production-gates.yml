@@ -7,8 +7,27 @@ on:
   schedule:
     - cron: '17 2 * * *'
   workflow_dispatch:
+    inputs:
+      release_candidate:
+        description: Also run tools/release-candidate-gate.ps1 end to end
+        type: boolean
+        default: false
 
 jobs:
+  source-hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: No comments in C# sources
+        run: bash scripts/check-comments.sh --all
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore src/SatsaviDB/SatsaviDB.csproj
+      - name: Unused usings in the public API (IDE0005)
+        run: dotnet build src/SatsaviDB/SatsaviDB.csproj -c Release --no-restore -p:CheckUnusedUsings=true
+
   package-contract:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -57,9 +76,10 @@ jobs:
       - name: Power-cut host/guest protocol smoke
         shell: pwsh
         run: |
-          ./tools/powercut-campaign.ps1 -JournalMode delete -Iterations 2 -NoBuild
-          ./tools/powercut-campaign.ps1 -JournalMode truncate -Iterations 2 -NoBuild
-          ./tools/powercut-campaign.ps1 -JournalMode wal -Iterations 2 -NoBuild
+          foreach ($journalMode in "delete", "truncate", "wal") {
+            ./tools/powercut-campaign.ps1 -JournalMode $journalMode -Iterations 2 -NoBuild
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Shared-WAL adversarial smoke gate
         if: runner.os != 'Windows'
         run: >-
@@ -80,11 +100,45 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - run: dotnet restore SatsaviDB.slnx
-      - shell: pwsh
+      - name: Allocation, I/O, and durability budgets
+        shell: pwsh
         # Shared hosted runners are variably throttled. Keep deterministic
         # allocation/I/O/durability gates here; timing remains strict by default
         # when the script runs on a controlled machine.
         run: ./tools/production-benchmark-gate.ps1 -SkipTiming
+      - name: Scale qualification smoke profile
+        shell: pwsh
+        run: ./tools/scale-qualification.ps1 -Profile smoke -NoBuild -OutputDirectory artifacts/scale
+      - name: Preserve scale report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scale-smoke
+          path: artifacts/scale/*.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  file-performance-timing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore SatsaviDB.slnx
+      - name: Latency and throughput budgets (hosted-runner profile, advisory)
+        shell: pwsh
+        run: ./tools/production-benchmark-gate.ps1 -TimingProfile HostedRunner -ResultsFile artifacts/benchmarks/timing.csv
+      - name: Preserve benchmark output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-timing
+          path: artifacts/benchmarks
+          if-no-files-found: ignore
+          retention-days: 14
 
   randomized-correctness:
     runs-on: ubuntu-latest
@@ -96,14 +150,23 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet restore SatsaviDB.slnx
       - run: dotnet build tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-restore
-      - name: Seeded SQLite differential and transaction-model campaign
+      - name: Seeded SQLite differential, semantic, and transaction-model campaign
         shell: pwsh
         run: |
           $longCampaign = "${{ github.event_name }}" -in @("schedule", "workflow_dispatch")
           $seeds = if ($longCampaign) { 100 } else { 5 }
           $iterations = if ($longCampaign) { 10000 } else { 2000 }
           ./tools/hardening-campaign.ps1 -NoBuild -Seeds $seeds `
-            -DifferentialIterations $iterations -TransactionSteps $iterations
+            -DifferentialIterations $iterations -SemanticIterations $iterations `
+            -TransactionSteps $iterations -ArtifactDirectory artifacts/hardening
+      - name: Preserve campaign evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hardening-campaign
+          path: artifacts/hardening
+          if-no-files-found: ignore
+          retention-days: 14
 
   storage-soak:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -128,12 +191,50 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build privileged ext4 device-loss image
         run: docker build --file tools/powercut-docker/Dockerfile --tag satsavidb-powercut:ci .
-      - name: Seeded ext4 block-device-loss campaign
+      - name: Seeded ext4 and xfs block-device-loss campaign
         shell: pwsh
         run: |
-          ./tools/docker-powercut-campaign.ps1 -JournalMode delete -Iterations 100 -Seed 915000 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
-          ./tools/docker-powercut-campaign.ps1 -JournalMode truncate -Iterations 100 -Seed 916000 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
-          ./tools/docker-powercut-campaign.ps1 -JournalMode wal -Iterations 100 -Seed 917000 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
-          ./tools/docker-powercut-campaign.ps1 -Filesystem xfs -JournalMode delete -Iterations 100 -Seed 918100 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
-          ./tools/docker-powercut-campaign.ps1 -Filesystem xfs -JournalMode truncate -Iterations 100 -Seed 918200 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
-          ./tools/docker-powercut-campaign.ps1 -Filesystem xfs -JournalMode wal -Iterations 100 -Seed 918300 -Image satsavidb-powercut:ci -EvidenceDirectory ${{ runner.temp }}/powercut -NoBuild
+          $campaigns = @(
+            @{ Filesystem = "ext4"; JournalMode = "delete"; Seed = 915000 },
+            @{ Filesystem = "ext4"; JournalMode = "truncate"; Seed = 916000 },
+            @{ Filesystem = "ext4"; JournalMode = "wal"; Seed = 917000 },
+            @{ Filesystem = "xfs"; JournalMode = "delete"; Seed = 918100 },
+            @{ Filesystem = "xfs"; JournalMode = "truncate"; Seed = 918200 },
+            @{ Filesystem = "xfs"; JournalMode = "wal"; Seed = 918300 }
+          )
+          foreach ($campaign in $campaigns) {
+            ./tools/docker-powercut-campaign.ps1 -Filesystem $campaign.Filesystem `
+              -JournalMode $campaign.JournalMode -Iterations 100 -Seed $campaign.Seed `
+              -Image satsavidb-powercut:ci -EvidenceDirectory "${{ runner.temp }}/powercut" -NoBuild
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Take ownership of container-written evidence
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "${{ runner.temp }}/powercut" || true
+      - name: Build and validate simulated device-loss manifest
+        shell: pwsh
+        run: |
+          ./tools/new-device-loss-manifest.ps1 -EvidenceDirectory "${{ runner.temp }}/powercut"
+          ./tools/validate-powerloss-evidence.ps1 -Manifest "${{ runner.temp }}/powercut/manifest.json" -MinimumCuts 100
+      - name: Preserve campaign evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: powercut-ci-device-loss
+          path: ${{ runner.temp }}/powercut
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release-candidate:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore SatsaviDB.slnx
+      - name: Release-candidate automated gates
+        shell: pwsh
+        run: ./tools/release-candidate-gate.ps1 -SkipTiming

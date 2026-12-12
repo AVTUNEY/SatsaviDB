@@ -1,3 +1,4 @@
+using SatsaviDB.Functions;
 using SatsaviDB.Storage;
 
 namespace SatsaviDB.Execution;
@@ -36,20 +37,23 @@ internal sealed partial class VdbeExecutor
         while (!runtime.Eof && runtime.NextReadIndex <= frameEnd)
         {
             long rowid = current.PBtCursor.IntegerKey();
-            bool hasValue = TryReadInt64ColumnFast(current, spec.AmountColumn, _v.CacheCtr, out bool isNull, out long value) && !isNull;
-            runtime.Enqueue(rowid, value, !hasValue);
-
-            if (hasValue)
+            if (TryReadInt64ColumnFast(current, spec.AmountColumn, _v.CacheCtr, out bool isNull, out long value))
             {
-                runtime.Sum += value;
-                runtime.NonNullCount++;
+                if (isNull)
+                    runtime.EnqueueNull(rowid);
+                else
+                    runtime.EnqueueInteger(rowid, value);
+            }
+            else
+            {
+                EnqueueMovingSumValue(current, spec.AmountColumn, rowid, runtime);
             }
 
             runtime.NextReadIndex++;
             runtime.Eof = !MoveNextTableCursor(current);
         }
 
-        if (runtime.Count == 0)
+        if (runtime.Count == 0 || runtime.OutputIndex >= runtime.NextReadIndex)
         {
             _v.Pc = nextPc;
             return StepResult.Done;
@@ -60,10 +64,7 @@ internal sealed partial class VdbeExecutor
         var row = _frame.ResultRow;
         int outputOffset = checked((int)(runtime.OutputIndex - runtime.HeadIndex));
         row[spec.RowidResultIndex].SetInt64(runtime.RowIdAt(outputOffset));
-        if (runtime.NonNullCount == 0)
-            row[spec.SumResultIndex].SetNull();
-        else
-            row[spec.SumResultIndex].SetInt64(runtime.Sum);
+        SetSumResult(ref row[spec.SumResultIndex], in runtime.Sum);
 
         if (spec.LimitReg > 0)
             aMem[spec.LimitReg].SetInt64(IntVal(aMem[spec.LimitReg]) - 1);
@@ -71,15 +72,7 @@ internal sealed partial class VdbeExecutor
         runtime.OutputIndex++;
         long nextFrameStart = runtime.OutputIndex - spec.Preceding;
         while (runtime.Count > 0 && runtime.HeadIndex < nextFrameStart)
-        {
-            if (!runtime.NullAt(0))
-            {
-                runtime.Sum -= runtime.ValueAt(0);
-                runtime.NonNullCount--;
-            }
-
             runtime.Dequeue();
-        }
 
         _v.Pc = pc;
         return StepResult.Row;
@@ -165,6 +158,46 @@ internal sealed partial class VdbeExecutor
         return StepResult.Row;
     }
 
+    private void EnqueueMovingSumValue(VdbeCursor cur, int column, long rowid, MovingSumRowsRuntimeState runtime)
+    {
+        ref Mem value = ref runtime.Scratch;
+        if (!TryReadColumnFast(cur, column, ref value, _v.CacheCtr))
+            ReadTableColumnSlow(cur, column, ref value);
+
+        if ((value.Flags & MemFlags.Null) != 0)
+            runtime.EnqueueNull(rowid);
+        else if ((value.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            runtime.EnqueueInteger(rowid, value.I);
+        else if ((value.Flags & MemFlags.Real) == 0 &&
+                 SqlNumericText.NumericType(in value, out long integer, out _) == SqlNumericKind.Integer)
+            runtime.EnqueueInteger(rowid, integer);
+        else
+            runtime.EnqueueReal(rowid, SqlNumericText.ValueDouble(in value));
+    }
+
+    private void ReadTableColumnSlow(VdbeCursor cur, int column, ref Mem dest)
+    {
+        var btCursor = cur.PBtCursor!;
+        uint payloadSize = btCursor.PayloadSize();
+        if (payloadSize == 0)
+        {
+            dest.SetNull();
+            return;
+        }
+
+        int needed = (int)payloadSize;
+        if (cur.ARowBuf == null || cur.ARowBuf.Length < needed)
+            cur.ARowBuf = new byte[Math.Max(needed, 64)];
+        if (btCursor.Payload(0, payloadSize, cur.ARowBuf.AsSpan(0, needed)) != ResultCode.OK)
+            throw new SatsaviException("database disk image is malformed", ResultCode.Corrupt);
+        ParseRowHeader(cur, cur.ARowBuf);
+        cur.CacheStatus = _v.CacheCtr;
+        if (cur.AType != null && cur.AOffset != null && column < cur.NField)
+            VdbeMem.SerialGet(cur.ARow!.AsSpan((int)cur.AOffset[column]), cur.AType[column], ref dest);
+        else
+            dest.SetNull();
+    }
+
     private static bool ReadLagLeadCurrentRow(
         VdbeCursor cur,
         int amountColumn,
@@ -214,46 +247,70 @@ internal sealed partial class VdbeExecutor
 
     private sealed class MovingSumRowsRuntimeState
     {
+        private const byte NullValue = 0;
+        private const byte IntegerValue = 1;
+        private const byte RealValue = 2;
+
         private readonly long[] _rowids;
-        private readonly long[] _values;
-        private readonly bool[] _nulls;
+        private readonly long[] _integers;
+        private readonly double[] _reals;
+        private readonly byte[] _kinds;
         private int _head;
 
         public MovingSumRowsRuntimeState(int capacity)
         {
             capacity = Math.Max(1, capacity);
             _rowids = new long[capacity];
-            _values = new long[capacity];
-            _nulls = new bool[capacity];
+            _integers = new long[capacity];
+            _reals = new double[capacity];
+            _kinds = new byte[capacity];
         }
 
         public long NextReadIndex;
         public long OutputIndex;
         public long HeadIndex;
-        public long Sum;
-        public long NonNullCount;
+        public SumAccumulator Sum;
+        public Mem Scratch;
         public bool Eof;
         public int Count { get; private set; }
 
-        public void Enqueue(long rowid, long value, bool isNull)
+        public void EnqueueNull(long rowid) => Enqueue(rowid, NullValue, 0, 0.0);
+
+        public void EnqueueInteger(long rowid, long value)
+        {
+            Sum.AddInteger(value);
+            Enqueue(rowid, IntegerValue, value, 0.0);
+        }
+
+        public void EnqueueReal(long rowid, double value)
+        {
+            Sum.AddReal(value);
+            Enqueue(rowid, RealValue, 0, value);
+        }
+
+        private void Enqueue(long rowid, byte kind, long integer, double real)
         {
             int slot = (_head + Count) % _rowids.Length;
             _rowids[slot] = rowid;
-            _values[slot] = value;
-            _nulls[slot] = isNull;
+            _kinds[slot] = kind;
+            _integers[slot] = integer;
+            _reals[slot] = real;
             Count++;
         }
 
         public void Dequeue()
         {
+            byte kind = _kinds[_head];
+            if (kind == IntegerValue)
+                Sum.RemoveInteger(_integers[_head]);
+            else if (kind == RealValue)
+                Sum.RemoveReal(_reals[_head]);
             _head = (_head + 1) % _rowids.Length;
             Count--;
             HeadIndex++;
         }
 
         public long RowIdAt(int offset) => _rowids[(_head + offset) % _rowids.Length];
-        public long ValueAt(int offset) => _values[(_head + offset) % _values.Length];
-        public bool NullAt(int offset) => _nulls[(_head + offset) % _nulls.Length];
     }
 
     private sealed class LagLeadDiffRowsRuntimeState

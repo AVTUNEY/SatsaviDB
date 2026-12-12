@@ -8,25 +8,28 @@ internal sealed partial class VdbeExecutor
     private bool ExecuteCreateBtree(in VdbeOp op, Mem[] registers)
     {
         string? schemaObjectName = op.P4.Z;
-        BTree? target = _v.Btree;
-
-        if (schemaObjectName != null && _v.Db is SatsaviConnection connection)
+        var connection = _v.Db as SatsaviConnection;
+        SatsaviDB.Compiler.IndexInfo? index = null;
+        SatsaviDB.Compiler.TableInfo? table = null;
+        string schemaOfObject = "main";
+        if (schemaObjectName != null && connection != null)
         {
-            int separator = schemaObjectName.IndexOf('.');
-            if (separator > 0)
+            if (op.P3 == 1)
             {
-                string schemaName = schemaObjectName[..separator];
-                string unqualifiedName = schemaObjectName[(separator + 1)..];
-                var attachedBtree = connection.GetAttachedBtree(schemaName);
-                if (attachedBtree != null)
-                {
-                    attachedBtree.BeginTrans(1, out _);
-                    target = attachedBtree;
-                    schemaObjectName = unqualifiedName;
-                }
+                index = connection.Schema.FindIndex(schemaObjectName);
+                schemaOfObject = index?.Schema ?? "main";
+            }
+            else
+            {
+                int separator = schemaObjectName.IndexOf('.');
+                if (separator > 0 && connection.Schema.HasSchema(schemaObjectName[..separator]))
+                    schemaOfObject = schemaObjectName[..separator];
+                table = connection.Schema.FindTableByKey(schemaObjectName);
             }
         }
 
+        if (!TryResolveDatabaseBtree(schemaOfObject, write: true, out BTree? target))
+            return false;
         if (target == null)
             return true;
 
@@ -40,42 +43,51 @@ internal sealed partial class VdbeExecutor
         }
 
         registers[op.P2].SetInt64(rootPage);
-        if (schemaObjectName == null || _v.Db is not SatsaviConnection schemaConnection)
-            return true;
-
-        if (op.P3 == 1)
-        {
-            var index = schemaConnection.Schema.FindIndex(schemaObjectName);
-            if (index != null)
-                index.RootPage = (int)rootPage;
-        }
-        else
-        {
-            var table = schemaConnection.Schema.FindTable(schemaObjectName) ??
-                        schemaConnection.Schema.FindTable(op.P4.Z ?? schemaObjectName);
-            if (table != null)
-                table.RootPage = (int)rootPage;
-        }
-
+        if (index != null)
+            index.RootPage = (int)rootPage;
+        if (table != null)
+            table.RootPage = (int)rootPage;
         return true;
     }
 
-    private void ExecuteReadCookie(in VdbeOp op, Mem[] registers)
+    private bool TryResolveDatabaseBtree(string? schemaName, bool write, out BTree? btree)
     {
-        if (_v.Btree != null)
+        btree = _v.Btree;
+        if (SatsaviDB.Compiler.DatabaseSchema.IsMainSchema(schemaName) || _v.Db is not SatsaviConnection connection)
+            return true;
+        if (connection.FindAttachedDatabase(schemaName!) is not { } database)
         {
-            _v.Btree.GetMeta(op.P3, out uint value);
+            SetExecutionError(ResultCode.Error, $"unknown database {schemaName}");
+            return false;
+        }
+        if (!JoinAttachedDatabase(connection, database, write))
+            return false;
+        btree = database.Btree;
+        return true;
+    }
+
+    private bool ExecuteReadCookie(in VdbeOp op, Mem[] registers)
+    {
+        if (!TryResolveDatabaseBtree(op.P4.Z, write: false, out BTree? btree))
+            return false;
+        if (btree != null)
+        {
+            btree.GetMeta(op.P3, out uint value);
             registers[op.P2].SetInt64(value);
         }
         else
         {
             registers[op.P2].SetInt64(0);
         }
+        return true;
     }
 
-    private void ExecuteSetCookie(in VdbeOp op, Mem[] registers)
+    private bool ExecuteSetCookie(in VdbeOp op, Mem[] registers)
     {
-        _v.Btree?.UpdateMeta(op.P3, (uint)registers[op.P2].I);
+        if (!TryResolveDatabaseBtree(op.P4.Z, write: true, out BTree? btree))
+            return false;
+        btree?.UpdateMeta(op.P3, (uint)registers[op.P2].I);
+        return true;
     }
 
     private void ExecuteIntegrityCheck(in VdbeOp op, Mem[] registers)
@@ -84,58 +96,10 @@ internal sealed partial class VdbeExecutor
         if (_v.Db is SatsaviConnection connection)
         {
             var schema = connection.Schema;
-            var errors = _fkQueryBuilder ??= new StringBuilder(512);
-            errors.Clear();
-            foreach (var table in schema.AllTables())
-            {
-                for (int foreignKeyIndex = 0; foreignKeyIndex < table.ForeignKeys.Count; foreignKeyIndex++)
-                {
-                    var foreignKey = table.ForeignKeys[foreignKeyIndex];
-                    var parentTable = schema.FindTable(foreignKey.ParentTable);
-                    string parentPrimaryKey;
-                    if (foreignKey.ParentColName != null)
-                    {
-                        parentPrimaryKey = foreignKey.ParentColName;
-                    }
-                    else if (parentTable != null)
-                    {
-                        var primaryKeyColumn = parentTable.PkColumnIndex >= 0
-                            ? parentTable.Columns[parentTable.PkColumnIndex]
-                            : parentTable.Columns.Count > 0
-                                ? parentTable.Columns[0]
-                                : null;
-                        parentPrimaryKey = primaryKeyColumn?.Name ?? "rowid";
-                    }
-                    else
-                    {
-                        parentPrimaryKey = "rowid";
-                    }
-
-                    string childColumn = table.Columns.Count > foreignKey.LocalColIndex
-                        ? table.Columns[foreignKey.LocalColIndex].Name
-                        : "rowid";
-                    string sql =
-                        $"SELECT 1 FROM \"{table.Name}\" AS child WHERE child.\"{childColumn}\" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM \"{foreignKey.ParentTable}\" AS parent WHERE parent.\"{parentPrimaryKey}\" = child.\"{childColumn}\") LIMIT 1";
-                    try
-                    {
-                        using var check = connection.Prepare(sql);
-                        check.Vdbe.NoAutoCommit = true;
-                        if (check.Step() == StepResult.Row)
-                        {
-                            if (errors.Length > 0)
-                                errors.Append('\n');
-                            errors.Append(
-                                $"FOREIGN KEY constraint violation in table \"{table.Name}\" referencing \"{foreignKey.ParentTable}\"");
-                        }
-                    }
-                    catch
-                    {
-                        // Preserve integrity-check behavior: skip a table when its probe cannot execute.
-                    }
-                }
-            }
-
+            var errors = new StringBuilder(512);
             connection.AppendIndexIntegrityErrors(errors);
+            AppendUniqueIndexErrors(schema, errors);
+            connection.AppendRowidAliasIntegrityErrors(errors);
             connection.AppendBTreeIntegrityErrors(errors);
             if (errors.Length > 0)
                 result = errors.ToString();
@@ -143,6 +107,18 @@ internal sealed partial class VdbeExecutor
 
         byte[] bytes = Encoding.UTF8.GetBytes(result);
         registers[op.P2].SetString(bytes, bytes.Length);
+    }
+
+    private static void AppendUniqueIndexErrors(SatsaviDB.Compiler.DatabaseSchema schema, StringBuilder errors)
+    {
+        foreach (var index in schema.IndexesInSchema("main"))
+        {
+            if (!index.Unique || !index.StorageCurrent || !index.HasDuplicateKey())
+                continue;
+            if (errors.Length > 0)
+                errors.Append('\n');
+            errors.Append("non-unique entry in index ").Append(SatsaviDB.Compiler.CatalogWriter.NameOf(index));
+        }
     }
 
     private void ExecuteDropTable(in VdbeOp op)
@@ -168,11 +144,9 @@ internal sealed partial class VdbeExecutor
 
     private static void ExecuteLoadAnalysis(in VdbeOp op)
     {
-        // Statistics are loaded by the connection/compiler path; the opcode is currently a marker.
     }
 
     private static void ExecuteParseSchema(in VdbeOp op)
     {
-        // Schema parsing is completed by DDL execution; the opcode is currently a marker.
     }
 }

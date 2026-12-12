@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -199,13 +200,22 @@ internal sealed partial class Parser
         if (pk.Type == TokenType.Minus)
         {
             _tok.Next();
+            var magnitude = _tok.Peek();
+            if (magnitude.Type == TokenType.Integer && magnitude.Value.Replace("_", "") == "9223372036854775808")
+            {
+                _tok.Next();
+                return new Expr { Kind = ExprKind.Lit_Int, IntVal = long.MinValue };
+            }
             var operand = ParseUnary();
             return new Expr { Kind = ExprKind.Unary, Name = "-", Args = new List<Expr> { operand } };
         }
         if (pk.Type == TokenType.Plus)
         {
             _tok.Next();
-            return ParseUnary();
+            var operand = ParseUnary();
+            if (operand.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String or ExprKind.Lit_Blob or ExprKind.Lit_Null)
+                return operand;
+            return new Expr { Kind = ExprKind.Unary, Name = "+", Args = new List<Expr> { operand } };
         }
         if (pk.Type == TokenType.Tilde)
         {
@@ -258,13 +268,7 @@ internal sealed partial class Parser
         if (t.Type == TokenType.Integer)
         {
             _tok.Next();
-            string raw = t.Value.Replace("_", "");
-            long v;
-            if (raw.StartsWith("0x", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("0X", StringComparison.OrdinalIgnoreCase))
-                v = Convert.ToInt64(raw, 16);
-            else
-                v = long.TryParse(raw, out var iv) ? iv : 0;
-            return new Expr { Kind = ExprKind.Lit_Int, IntVal = v };
+            return ParseIntegerLiteral(t);
         }
 
         if (t.Type == TokenType.Float)
@@ -303,9 +307,14 @@ internal sealed partial class Parser
                 _varCounter = Math.Max(_varCounter, num);
                 return new Expr { Kind = ExprKind.Variable, VarNumber = num };
             }
-            int namedNumber = ++_varCounter;
-            if (namedNumber > _limits.MaxVariableNumber)
-                throw LimitExceeded($"SQL variable count exceeds the maximum of {_limits.MaxVariableNumber}.", t.Pos);
+            _namedVariables ??= new Dictionary<string, int>(StringComparer.Ordinal);
+            if (!_namedVariables.TryGetValue(t.Value, out int namedNumber))
+            {
+                namedNumber = ++_varCounter;
+                if (namedNumber > _limits.MaxVariableNumber)
+                    throw LimitExceeded($"SQL variable count exceeds the maximum of {_limits.MaxVariableNumber}.", t.Pos);
+                _namedVariables.Add(t.Value, namedNumber);
+            }
             return new Expr { Kind = ExprKind.Variable, VarName = t.Value, VarNumber = namedNumber };
         }
 
@@ -351,7 +360,7 @@ internal sealed partial class Parser
         if (t.Type == TokenType.LParen)
         {
             _tok.Next();
-            if (_tok.Check(TokenType.Select))
+            if (_tok.Check(TokenType.Select) || _tok.Check(TokenType.With))
             {
                 var sub = ParseSelect();
                 _tok.Expect(TokenType.RParen);
@@ -373,10 +382,10 @@ internal sealed partial class Parser
             _tok.Next(); _tok.Expect(TokenType.LParen);
             var raiseHow = RaiseType.Abort;
             var raiseT = _tok.Peek();
-            if (raiseT.Type == TokenType.Abort || (raiseT.Type == TokenType.Id && string.Equals(raiseT.Value, "ABORT", StringComparison.OrdinalIgnoreCase))) { _tok.Next(); raiseHow = RaiseType.Abort; }
-            else if (raiseT.Type == TokenType.Fail || (raiseT.Type == TokenType.Id && string.Equals(raiseT.Value, "FAIL", StringComparison.OrdinalIgnoreCase))) { _tok.Next(); raiseHow = RaiseType.Fail; }
-            else if (raiseT.Type == TokenType.Ignore || (raiseT.Type == TokenType.Id && string.Equals(raiseT.Value, "IGNORE", StringComparison.OrdinalIgnoreCase))) { _tok.Next(); raiseHow = RaiseType.Ignore; }
-            else if (raiseT.Type == TokenType.Rollback2 || (raiseT.Type == TokenType.Id && string.Equals(raiseT.Value, "ROLLBACK", StringComparison.OrdinalIgnoreCase))) { _tok.Next(); raiseHow = RaiseType.Rollback; }
+            if (raiseT.Type == TokenType.Abort || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "ABORT"))) { _tok.Next(); raiseHow = RaiseType.Abort; }
+            else if (raiseT.Type == TokenType.Fail || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "FAIL"))) { _tok.Next(); raiseHow = RaiseType.Fail; }
+            else if (raiseT.Type == TokenType.Ignore || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "IGNORE"))) { _tok.Next(); raiseHow = RaiseType.Ignore; }
+            else if (raiseT.Type == TokenType.Rollback2 || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "ROLLBACK"))) { _tok.Next(); raiseHow = RaiseType.Rollback; }
             string? raiseMsg = null;
             if (_tok.TryConsume(TokenType.Comma))
             {
@@ -388,7 +397,7 @@ internal sealed partial class Parser
             return new Expr { Kind = ExprKind.Raise, RaiseHow = raiseHow, StrVal = raiseMsg };
         }
 
-        if (t.Type == TokenType.Id || IsKeywordUsedAsId(t.Type))
+        if (t.Type == TokenType.Id || IsKeywordUsedAsId(t.Type) || IsPatternFunctionCall(t))
         {
             _tok.Next();
             string name = t.Value;
@@ -403,9 +412,9 @@ internal sealed partial class Parser
                 string colName = ExpectName();
                 if (_tok.TryConsume(TokenType.Dot))
                 {
-
                     string actualCol = ExpectName();
-                    return new Expr { Kind = ExprKind.Column, TableName = colName, Name = actualCol };
+                    _sawSchemaQualifiedColumn = true;
+                    return new Expr { Kind = ExprKind.Column, SchemaName = name, TableName = colName, Name = actualCol };
                 }
                 return new Expr { Kind = ExprKind.Column, TableName = name, Name = colName };
             }
@@ -418,6 +427,8 @@ internal sealed partial class Parser
                 {
                     if (_tok.Check(TokenType.Star))
                     {
+                        if (distinct)
+                            throw new SatsaviParseException("near \"*\": syntax error", _tok.Peek().Pos);
                         _tok.Next();
                         args.Add(new Expr { Kind = ExprKind.Star });
                     }
@@ -454,16 +465,39 @@ internal sealed partial class Parser
                         over = new WindowSpec { WindowName = wrefName };
                     }
                 }
-                return new Expr { Kind = ExprKind.Function, Name = name.ToUpperInvariant(), Args = args, Distinct = distinct, Over = over, Filter = filterExpr };
+                return new FunctionCallExpr { Kind = ExprKind.Function, Name = name.ToUpperInvariant(), Spelling = name, Args = args, Distinct = distinct, Over = over, Filter = filterExpr };
             }
 
-            if (string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(name, "rowid"))
                 return new Expr { Kind = ExprKind.Rowid };
 
-            return new Expr { Kind = ExprKind.Column, Name = name };
+            return new Expr { Kind = ExprKind.Column, Name = name, DoubleQuoted = _tok.IsDoubleQuoted(t) };
         }
 
         throw new SatsaviParseException($"Unexpected token {t.Type} ('{t.Value}') in expression", t.Pos);
+    }
+
+    private bool IsPatternFunctionCall(Token t)
+        => t.Type is TokenType.Like or TokenType.Glob or TokenType.Regexp &&
+           _tok.LookAhead(1)?.Type == TokenType.LParen;
+
+    private static Expr ParseIntegerLiteral(Token t)
+    {
+        string raw = t.Value.Replace("_", "");
+        if (raw.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            string digits = raw[2..].TrimStart('0');
+            if (digits.Length > 16)
+                throw new SatsaviParseException($"hex literal too big: {t.Value}", t.Pos);
+            ulong bits = digits.Length == 0 ? 0 : ulong.Parse(digits, System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture);
+            return new Expr { Kind = ExprKind.Lit_Int, IntVal = unchecked((long)bits) };
+        }
+
+        if (long.TryParse(raw, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long value))
+            return new Expr { Kind = ExprKind.Lit_Int, IntVal = value };
+
+        double real = double.Parse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
+        return new Expr { Kind = ExprKind.Lit_Float, FloatVal = real };
     }
 
     private Expr ParseCase()
@@ -496,7 +530,7 @@ internal sealed partial class Parser
     private Expr ParseIn(Expr lhs, bool negated)
     {
         _tok.Expect(TokenType.LParen);
-        if (_tok.Check(TokenType.Select))
+        if (_tok.Check(TokenType.Select) || _tok.Check(TokenType.With))
         {
             var sub = ParseSelect();
             _tok.Expect(TokenType.RParen);
@@ -515,9 +549,14 @@ internal sealed partial class Parser
 
     private Expr ParseBetween(Expr lhs, bool negated)
     {
-        var lo = ParseBinaryExpr(9);
+        var lo = ParseBinaryExpr(4);
         _tok.Expect(TokenType.And);
-        var hi = ParseBinaryExpr(9);
+        var hi = ParseBinaryExpr(6);
+        while (_tok.Peek().Type is TokenType.Lt or TokenType.Le or TokenType.Gt or TokenType.Ge)
+        {
+            var (op, _, _) = GetBinaryOp(_tok.Next());
+            hi = new Expr { Kind = ExprKind.Binary, Name = op, Args = new List<Expr> { hi, ParseBinaryExpr(6) } };
+        }
         return new Expr { Kind = ExprKind.Between, Args = new List<Expr> { lhs, lo, hi }, Negated = negated };
     }
 
@@ -526,7 +565,7 @@ internal sealed partial class Parser
         var rhs = ParseBinaryExpr(5);
         Expr? escape = null;
         if (_tok.Check(TokenType.Escape) ||
-            (_tok.Check(TokenType.Id) && string.Equals(_tok.Peek().Value, "ESCAPE", StringComparison.OrdinalIgnoreCase)))
+            (_tok.Check(TokenType.Id) && SqlIdentifier.Equals(_tok.Peek().Value, "ESCAPE")))
         {
             _tok.Next();
             escape = ParsePrimary();

@@ -3,7 +3,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void CompilePhysicalAggregateSelect(
@@ -26,7 +25,7 @@ internal static partial class PhysicalSelectCompiler
             bool hasGroupBy = sel.GroupBy != null && sel.GroupBy.Count > 0;
             int nGroupBy = hasGroupBy ? sel.GroupBy!.Count : 0;
 
-            var aggregateShape = AnalyzePhysicalAggregateShape(sel, resultExprs, nCols, hasGroupBy, nGroupBy);
+            var aggregateShape = AnalyzePhysicalAggregateShape(sel, resultExprs, nCols, hasGroupBy, nGroupBy, ctx);
             var aggInfoList = aggregateShape.AggInfoList;
             var nonAggInfoList = aggregateShape.NonAggInfoList;
             var hiddenWrappedAggs = aggregateShape.HiddenWrappedAggs;
@@ -67,6 +66,11 @@ internal static partial class PhysicalSelectCompiler
                 hasGroupBy,
                 streamingPlan.IsStreamingGroupBy,
                 streamingPlan.IsOuterKeyStreamingGroupBy);
+            if (hasGroupBy && GroupKeyCollations(sel.GroupBy!, ctx) != null)
+            {
+                streamingPlan = new PhysicalAggregateStreamingPlan();
+                executionModes = new PhysicalAggregateExecutionModes();
+            }
 
             int resultWorkspaceColumns = nCols +
                 (executionModes.CanUseHashGroupByFastPath ? hiddenWrappedAggs.Count : 0);

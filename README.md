@@ -81,9 +81,11 @@ dotnet test tests/SatsaviDB.Tests/SatsaviDB.Tests.csproj -c Release --no-build
 ```
 
 The complete release process is documented in
-[`docs/product-release-execution-plan.md`](docs/product-release-execution-plan.md).
+[`docs/qualification/release-gate.md`](docs/qualification/release-gate.md).
 Operational guidance is in [`docs/operations.md`](docs/operations.md), and the
-supported API contract is in [`docs/public-api.md`](docs/public-api.md).
+supported API contract is in [`docs/public-api/`](docs/public-api/README.md).
+Contributor and agent rules are in [`CLAUDE.md`](CLAUDE.md); the documentation map is
+[`docs/README.md`](docs/README.md).
 
 ## Licensing
 

@@ -90,11 +90,6 @@ internal static class PooledRowidListPool
     }
 }
 
-/// <summary>
-/// Statement-scoped row-id set used by RowSet opcodes.  The hash table stores
-/// one-based indexes into the contiguous row-id buffer, so every <see langword="long"/>
-/// value (including zero) remains representable without a separate occupancy array.
-/// </summary>
 internal sealed class PooledRowidSet
 {
     private const int InitialCapacity = 128;

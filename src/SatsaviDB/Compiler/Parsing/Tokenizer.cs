@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text;
 using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -33,6 +34,8 @@ internal sealed class Tokenizer
         _pos = 0;
         _pool = pool;
     }
+
+    internal int Position => _pos;
 
     public Token Peek()
     {
@@ -268,6 +271,9 @@ internal sealed class Tokenizer
     private static bool IsIdContinue(char c) =>
         char.IsLetterOrDigit(c) || c == '_' || c > '\x7F';
 
+    public bool IsDoubleQuoted(in Token token)
+        => token.Type == TokenType.Id && (uint)token.Pos < (uint)_sql.Length && _sql[token.Pos] == '"';
+
     private Token ReadQuotedId(char open, char close, int start)
     {
         _pos++;
@@ -379,7 +385,7 @@ internal sealed class Tokenizer
     }
 
     private static readonly Dictionary<string, TokenType> Keywords =
-        new(StringComparer.OrdinalIgnoreCase)
+        new(SqlIdentifier.Comparer)
         {
             ["select"] = TokenType.Select,
             ["from"] = TokenType.From,
@@ -534,6 +540,8 @@ internal sealed class Tokenizer
             ["current_time"] = TokenType.CurrentTime,
             ["current_timestamp"] = TokenType.CurrentTimestamp,
         };
+
+    internal static bool IsKeyword(string text) => Keywords.ContainsKey(text);
 
     private static TokenType MapKeyword(string text)
         => Keywords.TryGetValue(text, out var tt) ? tt : TokenType.Id;

@@ -102,12 +102,13 @@
 
                 <DockPanel Grid.Row="0" Background="#1E1E1E">
                     <Border DockPanel.Dock="Top" Background="#2D2D2D" Padding="8,5" BorderThickness="0,0,0,1" BorderBrush="#3C3C3C">
-                        <Grid ColumnDefinitions="*,8,Auto,8,Auto,8,Auto,8,Auto">
+                        <Grid ColumnDefinitions="*,8,Auto,8,Auto,8,Auto,8,Auto,8,Auto">
                             <TextBlock Grid.Column="0" Text="SQL Editor" VerticalAlignment="Center" Foreground="#CCCCCC" FontSize="12" />
                             <Button Grid.Column="2" x:Name="RunBtn" Content="▶  Run" Width="80" Click="RunBtn_Click" />
-                            <Button Grid.Column="4" x:Name="FormatBtn" Content="Format" Width="70" Click="FormatBtn_Click" />
-                            <Button Grid.Column="6" x:Name="ClearBtn" Content="Clear" Width="60" Click="ClearBtn_Click" />
-                            <Button Grid.Column="8" x:Name="DiagramBtn" Content="Relationships" Width="110" Click="DiagramBtn_Click" />
+                            <Button Grid.Column="4" x:Name="CancelBtn" Content="■  Cancel" Width="90" IsEnabled="False" Click="CancelBtn_Click" />
+                            <Button Grid.Column="6" x:Name="FormatBtn" Content="Format" Width="70" Click="FormatBtn_Click" />
+                            <Button Grid.Column="8" x:Name="ClearBtn" Content="Clear" Width="60" Click="ClearBtn_Click" />
+                            <Button Grid.Column="10" x:Name="DiagramBtn" Content="Relationships" Width="110" Click="DiagramBtn_Click" />
                         </Grid>
                     </Border>
                     <edit:TextEditor x:Name="SqlEditor"

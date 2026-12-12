@@ -27,6 +27,7 @@ internal class Expr
     public ExprKind Kind;
     public string? Name;
     public string? TableName;
+    public string? SchemaName;
     public long IntVal;
     public double FloatVal;
     public string? StrVal;
@@ -43,6 +44,13 @@ internal class Expr
     public RaiseType RaiseHow;
     public Expr? LeftExpr;
     public string? Alias;
+    public bool DoubleQuoted;
+    public Execution.Affinity ComparisonAffinity;
+}
+
+internal sealed class FunctionCallExpr : Expr
+{
+    public string? Spelling;
 }
 
 internal enum RaiseType { Abort, Fail, Ignore, Rollback }

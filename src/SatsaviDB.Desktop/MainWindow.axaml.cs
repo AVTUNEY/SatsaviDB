@@ -6,6 +6,8 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Input;
@@ -15,14 +17,16 @@ using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using AvaloniaEdit.Highlighting;
 using SatsaviDB;
-using SatsaviDB.Compiler;
 
 namespace SatsaviDB.Desktop;
 
 public partial class MainWindow : Window
 {
     private const int ResultRowLimit = 1_000;
-    private SatsaviConnection? _conn;
+    private DatabaseSession? _session;
+    private SchemaSnapshot _schema = SchemaSnapshot.Empty;
+    private CancellationTokenSource? _queryCts;
+    private int _connectGeneration;
     private readonly ObservableCollection<string> _tables = [];
     private readonly ObservableCollection<ColumnEntry> _columns = [];
     private string[] _resultHeaders = [];
@@ -43,13 +47,13 @@ public partial class MainWindow : Window
                                e.KeyModifiers.HasFlag(KeyModifiers.Meta);
         if (e.Key == Key.F5 || (e.Key == Key.Return && executeModifier))
         {
-            ExecuteQuery();
+            _ = ExecuteQueryAsync();
             e.Handled = true;
         }
     }
 
-    private void ConnectBtn_Click(object? sender, RoutedEventArgs e) =>
-        Connect(ConnectionBox.Text?.Trim() ?? ":memory:");
+    private async void ConnectBtn_Click(object? sender, RoutedEventArgs e) =>
+        await ConnectAsync(ConnectionBox.Text?.Trim() ?? ":memory:");
 
     private async void OpenFileBtn_Click(object? sender, RoutedEventArgs e)
     {
@@ -68,7 +72,7 @@ public partial class MainWindow : Window
         {
             string path = files[0].TryGetLocalPath() ?? files[0].Path.LocalPath;
             ConnectionBox.Text = path;
-            Connect(path);
+            await ConnectAsync(path);
         }
     }
 
@@ -88,47 +92,68 @@ public partial class MainWindow : Window
         if (file is null) return;
         string path = file.TryGetLocalPath() ?? file.Path.LocalPath;
         ConnectionBox.Text = path;
-        Connect(path);
+        await ConnectAsync(path);
     }
 
-    private void RefreshBtn_Click(object? sender, RoutedEventArgs e) => RefreshTables();
+    private async void RefreshBtn_Click(object? sender, RoutedEventArgs e) => await RefreshTablesAsync();
 
-    private void Connect(string path)
+    private async Task ConnectAsync(string path)
     {
+        int generation = ++_connectGeneration;
+        CancelRunningQuery();
+        DatabaseSession? previous = _session;
+        _session = null;
+        _schema = SchemaSnapshot.Empty;
+        _tables.Clear();
+        _columns.Clear();
+        ConnStatus.Text = "…  Connecting";
+        BottomStatus.Text = $"Opening {path}";
+
         try
         {
-            _conn?.Dispose();
-            _conn = null;
-            _conn = new SatsaviConnection(path);
-            _conn.Open();
-            Title = $"SatsaviDB Studio — {(path == ":memory:" ? "in-memory" : Path.GetFileName(path))}";
-            ConnStatus.Text = $"✓  {(path == ":memory:" ? "in-memory" : System.IO.Path.GetFileName(path))}";
+            if (previous != null) await previous.DisposeAsync();
+            DatabaseSession session = await DatabaseSession.OpenAsync(path);
+            if (generation != _connectGeneration)
+            {
+                await session.DisposeAsync();
+                return;
+            }
+
+            _session = session;
+            string label = path == ":memory:" ? "in-memory" : Path.GetFileName(path);
+            Title = $"SatsaviDB Studio — {label}";
+            ConnStatus.Text = $"✓  {label}";
             ConnStatus.Foreground = Avalonia.Media.Brush.Parse("#4EC94E");
             BottomStatus.Text = $"Connected: {path}";
-            RefreshTables();
+            await RefreshTablesAsync();
         }
         catch (Exception ex)
         {
-            _conn?.Dispose();
-            _conn = null;
-            _tables.Clear();
-            _columns.Clear();
+            if (generation != _connectGeneration) return;
             ConnStatus.Text = "✗  Connection failed";
             ConnStatus.Foreground = Avalonia.Media.Brush.Parse("#F44747");
             BottomStatus.Text = $"Error: {ex.Message}";
         }
     }
 
-    private void RefreshTables()
+    private async Task RefreshTablesAsync()
     {
-        _tables.Clear();
-        _columns.Clear();
-        if (_conn == null) return;
+        if (_session is not { } session)
+        {
+            _schema = SchemaSnapshot.Empty;
+            _tables.Clear();
+            _columns.Clear();
+            return;
+        }
+
         try
         {
-            foreach (var table in _conn.Schema.Tables
-                         .Where(t => !string.Equals(t.Name, "satsavi_master", StringComparison.OrdinalIgnoreCase))
-                         .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase))
+            SchemaSnapshot snapshot = await session.RunAsync(SchemaSnapshot.Read, CancellationToken.None);
+            if (!ReferenceEquals(session, _session)) return;
+            _schema = snapshot;
+            _tables.Clear();
+            _columns.Clear();
+            foreach (var table in snapshot.Tables)
                 _tables.Add(table.Name);
         }
         catch (Exception ex)
@@ -137,39 +162,44 @@ public partial class MainWindow : Window
         }
     }
 
-    private void TableList_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    private async void TableList_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (TableList.SelectedItem is string tbl)
-        {
-            _columns.Clear();
-            var table = _conn?.Schema.FindTable(tbl);
-            if (table != null)
-            {
-                foreach (var column in table.Columns)
-                {
-                    string flags = column.PrimaryKey ? "  PK" : column.NotNull ? "  NOT NULL" : "";
-                    _columns.Add(new ColumnEntry(
-                        column.Name,
-                        $"{column.Name}  {column.TypeName ?? "ANY"}{flags}",
-                        column.NotNull));
-                }
-            }
+        if (TableList.SelectedItem is not string tbl) return;
 
-            SqlEditor.Text = $"SELECT * FROM {QuoteIdentifier(tbl)} LIMIT 200;";
-            ExecuteQuery();
+        _columns.Clear();
+        if (_schema.FindTable(tbl) is { } table)
+        {
+            foreach (var column in table.Columns)
+            {
+                string flags = column.PrimaryKey ? "  PK" : column.NotNull ? "  NOT NULL" : "";
+                _columns.Add(new ColumnEntry(
+                    column.Name,
+                    $"{column.Name}  {column.TypeName ?? "ANY"}{flags}",
+                    column.NotNull));
+            }
         }
+
+        SqlEditor.Text = $"SELECT * FROM {QuoteIdentifier(tbl)} LIMIT 200;";
+        await ExecuteQueryAsync();
     }
 
-    private void RunBtn_Click(object? sender, RoutedEventArgs e) => ExecuteQuery();
+    private async void RunBtn_Click(object? sender, RoutedEventArgs e) => await ExecuteQueryAsync();
 
-    private void DiagramBtn_Click(object? sender, RoutedEventArgs e)
+    private void CancelBtn_Click(object? sender, RoutedEventArgs e)
     {
-        if (_conn == null)
+        CancelRunningQuery();
+        BottomStatus.Text = "Cancelling…";
+    }
+
+    private async void DiagramBtn_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_session == null)
         {
             BottomStatus.Text = "Connect to a database before opening relationships.";
             return;
         }
-        new RelationshipDiagramWindow(_conn.Schema).Show(this);
+        await RefreshTablesAsync();
+        new RelationshipDiagramWindow(_schema).Show(this);
     }
 
     private void TableList_PointerPressed(object? sender, PointerPressedEventArgs e)
@@ -189,17 +219,17 @@ public partial class MainWindow : Window
     private string? SelectedTable => TableList.SelectedItem as string;
     private ColumnEntry? SelectedColumn => ColumnList.SelectedItem as ColumnEntry;
 
-    private void BrowseTable_Click(object? sender, RoutedEventArgs e)
+    private async void BrowseTable_Click(object? sender, RoutedEventArgs e)
     {
         if (SelectedTable is not { } table) return;
         SqlEditor.Text = $"SELECT * FROM {QuoteIdentifier(table)} LIMIT 200;";
-        ExecuteQuery();
+        await ExecuteQueryAsync();
     }
 
     private void GenerateSelect_Click(object? sender, RoutedEventArgs e)
     {
         if (SelectedTable is not { } table) return;
-        var columns = _conn?.Schema.FindTable(table)?.Columns ?? [];
+        IReadOnlyList<ColumnSchema> columns = _schema.FindTable(table)?.Columns ?? [];
         string projection = columns.Count == 0
             ? "*"
             : string.Join(",\n    ", columns.Select(c => QuoteIdentifier(c.Name)));
@@ -297,22 +327,23 @@ public partial class MainWindow : Window
             $"Removed NOT NULL from {column.Name}");
     }
 
-    private Task ExecuteSchemaCommandAsync(string sql, string successMessage)
+    private async Task ExecuteSchemaCommandAsync(string sql, string successMessage)
     {
-        if (_conn == null) return Task.CompletedTask;
+        if (_session is not { } session) return;
         try
         {
-            using var command = _conn.CreateCommand();
-            command.CommandText = sql;
-            command.ExecuteNonQuery();
-            RefreshTables();
+            await session.RunAsync((connection, _) =>
+            {
+                using var command = connection.CreateCommand(sql);
+                return command.ExecuteNonQuery();
+            }, CancellationToken.None);
+            await RefreshTablesAsync();
             BottomStatus.Text = successMessage;
         }
         catch (Exception ex)
         {
             BottomStatus.Text = $"Schema change failed: {ex.Message}";
         }
-        return Task.CompletedTask;
     }
 
     private void ClearBtn_Click(object? sender, RoutedEventArgs e)
@@ -334,101 +365,150 @@ public partial class MainWindow : Window
         SqlEditor.Text = FormatSql(sql);
     }
 
-    private void ExecuteQuery()
+    private void CancelRunningQuery() => _queryCts?.Cancel();
+
+    private void SetRunning(bool running)
     {
-        if (_conn == null)
+        RunBtn.IsEnabled = !running;
+        CancelBtn.IsEnabled = running;
+    }
+
+    private async Task ExecuteQueryAsync()
+    {
+        if (_session == null)
         {
-            Connect(ConnectionBox.Text?.Trim() ?? ":memory:");
-            if (_conn == null) return;
+            await ConnectAsync(ConnectionBox.Text?.Trim() ?? ":memory:");
+            if (_session == null) return;
         }
 
         string sql = GetActiveSql();
         if (string.IsNullOrWhiteSpace(sql)) return;
 
+        CancelRunningQuery();
+        var cts = new CancellationTokenSource();
+        _queryCts = cts;
+        DatabaseSession session = _session;
+        bool isQuery = StartsWithKeyword(sql, "SELECT", "WITH", "PRAGMA", "EXPLAIN", "VALUES");
+        SetRunning(true);
+        BottomStatus.Text = "Running…";
+
         try
         {
-            var stopwatch = Stopwatch.StartNew();
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = sql;
-
-            bool isQuery = StartsWithKeyword(sql, "SELECT", "WITH", "PRAGMA", "EXPLAIN", "VALUES");
-
-            if (isQuery)
-            {
-                using var rdr = cmd.ExecuteReader();
-                int colCount = rdr.FieldCount;
-                var colNames = new string[colCount];
-                for (int i = 0; i < colCount; i++)
-                    colNames[i] = rdr.GetName(i) ?? $"col{i}";
-
-                var rows = new List<string[]>();
-                while (rows.Count < ResultRowLimit && rdr.Read())
-                {
-                    var row = new string[colCount];
-                    for (int i = 0; i < colCount; i++)
-                        row[i] = FormatValue(rdr.GetValue(i));
-                    rows.Add(row);
-                }
-                bool truncated = rows.Count == ResultRowLimit && rdr.Read();
-                stopwatch.Stop();
-
-                ResultsGrid.Columns.Clear();
-                for (int i = 0; i < colNames.Length; i++)
-                {
-                    int idx = i;
-                    ResultsGrid.Columns.Add(new DataGridTextColumn
-                    {
-                        Header = colNames[idx],
-                        Binding = new Binding($"[{idx}]"),
-                        Width = DataGridLength.Auto
-                    });
-                }
-
-                ResultsGrid.ItemsSource = rows;
-                _resultHeaders = colNames;
-                _resultRows = rows;
-                ExportBtn.IsEnabled = rows.Count > 0;
-                ResultLabel.Text = "Results";
-                RowCountLabel.Text = truncated
-                    ? $"First {rows.Count:N0} rows · {stopwatch.ElapsedMilliseconds:N0} ms"
-                    : $"{rows.Count:N0} row{(rows.Count == 1 ? "" : "s")} · {stopwatch.ElapsedMilliseconds:N0} ms";
-                BottomStatus.Text = truncated
-                    ? $"Result capped at {ResultRowLimit:N0} rows"
-                    : $"Query completed in {stopwatch.ElapsedMilliseconds:N0} ms";
-            }
-            else
-            {
-                int affected = cmd.ExecuteNonQuery();
-                stopwatch.Stop();
-                ResultsGrid.Columns.Clear();
-                ResultsGrid.ItemsSource = null;
-                _resultHeaders = [];
-                _resultRows = [];
-                ExportBtn.IsEnabled = false;
-                ResultLabel.Text = $"OK — {affected} row{(affected == 1 ? "" : "s")} affected";
-                RowCountLabel.Text = $"{stopwatch.ElapsedMilliseconds:N0} ms";
-                BottomStatus.Text = $"Statement executed: {affected} row(s) affected in {stopwatch.ElapsedMilliseconds:N0} ms";
-                RefreshTables();
-            }
+            QueryOutcome outcome = await session.RunAsync(
+                (connection, token) => RunSql(connection, sql, isQuery, token), cts.Token);
+            if (!ReferenceEquals(cts, _queryCts)) return;
+            ShowOutcome(outcome);
+            if (!outcome.IsQuery) await RefreshTablesAsync();
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            if (!ReferenceEquals(cts, _queryCts)) return;
+            ResultLabel.Text = "Cancelled";
+            RowCountLabel.Text = "";
+            BottomStatus.Text = "Query cancelled";
         }
         catch (Exception ex)
         {
-            ResultLabel.Text = $"Error";
-            RowCountLabel.Text = "";
-            BottomStatus.Text = $"✗  {ex.Message}";
+            if (!ReferenceEquals(cts, _queryCts)) return;
+            ShowError(ex.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(cts, _queryCts))
+            {
+                _queryCts = null;
+                SetRunning(false);
+            }
+            cts.Dispose();
+        }
+    }
 
-            ResultsGrid.Columns.Clear();
-            _resultHeaders = ["Error"];
-            _resultRows = [[ex.Message]];
+    private static QueryOutcome RunSql(SatsaviConnection connection, string sql, bool isQuery, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var stopwatch = Stopwatch.StartNew();
+        using var cmd = connection.CreateCommand(sql);
+        if (!isQuery)
+        {
+            int affected = cmd.ExecuteNonQuery();
+            return new QueryOutcome(false, [], [], false, affected, stopwatch.ElapsedMilliseconds);
+        }
+
+        using var rdr = cmd.ExecuteReader();
+        int colCount = rdr.FieldCount;
+        var colNames = new string[colCount];
+        for (int i = 0; i < colCount; i++)
+            colNames[i] = rdr.GetName(i) ?? $"col{i}";
+
+        var rows = new List<string[]>();
+        while (rows.Count < ResultRowLimit)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!rdr.Read()) break;
+            var row = new string[colCount];
+            for (int i = 0; i < colCount; i++)
+                row[i] = FormatValue(rdr.GetValue(i));
+            rows.Add(row);
+        }
+        bool truncated = rows.Count == ResultRowLimit && rdr.Read();
+        return new QueryOutcome(true, colNames, rows, truncated, 0, stopwatch.ElapsedMilliseconds);
+    }
+
+    private void ShowOutcome(QueryOutcome outcome)
+    {
+        ResultsGrid.Columns.Clear();
+        if (!outcome.IsQuery)
+        {
+            ResultsGrid.ItemsSource = null;
+            _resultHeaders = [];
+            _resultRows = [];
             ExportBtn.IsEnabled = false;
+            ResultLabel.Text = $"OK — {outcome.Affected} row{(outcome.Affected == 1 ? "" : "s")} affected";
+            RowCountLabel.Text = $"{outcome.ElapsedMilliseconds:N0} ms";
+            BottomStatus.Text = $"Statement executed: {outcome.Affected} row(s) affected in {outcome.ElapsedMilliseconds:N0} ms";
+            return;
+        }
+
+        for (int i = 0; i < outcome.Headers.Length; i++)
+        {
             ResultsGrid.Columns.Add(new DataGridTextColumn
             {
-                Header = "Error",
-                Binding = new Binding("[0]"),
-                Width = new DataGridLength(1, DataGridLengthUnitType.Star)
+                Header = outcome.Headers[i],
+                Binding = new Binding($"[{i}]"),
+                Width = DataGridLength.Auto
             });
-            ResultsGrid.ItemsSource = _resultRows;
         }
+
+        ResultsGrid.ItemsSource = outcome.Rows;
+        _resultHeaders = outcome.Headers;
+        _resultRows = outcome.Rows;
+        ExportBtn.IsEnabled = outcome.Rows.Count > 0;
+        ResultLabel.Text = "Results";
+        RowCountLabel.Text = outcome.Truncated
+            ? $"First {outcome.Rows.Count:N0} rows · {outcome.ElapsedMilliseconds:N0} ms"
+            : $"{outcome.Rows.Count:N0} row{(outcome.Rows.Count == 1 ? "" : "s")} · {outcome.ElapsedMilliseconds:N0} ms";
+        BottomStatus.Text = outcome.Truncated
+            ? $"Result capped at {ResultRowLimit:N0} rows"
+            : $"Query completed in {outcome.ElapsedMilliseconds:N0} ms";
+    }
+
+    private void ShowError(string message)
+    {
+        ResultLabel.Text = "Error";
+        RowCountLabel.Text = "";
+        BottomStatus.Text = $"✗  {message}";
+
+        ResultsGrid.Columns.Clear();
+        _resultHeaders = ["Error"];
+        _resultRows = [[message]];
+        ExportBtn.IsEnabled = false;
+        ResultsGrid.Columns.Add(new DataGridTextColumn
+        {
+            Header = "Error",
+            Binding = new Binding("[0]"),
+            Width = new DataGridLength(1, DataGridLengthUnitType.Star)
+        });
+        ResultsGrid.ItemsSource = _resultRows;
     }
 
     private async void ExportBtn_Click(object? sender, RoutedEventArgs e)
@@ -475,7 +555,7 @@ public partial class MainWindow : Window
         return false;
     }
 
-    private static string QuoteIdentifier(string value) => $"\"{value.Replace("\"", "\"\"")}\"";
+    private static string QuoteIdentifier(string value) => SchemaSnapshot.QuoteIdentifier(value);
 
     private static string FormatValue(object? value) => value switch
     {
@@ -494,8 +574,10 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        _conn?.Dispose();
-        _conn = null;
+        CancelRunningQuery();
+        DatabaseSession? session = _session;
+        _session = null;
+        session?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(5));
         base.OnClosed(e);
     }
 
@@ -517,4 +599,12 @@ public partial class MainWindow : Window
     }
 
     private sealed record ColumnEntry(string Name, string Display, bool NotNull);
+
+    private sealed record QueryOutcome(
+        bool IsQuery,
+        string[] Headers,
+        List<string[]> Rows,
+        bool Truncated,
+        int Affected,
+        long ElapsedMilliseconds);
 }

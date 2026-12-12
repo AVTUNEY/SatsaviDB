@@ -5,7 +5,113 @@ namespace SatsaviDB.Execution;
 
 internal sealed partial class VdbeExecutor
 {
+    private TriggerProgramState _triggerProgram;
+
     private void ExecuteTriggerStatement(in VdbeOp op, Mem[] aMem)
+    {
+        if (_v.Db is not global::SatsaviDB.SatsaviConnection connection)
+            return;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = (op.P5 & VdbeOpFlags.TriggerStatement) != 0
+            ? ExecuteTriggerProgramStatement(in op, aMem, connection)
+            : ExecuteNestedActionStatement(in op, aMem, connection);
+        failure?.Throw();
+    }
+
+    private System.Runtime.ExceptionServices.ExceptionDispatchInfo? ExecuteNestedActionStatement(in VdbeOp op,
+        Mem[] aMem, global::SatsaviDB.SatsaviConnection connection)
+    {
+        long lastInsertRowid = connection.LastInsertRowid;
+        long changes = connection.Changes;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+        try
+        {
+            RunTriggerStatement(in op, aMem);
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception);
+        }
+        finally
+        {
+            connection.LastInsertRowid = lastInsertRowid;
+            connection.Changes = changes;
+        }
+
+        return failure;
+    }
+
+    private System.Runtime.ExceptionServices.ExceptionDispatchInfo? ExecuteTriggerProgramStatement(in VdbeOp op,
+        Mem[] aMem, global::SatsaviDB.SatsaviConnection connection)
+    {
+        try
+        {
+            if ((op.P5 & VdbeOpFlags.TriggerProgramStart) != 0)
+                BeginTriggerProgram(connection, GetOrCreateTriggerCommands(connection, op.P4.Z!).ProgramKey);
+            if (!_triggerProgram.Skipped)
+                RunTriggerStatement(in op, aMem);
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            EndTriggerProgram(connection);
+            return System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception);
+        }
+        catch
+        {
+            EndTriggerProgram(connection);
+            throw;
+        }
+
+        if ((op.P5 & VdbeOpFlags.TriggerProgramEnd) != 0)
+            EndTriggerProgram(connection);
+        return null;
+    }
+
+    private void BeginTriggerProgram(global::SatsaviDB.SatsaviConnection connection, string programKey)
+    {
+        _triggerProgram = new TriggerProgramState
+        {
+            Active = true,
+            SavedLastInsertRowid = connection.LastInsertRowid,
+            SavedChanges = connection.Changes,
+        };
+        if (!connection.RecursiveTriggers && connection.IsTriggerProgramRunning(programKey))
+        {
+            _triggerProgram.Skipped = true;
+            return;
+        }
+
+        if (connection.TriggerProgramDepth >= global::SatsaviDB.SatsaviLimits.MaxTriggerDepth ||
+            !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            _triggerProgram = default;
+            throw new global::SatsaviDB.SatsaviException("too many levels of trigger recursion", ResultCode.Error);
+        }
+
+        connection.PushTriggerProgram(programKey);
+        _triggerProgram.Pushed = true;
+    }
+
+    private void EndTriggerProgram(global::SatsaviDB.SatsaviConnection connection)
+    {
+        if (!_triggerProgram.Active)
+            return;
+        if (_triggerProgram.Pushed)
+            connection.PopTriggerProgram();
+        connection.LastInsertRowid = _triggerProgram.SavedLastInsertRowid;
+        connection.Changes = _triggerProgram.SavedChanges;
+        _triggerProgram = default;
+    }
+
+    private struct TriggerProgramState
+    {
+        internal bool Active;
+        internal bool Skipped;
+        internal bool Pushed;
+        internal long SavedLastInsertRowid;
+        internal long SavedChanges;
+    }
+
+    private void RunTriggerStatement(in VdbeOp op, Mem[] aMem)
     {
         do
         {
@@ -13,6 +119,11 @@ internal sealed partial class VdbeExecutor
             if (!string.IsNullOrEmpty(encoded) && _v.Db is global::SatsaviDB.SatsaviConnection trigConn)
             {
                 var commands = GetOrCreateTriggerCommands(trigConn, encoded);
+                if (commands.ReadsRowValues && op.P2 > 0)
+                {
+                    commands.WhenCommand?.DiscardCompiledStatement();
+                    commands.BodyCommand?.DiscardCompiledStatement();
+                }
                 string tableName = commands.TableName;
 
                 int newBase = op.P1;
@@ -21,7 +132,7 @@ internal sealed partial class VdbeExecutor
 
                 if (nCols2 > 0 && !string.IsNullOrEmpty(tableName))
                 {
-                    var trigTable = trigConn.Schema.FindTable(tableName, "main");
+                    var trigTable = trigConn.Schema.FindTableByKey(tableName);
                     if (trigTable != null)
                     {
                         trigConn.Schema.TriggerTableInfo = trigTable;
@@ -115,9 +226,19 @@ internal sealed partial class VdbeExecutor
         if (_frame.TriggerCommands.TryGetValue(encoded, out var cached))
             return cached;
 
-        int sep1 = encoded.IndexOf('\x01');
-        string tableName = sep1 >= 0 ? encoded[..sep1] : string.Empty;
-        string rest = sep1 >= 0 ? encoded[(sep1 + 1)..] : encoded;
+        string programKey = string.Empty;
+        string target = encoded;
+        int programEnd = encoded.IndexOf('\x03');
+        int sep0 = encoded.IndexOf('\x01');
+        if (programEnd >= 0 && (sep0 < 0 || programEnd < sep0))
+        {
+            programKey = encoded[..programEnd];
+            target = encoded[(programEnd + 1)..];
+        }
+
+        int sep1 = target.IndexOf('\x01');
+        string tableName = sep1 >= 0 ? target[..sep1] : string.Empty;
+        string rest = sep1 >= 0 ? target[(sep1 + 1)..] : target;
         int sep2 = rest.IndexOf('\x02');
         string whenSql = sep2 >= 0 ? rest[..sep2] : string.Empty;
         string sql = sep2 >= 0 ? rest[(sep2 + 1)..] : rest;
@@ -143,8 +264,10 @@ internal sealed partial class VdbeExecutor
             var commands = new TriggerCommandSet
             {
                 TableName = tableName,
+                ProgramKey = programKey,
                 WhenCommand = whenCommand,
                 BodyCommand = bodyCommand,
+                ReadsRowValues = ReferencesTriggerRow(whenSql) || ReferencesTriggerRow(sql),
             };
             _frame.TriggerCommands.Add(encoded, commands);
             return commands;
@@ -157,6 +280,12 @@ internal sealed partial class VdbeExecutor
         }
     }
 
+    private static bool ReferencesTriggerRow(string sql)
+        => sql.Contains("NEW.", StringComparison.OrdinalIgnoreCase) ||
+           sql.Contains("OLD.", StringComparison.OrdinalIgnoreCase) ||
+           sql.Contains("\"NEW\"", StringComparison.OrdinalIgnoreCase) ||
+           sql.Contains("\"OLD\"", StringComparison.OrdinalIgnoreCase);
+
     private void ExecuteSubquery(in VdbeOp op, Mem[] aMem)
     {
         do
@@ -165,74 +294,85 @@ internal sealed partial class VdbeExecutor
             if (string.IsNullOrEmpty(sqSql)) break;
             if (!(_v.Db is global::SatsaviDB.SatsaviConnection sqConn)) break;
 
-            int mode = op.P2;
+            int mode = op.P2 & 0xFF;
+            var inAffinity = (Affinity)((op.P2 >> 8) & 0xFF);
+            int inCollation = (op.P2 >> 16) & 0x3;
+            bool keepFirstPerBranch = mode != 4 && (op.P2 & CompoundKeepsFirstPerBranch) != 0;
             var cacheKey = sqSql;
+            bool correlated = op.P5 > 0;
 
             if (mode == 4)
             {
-                if (_frame.SubqueryCache.TryGetValue(cacheKey, out var cached) && cached.inSet != null)
+                if (correlated)
+                    aMem[op.P1].ReleaseTransientCollections();
+                if (aMem[op.P1].Obj is HashSet<string> evaluatedSet)
                 {
-                    SetInSubqueryRegister(ref aMem[op.P1], cached.inSet);
+                    SetInSubqueryRegister(ref aMem[op.P1], evaluatedSet);
                     break;
                 }
 
                 if (aMem[op.P1].Obj != null) break;
                 var inSet = EphemeralSetPool.Rent();
                 var inSub = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
+                BindSubqueryArguments(inSub, aMem, op.P3, op.P5);
                 inSub.Vdbe.NoAutoCommit = true;
-                while (inSub.Step() == StepResult.Row)
+                while (StepSubquery(inSub))
                 {
                     var inRow = inSub.Vdbe.PResultRow;
                     if (inRow != null && inSub.Vdbe.NResColumn > 0)
-                        inSet.Add(MemToString(inRow[0]));
+                        inSet.Add(InSubqueryKey(inRow[0], inAffinity, inCollation));
                 }
 
                 SetInSubqueryRegister(ref aMem[op.P1], inSet);
-                _frame.SubqueryCache[cacheKey] = (inSet, null, true);
                 break;
             }
 
             if (mode == 2)
             {
-                if (_frame.SubqueryCache.TryGetValue(cacheKey, out var cached2) && cached2.cached)
+                if (!correlated && _frame.ScalarSubqueryCache.TryGetValue(cacheKey, out Mem? cachedScalar))
                 {
-                    if (cached2.scalarValue.HasValue)
-                        Copy(cached2.scalarValue.Value, ref aMem[op.P1]);
+                    if (cachedScalar.HasValue)
+                        Copy(cachedScalar.Value, ref aMem[op.P1]);
                     else
                         aMem[op.P1].SetNull();
                     break;
                 }
 
                 var sub2 = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
+                BindSubqueryArguments(sub2, aMem, op.P3, op.P5);
                 sub2.Vdbe.NoAutoCommit = true;
-                if (sub2.Step() == StepResult.Row)
+                if (StepSubquery(sub2))
                 {
                     var row = sub2.Vdbe.PResultRow;
                     if (row != null && sub2.Vdbe.NResColumn > 0)
                     {
                         Copy(row[0], ref aMem[op.P1]);
-                        _frame.SubqueryCache[cacheKey] = (null, row[0], true);
+                        if (!correlated)
+                            _frame.ScalarSubqueryCache[cacheKey] = row[0];
                     }
                     else
                     {
                         aMem[op.P1].SetNull();
-                        _frame.SubqueryCache[cacheKey] = (null, null, true);
+                        if (!correlated)
+                            _frame.ScalarSubqueryCache[cacheKey] = null;
                     }
                 }
                 else
                 {
                     aMem[op.P1].SetNull();
-                    _frame.SubqueryCache[cacheKey] = (null, null, true);
+                    if (!correlated)
+                        _frame.ScalarSubqueryCache[cacheKey] = null;
                 }
                 break;
             }
 
             var sub = GetOrPrepareStatement(sqConn, cacheKey, sqSql);
+            BindSubqueryArguments(sub, aMem, op.P3, op.P5);
             sub.Vdbe.NoAutoCommit = true;
 
             if (mode == 3)
             {
-                aMem[op.P1].SetInt64(sub.Step() == StepResult.Row ? 1L : 0L);
+                aMem[op.P1].SetInt64(StepSubquery(sub) ? 1L : 0L);
             }
             else if (mode == 5)
             {
@@ -245,19 +385,25 @@ internal sealed partial class VdbeExecutor
                 var subIndex = EphemeralRowFingerprintIndexPool.Rent();
                 try
                 {
-                    while (sub.Step() == StepResult.Row)
+                    while (StepSubquery(sub))
                     {
                         var row = sub.Vdbe.PResultRow;
                         if (row == null || sub.Vdbe.NResColumn == 0) continue;
                         var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
                         var fp = MakeRowFingerprint(rowSpan);
                         var record = SerializeMemRowToArena(rowSpan, subRows);
-                        if (subSet.Add(fp) ||
-                            !ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, record.Span))
+                        int existingSub = subSet.Add(fp)
+                            ? -1
+                            : FindSerializedRow(subRows, subFingerprints, subIndex, fp, record.Span);
+                        if (existingSub < 0)
                         {
                             subIndex.TryAdd(fp, subRows.Count);
                             subRows.Commit(record);
                             subFingerprints.Add(fp);
+                        }
+                        else if (!keepFirstPerBranch)
+                        {
+                            subRows.ReplaceRecord(existingSub, record);
                         }
                         else
                         {
@@ -274,9 +420,10 @@ internal sealed partial class VdbeExecutor
                         var fp = fingerprintsAligned
                             ? eph.EphRowFingerprints![readIndex]
                             : MakeSerializedRowFingerprint(r);
-                        bool exactMatch = subSet.Contains(fp) &&
-                            ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, r);
-                        if (exactMatch)
+                        int match = subSet.Contains(fp)
+                            ? FindSerializedRow(subRows, subFingerprints, subIndex, fp, r)
+                            : -1;
+                        if (match >= 0)
                         {
                             if (writeIndex != readIndex)
                             {
@@ -336,7 +483,7 @@ internal sealed partial class VdbeExecutor
                 var subIndex = EphemeralRowFingerprintIndexPool.Rent();
                 try
                 {
-                    while (sub.Step() == StepResult.Row)
+                    while (StepSubquery(sub))
                     {
                         var row = sub.Vdbe.PResultRow;
                         if (row == null || sub.Vdbe.NResColumn == 0) continue;
@@ -491,7 +638,6 @@ internal sealed partial class VdbeExecutor
                                     ArrayPool<byte>.Shared.Return(existRow);
                             }
 
-                            // Items in dedupedRows were moved out; clear without returning them again.
                             if (eph.EphRows is EphemeralRowList erlDedup) erlDedup.ClearNoReturn();
                             EphemeralRowListPool.Return(eph.EphRows!);
                             eph.EphRows = dedupedRows;
@@ -526,45 +672,17 @@ internal sealed partial class VdbeExecutor
 
                     var fingerprintSet = eph.EphFingerprintSet!;
                     var rowFingerprints = eph.EphRowFingerprints!;
+                    int unionBranchStart = eph.EphRowCount;
+                    HashSet<int>? unionReplaced = keepFirstPerBranch ? new HashSet<int>() : null;
 
-                    while (sub.Step() == StepResult.Row)
+                    while (StepSubquery(sub))
                     {
                         var row = sub.Vdbe.PResultRow;
                         if (row == null || sub.Vdbe.NResColumn == 0) continue;
                         var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
                         var fp = MakeRowFingerprint(rowSpan);
-                        if (eph.EphemeralArena is { } arena)
-                        {
-                            var record = SerializeMemRowToArena(rowSpan, arena);
-                            if (fingerprintSet.Add(fp) ||
-                                !ContainsExactSerializedRow(
-                                    arena, rowFingerprints, rowIndex, fp, record.Span))
-                            {
-                                rowIndex.TryAdd(fp, arena.Count);
-                                arena.Commit(record);
-                                rowFingerprints.Add(fp);
-                            }
-                            else
-                            {
-                                arena.DiscardLast(record);
-                            }
-                        }
-                        else
-                        {
-                            var (record, pooled) = SerializeMemRowOwned(rowSpan);
-                            if (fingerprintSet.Add(fp) ||
-                                !ContainsExactSerializedRow(
-                                    eph.EphRows!, rowFingerprints, rowIndex, fp, record))
-                            {
-                                rowIndex.TryAdd(fp, eph.EphRowCount);
-                                AddOwnedSerializedEphRow(eph.EphRows!, record, pooled);
-                                rowFingerprints.Add(fp);
-                            }
-                            else
-                            {
-                                DiscardSerializedRow(record, pooled);
-                            }
-                        }
+                        AddDistinctCompoundRow(eph, rowSpan, fp, fingerprintSet, rowFingerprints, rowIndex,
+                            keepFirstPerBranch ? unionBranchStart : int.MaxValue, unionReplaced);
                     }
                 }
                 finally
@@ -586,6 +704,8 @@ internal sealed partial class VdbeExecutor
                     eph.EphFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
                 }
                 EphemeralRowFingerprintIndex? rowIndex = null;
+                int branchStart = eph.EphRowCount;
+                HashSet<int>? replacedInBranch = dedup && keepFirstPerBranch && branchStart > 0 ? new HashSet<int>() : null;
                 if (dedup)
                 {
                     rowIndex = EphemeralRowFingerprintIndexPool.Rent();
@@ -597,7 +717,7 @@ internal sealed partial class VdbeExecutor
 
                 try
                 {
-                    while (sub.Step() == StepResult.Row)
+                    while (StepSubquery(sub))
                     {
                         var row = sub.Vdbe.PResultRow;
                         if (row == null || sub.Vdbe.NResColumn == 0) continue;
@@ -612,38 +732,8 @@ internal sealed partial class VdbeExecutor
                                 fingerprints = EphemeralRowFingerprintListPool.Rent();
                                 eph.EphRowFingerprints = fingerprints;
                             }
-                            if (eph.EphemeralArena is { } arena)
-                            {
-                                var record = SerializeMemRowToArena(rowSpan, arena);
-                                if (eph.EphFingerprintSet!.Add(fp) ||
-                                    !ContainsExactSerializedRow(
-                                        arena, fingerprints, rowIndex!, fp, record.Span))
-                                {
-                                    rowIndex!.TryAdd(fp, arena.Count);
-                                    arena.Commit(record);
-                                    fingerprints.Add(fp);
-                                }
-                                else
-                                {
-                                    arena.DiscardLast(record);
-                                }
-                            }
-                            else
-                            {
-                                var (record, pooled) = SerializeMemRowOwned(rowSpan);
-                                if (eph.EphFingerprintSet!.Add(fp) ||
-                                    !ContainsExactSerializedRow(
-                                        eph.EphRows!, fingerprints, rowIndex!, fp, record))
-                                {
-                                    rowIndex!.TryAdd(fp, eph.EphRowCount);
-                                    AddOwnedSerializedEphRow(eph.EphRows!, record, pooled);
-                                    fingerprints.Add(fp);
-                                }
-                                else
-                                {
-                                    DiscardSerializedRow(record, pooled);
-                                }
-                            }
+                            AddDistinctCompoundRow(eph, rowSpan, fp, eph.EphFingerprintSet!, fingerprints, rowIndex!,
+                                keepFirstPerBranch ? branchStart : int.MaxValue, replacedInBranch);
                             continue;
                         }
 
@@ -670,12 +760,109 @@ internal sealed partial class VdbeExecutor
         } while (false);
     }
 
+    private static bool StepSubquery(SatsaviStatement subquery)
+    {
+        StepResult result = subquery.Step();
+        if (result == StepResult.Row)
+            return true;
+        if (result == StepResult.Done)
+            return false;
+        string message = subquery.ErrMsg ?? "subquery failed";
+        throw new SatsaviException(message, subquery.ErrorCode, subquery.ExtendedErrorCode);
+    }
+
+    private void BindOuterParameters(SatsaviStatement subquery)
+    {
+        var inner = subquery.Vdbe;
+        int count = Math.Min(Math.Min(_v.NVar, _v.AVar.Length), Math.Min(inner.NVar, inner.AVar.Length));
+        for (int i = 0; i < count; i++)
+            Copy(_v.AVar[i], ref inner.AVar[i]);
+    }
+
+    private static void BindSubqueryArguments(SatsaviStatement statement, Mem[] aMem, int argBase, int argCount)
+    {
+        var variables = statement.Vdbe.AVar;
+        for (int i = 0; i < argCount && i < variables.Length; i++)
+            Copy(aMem[argBase + i], ref variables[i]);
+    }
+
+    internal const int CompoundKeepsFirstPerBranch = 0x100;
+
+    private void AddDistinctCompoundRow(
+        VdbeCursor eph,
+        Span<Mem> rowSpan,
+        RowFingerprint fp,
+        HashSet<RowFingerprint> fingerprintSet,
+        List<RowFingerprint> rowFingerprints,
+        Dictionary<RowFingerprint, int> rowIndex,
+        int replaceBelow,
+        HashSet<int>? replacedInBranch)
+    {
+        if (eph.EphemeralArena is { } arena)
+        {
+            var record = SerializeMemRowToArena(rowSpan, arena);
+            int existing = fingerprintSet.Add(fp)
+                ? -1
+                : FindSerializedRow(arena, rowFingerprints, rowIndex, fp, record.Span);
+            if (existing < 0)
+            {
+                rowIndex.TryAdd(fp, arena.Count);
+                arena.Commit(record);
+                rowFingerprints.Add(fp);
+            }
+            else if (ShouldReplaceCompoundRow(existing, replaceBelow, replacedInBranch) &&
+                     !arena.GetSpan(existing).SequenceEqual(record.Span))
+            {
+                arena.ReplaceRecord(existing, record);
+            }
+            else
+            {
+                arena.DiscardLast(record);
+            }
+            return;
+        }
+
+        var (owned, pooled) = SerializeMemRowOwned(rowSpan);
+        int found = fingerprintSet.Add(fp)
+            ? -1
+            : FindSerializedRow(eph.EphRows!, rowFingerprints, rowIndex, fp, owned);
+        if (found < 0)
+        {
+            rowIndex.TryAdd(fp, eph.EphRowCount);
+            AddOwnedSerializedEphRow(eph.EphRows!, owned, pooled);
+            rowFingerprints.Add(fp);
+        }
+        else if (eph.EphRows is EphemeralRowList trackedRows &&
+                 ShouldReplaceCompoundRow(found, replaceBelow, replacedInBranch))
+        {
+            trackedRows.ReplaceTracked(found, owned, pooled);
+        }
+        else
+        {
+            DiscardSerializedRow(owned, pooled);
+        }
+    }
+
+    private static bool ShouldReplaceCompoundRow(int existing, int replaceBelow, HashSet<int>? replacedInBranch)
+        => existing < replaceBelow && (replacedInBranch == null || replacedInBranch.Add(existing));
+
+    private string InSubqueryKey(in Mem value, Affinity affinity, int collation)
+    {
+        if (affinity == Affinity.None || (value.Flags & MemFlags.Null) != 0)
+            return CollatedSetKey(in value, collation);
+        var converted = new Mem();
+        ShallowCopy(value, ref converted);
+        VdbeMem.ApplyAffinity(ref converted, affinity, TextEncoding.Utf8);
+        string key = CollatedSetKey(in converted, collation);
+        converted.Release();
+        return key;
+    }
+
     private static void SetInSubqueryRegister(ref Mem register, HashSet<string> values)
     {
+        register.SetInt64((values.Count != 0 ? 1L : 0L) |
+                          (values.Contains("\0N") ? 2L : 0L));
         register.Obj = values;
-        register.I = (values.Count != 0 ? 1L : 0L) |
-                     (values.Contains("\0N") ? 2L : 0L);
-        register.Flags = MemFlags.Int;
     }
 
     private static void TruncateCompactedCompoundRows(

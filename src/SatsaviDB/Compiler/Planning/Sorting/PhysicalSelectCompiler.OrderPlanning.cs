@@ -1,8 +1,8 @@
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private sealed class PhysicalOrderPlanning
@@ -29,7 +29,7 @@ internal static partial class PhysicalSelectCompiler
         var orderPlanning = new PhysicalOrderPlanning();
 
         TryFindSingleTableOrderIndex(sel, schema, ctx, hasOrderBy, hasWindowFuncs, cursorMap, orderPlanning);
-        TrySkipSorterForRowidPreservingJoin(sel, ctx, hasOrderBy, hasWindowFuncs, cursorMap, orderPlanning);
+        TrySkipSorterForRowidPreservingJoin(sel, schema, ctx, hasOrderBy, hasWindowFuncs, caseSensitiveLike, cursorMap, orderPlanning);
         TryUsePlannedSingleTableOrder(
             sel,
             selectPlan,
@@ -66,7 +66,7 @@ internal static partial class PhysicalSelectCompiler
             return;
         }
 
-        var (_, tInfo, _) = ctx.Tables[0];
+        var (tAlias, tInfo, _) = ctx.Tables[0];
 
         List<string> orderByColumns = new();
         List<bool> orderByDesc = new();
@@ -74,9 +74,9 @@ internal static partial class PhysicalSelectCompiler
 
         foreach (var obItem in sel.OrderBy!)
         {
-            if (obItem.Expr.Kind == ExprKind.Column && obItem.Expr.Name != null)
+            if (IsBinaryColumnReference(obItem.Expr))
             {
-                orderByColumns.Add(obItem.Expr.Name);
+                orderByColumns.Add(obItem.Expr.Name!);
                 orderByDesc.Add(obItem.Desc);
             }
             else
@@ -95,13 +95,14 @@ internal static partial class PhysicalSelectCompiler
             orderPlanning.CanSkipSorter = true;
         }
 
-        if (!allColumnsSimple || orderByColumns.Count == 0 || orderPlanning.CanSkipSorter)
+        if (!allColumnsSimple || orderByColumns.Count == 0 || orderPlanning.CanSkipSorter || sel.Where != null)
             return;
 
-        foreach (var idx in schema.IndexesForTable(tInfo.Name))
+        foreach (var idx in schema.IndexesForTable(tInfo))
         {
             if (idx.Columns.Count < orderByColumns.Count ||
-                idx.Descending.Count < orderByColumns.Count)
+                idx.Descending.Count < orderByColumns.Count ||
+                !IsOrderIndexUsable(idx, sel.Where, tAlias ?? tInfo.Name))
             {
                 continue;
             }
@@ -109,7 +110,7 @@ internal static partial class PhysicalSelectCompiler
             bool matches = true;
             for (int i = 0; i < orderByColumns.Count; i++)
             {
-                if (idx.Columns[i] != orderByColumns[i] ||
+                if (!SqlIdentifier.Equals(idx.Columns[i], orderByColumns[i]) ||
                     idx.Descending[i] != orderByDesc[i])
                 {
                     matches = false;
@@ -124,10 +125,11 @@ internal static partial class PhysicalSelectCompiler
             }
         }
 
-        foreach (var idx in schema.IndexesForTable(tInfo.Name))
+        foreach (var idx in schema.IndexesForTable(tInfo))
         {
             if (idx.Columns.Count < orderByColumns.Count ||
-                idx.Descending.Count < orderByColumns.Count)
+                idx.Descending.Count < orderByColumns.Count ||
+                !IsOrderIndexUsable(idx, sel.Where, tAlias ?? tInfo.Name))
             {
                 continue;
             }
@@ -135,7 +137,7 @@ internal static partial class PhysicalSelectCompiler
             bool reverseMatches = true;
             for (int i = 0; i < orderByColumns.Count; i++)
             {
-                if (idx.Columns[i] != orderByColumns[i] ||
+                if (!SqlIdentifier.Equals(idx.Columns[i], orderByColumns[i]) ||
                     idx.Descending[i] == orderByDesc[i])
                 {
                     reverseMatches = false;
@@ -152,11 +154,17 @@ internal static partial class PhysicalSelectCompiler
         }
     }
 
+    private static bool IsOrderIndexUsable(IndexInfo index, Expr? where, string alias)
+        => !IndexUsability.HasExpressionColumns(index) &&
+           IndexUsability.IsPartialPredicateImplied(index, where, alias);
+
     private static void TrySkipSorterForRowidPreservingJoin(
         Select sel,
+        DatabaseSchema schema,
         CompileContext ctx,
         bool hasOrderBy,
         bool hasWindowFuncs,
+        bool caseSensitiveLike,
         List<(int cursor, int endLabel)> cursorMap,
         PhysicalOrderPlanning orderPlanning)
     {
@@ -208,8 +216,26 @@ internal static partial class PhysicalSelectCompiler
             joinsEmitAtMostOneRow = TryGetRowidJoinProbe(joinCond, innerCur, innerTi, ctx) != null;
         }
 
-        if (joinsEmitAtMostOneRow)
+        if (joinsEmitAtMostOneRow && OuterScanFollowsRowidOrder(sel, schema, ctx, caseSensitiveLike, cursorMap[0].cursor))
             orderPlanning.CanSkipSorter = true;
+    }
+
+    private static bool OuterScanFollowsRowidOrder(
+        Select sel,
+        DatabaseSchema schema,
+        CompileContext ctx,
+        bool caseSensitiveLike,
+        int outerCursor)
+    {
+        var outerTable = FindTableForCursor(ctx, outerCursor);
+        if (outerTable == null || outerTable.IsFts5 || outerTable.IsRTree || outerTable.IsFts5Vocab || outerTable.IsView)
+            return false;
+
+        if (sel.Where == null)
+            return true;
+
+        SplitWhereForCursor(sel.Where, outerCursor, ctx, out var outerWhere, out _);
+        return !TryPlanOuterIndexScan(outerWhere, ctx, schema, caseSensitiveLike, outerCursor, out _);
     }
 
     private static void TryUsePlannedSingleTableOrder(
@@ -240,7 +266,7 @@ internal static partial class PhysicalSelectCompiler
 
         orderPlanning.SingleTablePlan = logicalExecutionAccessPath
             ?? selectPlan.SingleTableAccessPath
-            ?? SelectQueryPlan(orderPlanning.SingleTableTerms, tAlias ?? tInfo.Name, tInfo, schema, caseSensitiveLike);
+            ?? SelectQueryPlan(orderPlanning.SingleTableTerms, tAlias ?? tInfo.Name, tInfo, schema, caseSensitiveLike, sel.Where);
 
         if (orderPlanning.CanSkipSorter &&
             orderPlanning.SingleTablePlan.Type != QueryPlan.PlanType.FullScan &&

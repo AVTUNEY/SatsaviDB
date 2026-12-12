@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
 using VdbeType = SatsaviDB.Execution.Vdbe;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -18,6 +19,7 @@ internal static class CompoundSelectCompiler
             branches.Add((cur, cur.CompoundOp));
         branches.Reverse();
 
+        EnsureSameColumnCounts(branches, rightmost.Ctes, schema);
         int nCols = branches[0].Sel.Columns.Count;
         var orderBy = rightmost.OrderBy;
         var limitExpr = rightmost.Limit;
@@ -85,6 +87,7 @@ internal static class CompoundSelectCompiler
 
 
 
+        int representativeFlag = hasOrderBy ? VdbeExecutor.CompoundKeepsFirstPerBranch : 0;
         var savedOrderBy = rightmost.OrderBy;
         var savedLimit = rightmost.Limit;
         var savedOffset = rightmost.Offset;
@@ -97,29 +100,25 @@ internal static class CompoundSelectCompiler
 
 
             bool needsDistinctAccumulator = branches.Skip(1).Any(br => br.Op == CompoundOp.Union);
-            string firstSql = StatementSerializer.SelectBranchToSql(branches[0].Sel);
-            b.AddOp4Str(Opcode.SubQueryEval, outCsr, needsDistinctAccumulator ? 1 : 0, 0, firstSql);
+            EmitBranchEval(b, ctx, outCsr, (needsDistinctAccumulator ? 1 : 0) | representativeFlag, branches[0].Sel, rightmost.Ctes);
             for (int i = 1; i < branches.Count; i++)
             {
-                string branchSql = StatementSerializer.SelectBranchToSql(branches[i].Sel);
                 int mode = branches[i].Op == CompoundOp.Union ? 7 : 0;
-                b.AddOp4Str(Opcode.SubQueryEval, outCsr, mode, 0, branchSql);
+                EmitBranchEval(b, ctx, outCsr, mode | representativeFlag, branches[i].Sel, rightmost.Ctes);
             }
         }
         else
         {
 
-            string firstSql = StatementSerializer.SelectBranchToSql(branches[0].Sel);
-            b.AddOp4Str(Opcode.SubQueryEval, outCsr, 1, 0, firstSql);
+            EmitBranchEval(b, ctx, outCsr, 1 | representativeFlag, branches[0].Sel, rightmost.Ctes);
 
             for (int i = 1; i < branches.Count; i++)
             {
-                string branchSql = StatementSerializer.SelectBranchToSql(branches[i].Sel);
                 int mode = branches[i].Op == CompoundOp.Intersect ? 5
                          : branches[i].Op == CompoundOp.Except ? 6
                          : branches[i].Op == CompoundOp.Union ? 7
                          : 0;
-                b.AddOp4Str(Opcode.SubQueryEval, outCsr, mode, 0, branchSql);
+                EmitBranchEval(b, ctx, outCsr, mode | representativeFlag, branches[i].Sel, rightmost.Ctes);
             }
         }
 
@@ -307,6 +306,38 @@ internal static class CompoundSelectCompiler
         }
     }
 
+    private static void EnsureSameColumnCounts(List<(Select Sel, CompoundOp Op)> branches, List<CteDefinition>? ctes, DatabaseSchema schema)
+    {
+        int previous = BranchColumnCount(branches[0].Sel, ctes, schema);
+        for (int i = 1; i < branches.Count; i++)
+        {
+            int current = BranchColumnCount(branches[i].Sel, ctes, schema);
+            if (previous >= 0 && current >= 0 && previous != current)
+                throw new SatsaviException(
+                    $"SELECTs to the left and right of {CompoundOpName(branches[i].Op)} do not have the same number of result columns");
+            previous = current;
+        }
+    }
+
+    private static int BranchColumnCount(Select branch, List<CteDefinition>? ctes, DatabaseSchema schema)
+    {
+        bool hasStar = false;
+        foreach (var column in branch.Columns)
+            hasStar |= column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star;
+        if (!hasStar)
+            return branch.Columns.Count;
+        var single = new Select { Columns = branch.Columns, From = branch.From, Ctes = branch.Ctes ?? ctes };
+        return DerivedTableColumns.OutputNames(single, schema, ctes)?.Count ?? -1;
+    }
+
+    private static string CompoundOpName(CompoundOp op) => op switch
+    {
+        CompoundOp.UnionAll => "UNION ALL",
+        CompoundOp.Intersect => "INTERSECT",
+        CompoundOp.Except => "EXCEPT",
+        _ => "UNION",
+    };
+
     private static void CompileStreamingUnion(
         List<(Select Sel, CompoundOp Op)> branches,
         VdbeBuilder b,
@@ -327,14 +358,10 @@ internal static class CompoundSelectCompiler
             ExprCompiler.Compile(offsetExpr, offsetReg, ctx);
         }
 
-        // haltLabel is the single exit point resolved ONCE after all branches.
         int haltLabel = b.MakeLabel();
         int baseReg = ctx.AllocTemp(nCols);
         const int streamCsr = 0;
 
-        // The rightmost branch (last in the list) carries the LIMIT/OFFSET/ORDER BY from
-        // the compound select.  Strip them before serializing each branch SQL so they don't
-        // get embedded into the sub-query for that branch (they are applied here instead).
         var rightmost = branches[^1].Sel;
         var savedLimit  = rightmost.Limit;
         var savedOffset = rightmost.Offset;
@@ -343,26 +370,21 @@ internal static class CompoundSelectCompiler
 
         for (int branchIdx = 0; branchIdx < branches.Count; branchIdx++)
         {
-            string branchSql = StatementSerializer.SelectBranchToSql(branches[branchIdx].Sel);
-            // Re-initialize the ephemeral cursor for this branch (clears rows from the previous branch).
             b.AddOp2(Opcode.OpenEphemeral, streamCsr, nCols);
-            b.AddOp4Str(Opcode.SubQueryEval, streamCsr, 0, 0, branchSql);
+            EmitBranchEval(b, ctx, streamCsr, 0, branches[branchIdx].Sel, rightmost.Ctes);
 
-            // If this branch is empty, skip to the next branch.
             int nextBranchLabel = b.MakeLabel();
             b.AddOp2(Opcode.Rewind, streamCsr, nextBranchLabel);
             int loopTop = b.Vdbe.NOp;
 
             if (offsetReg >= 0)
             {
-                // skipToNext: both the "still in offset" path and the "normal post-emit" path
-                // converge here before advancing the cursor.
                 int skipToNext = b.MakeLabel();
                 int dontSkip = b.MakeLabel();
 
-                b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);  // if offset==0, jump to emit
+                b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
                 b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                b.AddOp2(Opcode.Goto, 0, skipToNext);          // advance cursor without emitting
+                b.AddOp2(Opcode.Goto, 0, skipToNext);
 
                 b.ResolveLabel(dontSkip);
                 for (int i = 0; i < nCols; i++)
@@ -388,7 +410,6 @@ internal static class CompoundSelectCompiler
             b.ResolveLabel(nextBranchLabel);
         }
 
-        // Restore limit/offset so they remain in the AST for any later inspection.
         rightmost.Limit  = savedLimit;
         rightmost.Offset = savedOffset;
 
@@ -445,7 +466,7 @@ internal static class CompoundSelectCompiler
             var plan = plans[i];
             int cursor = i;
             int rootPage = plan.Table.RootPage > 0 ? plan.Table.RootPage : 1;
-            b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
+            SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, cursor, rootPage, plan.Table);
 
             int branchEnd = b.MakeLabel();
             if (plan.LowerValue.HasValue)
@@ -559,7 +580,7 @@ internal static class CompoundSelectCompiler
         int rowidReg)
     {
         int rootPage = plan.RowidPlan.Table.RootPage > 0 ? plan.RowidPlan.Table.RootPage : 1;
-        b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, cursor, rootPage, plan.RowidPlan.Table);
 
         int branchEnd = b.MakeLabel();
         if (plan.RowidPlan.LowerValue.HasValue)
@@ -748,7 +769,7 @@ internal static class CompoundSelectCompiler
         int leftRowidReg = ctx.AllocTemp();
 
         b.AllocCursor(2);
-        b.AddOp3(Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, rightPlan.RowidPlan.Table);
         b.AddOp4Str(Opcode.OpenIndex, leftIndexCursor, 0, 0, probeIndex.Name);
 
         int branchEnd = b.MakeLabel();
@@ -851,7 +872,7 @@ internal static class CompoundSelectCompiler
 
         b.AllocCursor(2);
         b.AddOp4Str(Opcode.OpenIndex, leftIndexCursor, 0, 0, leftIndex.Name);
-        b.AddOp3(Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, rightPlan.RowidPlan.Table);
 
         int endLabel = b.MakeLabel();
         b.AddOp2(Opcode.Rewind, leftIndexCursor, endLabel);
@@ -934,8 +955,8 @@ internal static class CompoundSelectCompiler
         int leftRowidReg = ctx.AllocTemp();
 
         b.AllocCursor(2);
-        b.AddOp3(Opcode.OpenRead, leftCursor, leftPlan.RowidPlan.Table.RootPage, 0);
-        b.AddOp3(Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, leftCursor, leftPlan.RowidPlan.Table.RootPage, leftPlan.RowidPlan.Table);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, rightPlan.RowidPlan.Table);
 
         int endLabel = b.MakeLabel();
         if (leftPlan.RowidPlan.LowerValue.HasValue)
@@ -997,8 +1018,9 @@ internal static class CompoundSelectCompiler
 
     private static IndexInfo? FindLeadingColumnIndex(DatabaseSchema schema, TableInfo table, int columnIndex)
     {
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr != null ||
                 index.Descending.Count > 0 && index.Descending[0] ||
                 index.ColumnIndexes.Count == 0 ||
@@ -1063,7 +1085,7 @@ internal static class CompoundSelectCompiler
             return true;
 
         if (where.Kind == ExprKind.Binary &&
-            string.Equals(where.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(where.Name, "AND") &&
             where.Args?.Count == 2)
         {
             return TryApplyRowidRange(where.Args[0], table, alias, ref plan) &&
@@ -1137,8 +1159,8 @@ internal static class CompoundSelectCompiler
     private static bool IsBranchRowidColumn(Expr expr, TableInfo table, string? alias)
     {
         if (expr.TableName != null &&
-            !string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(expr.TableName, alias) &&
+            !SqlIdentifier.Equals(expr.TableName, table.Name))
         {
             return false;
         }
@@ -1193,4 +1215,30 @@ internal static class CompoundSelectCompiler
     private static int ResolveCompoundOrderByCol(Expr obExpr, List<ResultColumn> cols)
         => PhysicalSelectCompiler.ResolveCompoundOrderByCol(obExpr, cols);
 
+
+    private static void EmitBranchEval(
+        VdbeBuilder b,
+        CompileContext ctx,
+        int cursor,
+        int mode,
+        Select branch,
+        List<CteDefinition>? ctes)
+    {
+        string sql = CorrelatedSubqueryBinder.Serialize(
+            branch,
+            ctx,
+            select => StatementSerializer.SelectBranchToSql(select, ctes),
+            includePrior: false,
+            out var arguments);
+        int argBase = 0;
+        if (arguments.Count > 0)
+        {
+            argBase = ctx.AllocTemp(arguments.Count);
+            for (int i = 0; i < arguments.Count; i++)
+                ExprCompiler.Compile(arguments[i], argBase + i, ctx);
+        }
+
+        int addr = b.AddOp4Str(Opcode.SubQueryEval, cursor, mode, argBase, sql);
+        b.Vdbe.AOp[addr].P5 = (ushort)arguments.Count;
+    }
 }

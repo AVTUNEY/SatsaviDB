@@ -111,6 +111,9 @@ internal sealed partial class BTree
     internal void ConfigureWalGroupCommit(Func<Wal, IO.SyncFlags, ResultCode>? coordinator)
         => Bt?.Pager?.ConfigureWalGroupCommit(coordinator);
 
+    internal void ConfigureConnectionProbe(StorageConnectionProbe? probe)
+        => Bt?.Pager?.ConfigureConnectionProbe(probe);
+
     public ResultCode SetPagerFlags(uint flags)
     {
         Bt?.Pager?.SetFlags(flags);
@@ -407,7 +410,8 @@ internal sealed partial class BTree
                 return;
             }
 
-            long previousKey = long.MinValue;
+            long previousKey = 0;
+            bool hasPreviousKey = false;
             for (int i = 0; i < page.NCell; i++)
             {
                 int ptr = ptrAreaStart + i * 2;
@@ -440,9 +444,10 @@ internal sealed partial class BTree
                     continue;
                 }
 
-                if (page.IntKey && ci.NKey <= previousKey)
+                if (page.IntKey && hasPreviousKey && ci.NKey <= previousKey)
                     AddError($"Page {page.Pgno} integer keys are not strictly increasing at cell {i}");
                 previousKey = ci.NKey;
+                hasPreviousKey = true;
 
                 if (ci.NPayload > ci.NLocal)
                     CheckOverflowChain(page, cellOffset, ci);

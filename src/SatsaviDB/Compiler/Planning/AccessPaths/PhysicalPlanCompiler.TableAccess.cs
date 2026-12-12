@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -169,15 +170,15 @@ internal static partial class PhysicalPlanCompiler
         if (where == null || !table.IsFts5)
             return false;
 
-        if (IsFtsMatchForTable(where, table))
+        if (FtsMatchTarget.IsMatchTerm(where, null, table, out string? column))
         {
-            query = where.Args![1];
+            query = FtsMatchTarget.Query(where, column);
             residual = null;
             return true;
         }
 
         if (where.Kind != ExprKind.Binary ||
-            !string.Equals(where.Name, "AND", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(where.Name, "AND") ||
             where.Args?.Count != 2)
         {
             return false;
@@ -194,19 +195,6 @@ internal static partial class PhysicalPlanCompiler
             return true;
         }
         return false;
-    }
-
-    private static bool IsFtsMatchForTable(Expr expr, TableInfo table)
-    {
-        if (expr.Kind != ExprKind.Binary ||
-            !string.Equals(expr.Name, "MATCH", StringComparison.OrdinalIgnoreCase) ||
-            expr.Args?.Count != 2 ||
-            expr.Args[0].Kind != ExprKind.Column)
-            return false;
-
-        var lhs = expr.Args[0];
-        return string.Equals(table.Name, lhs.Name, StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(table.Name, lhs.TableName, StringComparison.OrdinalIgnoreCase);
     }
 
     private static Expr? CombineFtsResidual(Expr? left, Expr? right)

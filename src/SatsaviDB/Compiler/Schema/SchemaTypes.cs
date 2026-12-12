@@ -1,6 +1,7 @@
 namespace SatsaviDB.Compiler;
 
 using SatsaviDB.Infrastructure.Statistics;
+using SatsaviDB.Infrastructure.Common;
 
 internal class ColumnInfo
 {
@@ -9,20 +10,24 @@ internal class ColumnInfo
     public int Index;
     public bool NotNull;
     public bool PrimaryKey;
+    public bool IsRowidAlias;
     public string? Collation;
     public Expr? GeneratedExpr;
     public bool IsStored;
     public bool IsGenerated;
     public Expr? DefaultExpr;
     public string? DefaultValue;
+    public bool Autoincrement;
+    public Execution.Affinity? ResultAffinity;
 }
 
 internal class ForeignKeyInfo
 {
-    public int LocalColIndex;
+    public List<int> ChildColumns = new();
+    public List<string> ParentColumns = new();
     public string ParentTable = "";
-    public int ParentColIdx = -1;
-    public string? ParentColName;
+    public int LocalColIndex => ChildColumns.Count > 0 ? ChildColumns[0] : -1;
+    public string? ParentColName => ParentColumns.Count > 0 ? ParentColumns[0] : null;
     public FkAction OnDelete;
     public FkAction OnUpdate;
     public bool Deferrable;
@@ -36,17 +41,25 @@ internal class TableInfo
     public List<ColumnInfo> Columns = new();
     public bool IsView;
     public string? ViewSql;
+    public string? Sql;
+    public string? CatalogName;
     public int RootPage;
     public List<ForeignKeyInfo> ForeignKeys = new();
     public List<Expr> CheckExprs = new();
+    public List<string?> CheckNames = new();
     public bool WithoutRowid;
     public bool IsStrict;
     public int PkColumnIndex = -1;
+    public List<int> PrimaryKeyColumns = new();
+    public RowidAliasRule RowidRule;
+    public bool Autoincrement;
     public bool IsFts5;
     public bool IsRTree;
     public bool IsFts5Vocab;
     public string? Fts5VocabSource;
     public FtsIndex? FtsIndex;
+    public string? FtsContentTable;
+    internal bool FtsIndexStale;
     public RTreeIndex? RTreeIndex;
     internal TableStatistics? Statistics;
 
@@ -57,7 +70,7 @@ internal class TableInfo
     {
         if (_colIndexCache != null && _colCacheVersion == Columns.Count)
             return _colIndexCache;
-        var dict = new Dictionary<string, int>(Columns.Count, StringComparer.OrdinalIgnoreCase);
+        var dict = new Dictionary<string, int>(Columns.Count, SqlIdentifier.Comparer);
         for (int i = 0; i < Columns.Count; i++)
             dict[Columns[i].Name] = i;
         _colIndexCache = dict;
@@ -82,6 +95,12 @@ internal class TableInfo
         _colIndexCache = null;
         _colCacheVersion = -1;
     }
+}
+
+internal enum RowidAliasRule
+{
+    LegacyIntegerPrefix,
+    IntegerPrimaryKey,
 }
 
 internal class RTreeIndex
@@ -125,10 +144,13 @@ internal class TriggerInfo
 {
     public string Name = "";
     public string Schema = "main";
+    public string TableSchema = "main";
     public TriggerTiming Timing;
     public TriggerEvent Event;
     public string Table = "";
     public Expr? When;
     public List<Statement> Body = new();
     public List<string>? UpdateCols;
+    public string? Sql;
+    public string? CatalogName;
 }

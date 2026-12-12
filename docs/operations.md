@@ -49,6 +49,30 @@ An operation that returned an error must not be reported to the application as
 committed. In `FULL` mode, a successfully acknowledged commit is expected to
 survive recovery within the qualified storage profile.
 
+## Rollback journal modes
+
+`DELETE` (default), `TRUNCATE` and `PERSIST` keep before-images in
+`<db>-journal` and survive a crash or power cut at any point of a commit
+(synchronous `FULL`). `PRAGMA journal_mode=MEMORY` keeps the journal in memory,
+as SQLite does: `ROLLBACK` and failed commits still restore the database, but a
+crash or power cut during a commit can leave the database corrupt, because no
+journal survives to undo a partly written commit. `OFF` keeps no journal at all:
+`ROLLBACK` still works because uncommitted pages never reach the file, but a
+commit that fails or is interrupted part way cannot be undone. Use `MEMORY` and
+`OFF` only for data that can be rebuilt.
+A connection in any of these modes still rolls back a hot journal left by a
+crashed connection that used `DELETE`, `TRUNCATE` or `PERSIST`.
+
+## Attached databases
+
+A transaction that writes several attached files commits them atomically only when every written file
+uses `DELETE`, `TRUNCATE` or `PERSIST` with synchronous on and the main database is a file: the commit
+then goes through a super-journal `<main>-mjXXXXXXXX` (ADR-0020). If any written file uses WAL, a
+`MEMORY` or `OFF` journal, or the main database is `:memory:`, each file is atomic on its own and a
+crash can leave one file committed and another not, as in SQLite. Keep the database, journal and
+`-mj` files together when copying files after a crash. A leftover `-mj` file whose child journals are
+gone holds only file names and can be deleted.
+
 ## WAL growth
 
 Inspect active readers when WAL frames continue growing. A reader holding an old

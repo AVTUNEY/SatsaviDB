@@ -6,27 +6,14 @@ using SatsaviDB.Infrastructure.Caching;
 using SatsaviDB.Infrastructure.Memory;
 using SatsaviDB.Infrastructure.Statistics;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB;
 
-/// <summary>
-/// Represents a connection to a Satsavi database.
-/// </summary>
-/// <remarks>
-/// A connection owns its pager, caches, transaction state, and operation memory
-/// budget. Instance members are synchronous and must not be used concurrently;
-/// create separate connections for concurrent readers. Dispose the connection to
-/// release file handles, locks, cached pages, and pooled resources.
-/// </remarks>
 public sealed partial class SatsaviConnection : IDisposable
 {
     private const int DefaultPageCacheSizePages = 2_000;
     private static readonly StringInterningPool _stringPool = new();
-    /// <summary>
-    /// Gets or sets the process-wide factory used to resolve custom virtual file
-    /// systems by name.
-    /// </summary>
-    /// <remarks>Set this before opening connections that require the custom VFS.</remarks>
     public static Func<string, IVirtualFileSystem>? VirtualFileSystemFactory { get; set; }
 
     private bool _open;
@@ -34,13 +21,13 @@ public sealed partial class SatsaviConnection : IDisposable
     private Exception? _poisonCause;
     private string? _openedDataSource;
     private int _activeOperation;
-    private long _dataChangeVersion;
+    private int _operationLeaseSequence;
     private CountingVfsMetrics? _storageIoMetrics;
     private IVirtualFileSystem? _openedVfs;
     private DatabaseEnvironment? _databaseEnvironment;
     private IDisposable? _writerOwnership;
     private TransientWriterLease? _activeTransientWriterLease;
-    private int _transientWriterLeases;
+    private int _heldWriterLeases;
     internal bool DeleteFilesOnDispose { get; set; }
     private BTree? _btree;
     private SatsaviTransaction? _currentTransaction;
@@ -49,9 +36,10 @@ public sealed partial class SatsaviConnection : IDisposable
     private int _cachedSchemaVersion = -1;
     private long _observedWalVersion;
     private ulong _observedWalSequence;
+    private long _observedExternalChangeCount;
     private uint _observedSchemaCookie;
+    private bool _schemaChangedInTransaction;
     private string? _lastExactSelectSql;
-    private string? _lastExactSelectNormalizedSql;
     private string? _lastExactSelectCacheKey;
     private Vdbe? _lastExactSelectTemplate;
     private int _lastExactSelectSchemaVersion = -1;
@@ -66,35 +54,13 @@ public sealed partial class SatsaviConnection : IDisposable
     private int _busyTimeout;
     private int _pageCacheSizePages = DefaultPageCacheSizePages;
     private readonly ExecutionMemoryBudget _executionMemory;
-    /// <summary>
-    /// Gets the mutable resource limits applied by this connection.
-    /// </summary>
     public SatsaviResourceLimits ResourceLimits { get; }
-    /// <summary>
-    /// Gets temporary memory bytes.
-    /// </summary>
     public long TemporaryMemoryBytes => _executionMemory.ConnectionBytes;
-    /// <summary>
-    /// Gets peak temporary memory bytes.
-    /// </summary>
     public long PeakTemporaryMemoryBytes => _executionMemory.ConnectionPeakBytes;
-    /// <summary>
-    /// Gets current query memory bytes.
-    /// </summary>
     public long CurrentQueryMemoryBytes => _executionMemory.QueryBytes;
-    /// <summary>
-    /// Gets current query peak memory bytes.
-    /// </summary>
     public long CurrentQueryPeakMemoryBytes => _executionMemory.QueryPeakBytes;
-    /// <summary>
-    /// Gets or sets enable query plan cache.
-    /// </summary>
     public bool EnableQueryPlanCache { get; set; } = true;
     internal QueryPlanCache QueryPlanCache => _queryPlanCache;
-    /// <summary>
-    /// Gets or sets the maximum lock wait, in milliseconds. Negative values are
-    /// normalized to zero.
-    /// </summary>
     public int BusyTimeout
     {
         get => _busyTimeout;
@@ -105,11 +71,6 @@ public sealed partial class SatsaviConnection : IDisposable
         }
     }
 
-    /// <summary>
-    /// Gets or sets the maximum number of database pages retained by this
-    /// connection's page cache. The setting may be applied before or after
-    /// <see cref="Open"/>. Lowering it releases eligible cached pages.
-    /// </summary>
     public int PageCacheSizePages
     {
         get => _btree?.GetCacheSize() ?? _pageCacheSizePages;
@@ -124,109 +85,41 @@ public sealed partial class SatsaviConnection : IDisposable
     }
 
     internal DatabaseSchema Schema { get; } = new();
-    private Dictionary<string, SatsaviConnection> _attached = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// Gets or sets last insert rowid.
-    /// </summary>
     public long LastInsertRowid { get; internal set; }
-    /// <summary>
-    /// Gets or sets changes.
-    /// </summary>
     public long Changes { get; internal set; }
-    /// <summary>
-    /// Gets or sets total changes.
-    /// </summary>
     public long TotalChanges { get; internal set; }
-    /// <summary>
-    /// Gets or sets in explicit transaction.
-    /// </summary>
     public bool InExplicitTransaction { get; internal set; }
-    /// <summary>
-    /// Gets or sets deferred fk violations.
-    /// </summary>
     public int DeferredFkViolations { get; internal set; }
 
-    /// <summary>
-    /// Gets or sets vdbe trace.
-    /// </summary>
     public bool VdbeTrace { get; internal set; }
-    /// <summary>
-    /// Gets or sets vdbe listing.
-    /// </summary>
     public bool VdbeListing { get; internal set; }
-    /// <summary>
-    /// Gets or sets query only.
-    /// </summary>
     public bool QueryOnly { get; internal set; }
-    /// <summary>
-    /// Gets or sets parser trace.
-    /// </summary>
     public bool ParserTrace { get; internal set; }
-    /// <summary>
-    /// Gets or sets case sensitive like.
-    /// </summary>
     public bool CaseSensitiveLike { get; internal set; }
-    /// <summary>
-    /// Gets or sets recursive triggers.
-    /// </summary>
-    public bool RecursiveTriggers { get; internal set; } = true;
-    /// <summary>
-    /// Gets or sets writable schema.
-    /// </summary>
-    public bool WritableSchema { get; internal set; }
-    /// <summary>
-    /// Gets or sets read uncommitted.
-    /// </summary>
+    public bool RecursiveTriggers { get; internal set; }
+    public bool WritableSchema
+    {
+        get => Schema.WritableSchema;
+        internal set
+        {
+            if (Schema.WritableSchema == value)
+                return;
+            Schema.WritableSchema = value;
+            ClearQueryPlanCache();
+        }
+    }
     public bool ReadUncommitted { get; internal set; }
-    /// <summary>
-    /// Gets or sets defer foreign keys.
-    /// </summary>
     public bool DeferForeignKeys { get; internal set; }
-    /// <summary>
-    /// Gets or sets auto vacuum.
-    /// </summary>
     public int AutoVacuum { get; internal set; }
-    /// <summary>
-    /// Gets or sets locking mode.
-    /// </summary>
     public string LockingMode { get; internal set; } = "normal";
-    /// <summary>
-    /// Gets or sets encoding.
-    /// </summary>
     public string Encoding { get; internal set; } = "UTF-8";
-    /// <summary>
-    /// Gets or sets wal auto checkpoint.
-    /// </summary>
     public int WalAutoCheckpoint { get; internal set; } = 1000;
-    /// <summary>
-    /// Gets or sets wal max frames.
-    /// </summary>
     public int WalMaxFrames { get; set; } = SatsaviLimits.DefaultWalMaxFrames;
-    /// <summary>
-    /// Gets or sets background wal checkpoint.
-    /// </summary>
-    /// <remarks>Changes affect subsequent automatic checkpoint decisions.</remarks>
     public bool BackgroundWalCheckpoint { get; set; }
-    /// <summary>
-    /// Gets or sets diagnostic listener.
-    /// </summary>
-    /// <remarks>
-    /// The listener runs synchronously on the operation thread. Listener
-    /// exceptions are isolated and never change database behavior.
-    /// </remarks>
     public Action<SatsaviDiagnosticEvent>? DiagnosticListener { get; set; }
-    /// <summary>
-    /// Gets or sets group commit delay milliseconds.
-    /// </summary>
     public int GroupCommitDelayMilliseconds { get; set; } = -1;
-    /// <summary>
-    /// Gets or sets group commit max batch size.
-    /// </summary>
     public int GroupCommitMaxBatchSize { get; set; } = 64;
-    /// <summary>
-    /// Gets synchronous.
-    /// </summary>
     public int Synchronous
     {
         get => _synchronous;
@@ -237,12 +130,6 @@ public sealed partial class SatsaviConnection : IDisposable
         }
     }
     private int _synchronous = 2;
-    /// <summary>
-    /// FULL is the production default. In WAL mode NORMAL publishes commits
-    /// without an fsync per transaction, improving latency while allowing the
-    /// newest commits to be lost after an operating-system or power failure.
-    /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">The assigned value is not a supported durability mode.</exception>
     public SatsaviDurabilityMode DurabilityMode
     {
         get => (SatsaviDurabilityMode)Synchronous;
@@ -254,18 +141,9 @@ public sealed partial class SatsaviConnection : IDisposable
             Synchronous = (int)value;
         }
     }
-    /// <summary>
-    /// Gets or sets verify integrity on open.
-    /// </summary>
     public bool VerifyIntegrityOnOpen { get; set; }
 
-    /// <summary>
-    /// Gets or sets last fts query.
-    /// </summary>
     public string? LastFtsQuery { get; internal set; }
-    /// <summary>
-    /// Gets or sets last fts rowid.
-    /// </summary>
     public long? LastFtsRowid { get; internal set; }
     internal string? LastFtsMatchTable { get; private set; }
     internal HashSet<long>? LastFtsMatchRows { get; private set; }
@@ -278,12 +156,11 @@ public sealed partial class SatsaviConnection : IDisposable
 
         foreach (var table in Schema.Tables)
         {
-            if (table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree ||
+            if (!DatabaseSchema.IsMainSchema(table.Schema) ||
+                table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree ||
                 table.IsFts5Vocab ||
-                string.Equals(table.Name, SchemaTableNames.Master,
-                    StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(table.Name, SchemaTableNames.StatTable1,
-                    StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(table.Name, SchemaTableNames.Master) ||
+                SqlIdentifier.Equals(table.Name, SchemaTableNames.StatTable1))
                 continue;
 
             var openRc = _btree.OpenCursor(
@@ -318,131 +195,6 @@ public sealed partial class SatsaviConnection : IDisposable
                 RowCount = rowCount
             };
             table.Statistics = statistics;
-            GlobalConfig.Instance.Statistics.RecordTableStatistics(statistics);
-        }
-    }
-
-    private void LoadSchema()
-    {
-        var schemaStrings = new SchemaStringCache();
-        Schema.AddTable(new TableInfo
-        {
-            Name = "satsavi_master",
-            Schema = "main",
-            RootPage = 1,
-            Columns =
-            {
-                new ColumnInfo { Name = "type",     TypeName = "TEXT",    Index = 0 },
-                new ColumnInfo { Name = "name",     TypeName = "TEXT",    Index = 1 },
-                new ColumnInfo { Name = "tbl_name", TypeName = "TEXT",    Index = 2 },
-                new ColumnInfo { Name = "rootpage", TypeName = "INTEGER", Index = 3 },
-                new ColumnInfo { Name = "sql",      TypeName = "TEXT",    Index = 4 },
-            },
-        });
-
-        var indexRows = new List<(string Name, string Sql, int RootPage)>();
-            using var cmd = new SatsaviCommand { Connection = this, BypassOperationLease = true };
-            cmd.CommandText = "SELECT type, name, tbl_name, rootpage, sql FROM satsavi_master";
-            using var reader = cmd.ExecuteReader();
-            while (reader.Read())
-            {
-                string? type = reader.IsDBNull(0) ? null : reader.GetString(0);
-                string? name = reader.IsDBNull(1) ? null : reader.GetString(1);
-                long rootPage = reader.IsDBNull(3) ? 0 : reader.GetInt64(3);
-                string? sql = reader.IsDBNull(4) ? null : reader.GetString(4);
-
-                if (sql == null || name == null) continue;
-                if (string.Equals(type, "table", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (rootPage <= 0 || rootPage > int.MaxValue)
-                        throw new SatsaviException($"Malformed schema row for table '{name}': invalid root page {rootPage}.", ResultCode.Corrupt);
-
-                    if (Schema.FindTable(name) != null)
-                        throw new SatsaviException($"Malformed schema: duplicate table '{name}'.", ResultCode.Corrupt);
-
-                    TableInfo? ti;
-                    if (!TryParseSimpleCreateTable(
-                            sql, name, (int)rootPage, ref schemaStrings, out ti))
-                        ti = ParseCreateTable(sql, name, (int)rootPage);
-                    if (ti == null)
-                        throw new SatsaviException($"Malformed schema row for table '{name}'.", ResultCode.Corrupt);
-                    Schema.AddTable(ti);
-                }
-                else if (string.Equals(type, "index", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (rootPage < 0 || rootPage > int.MaxValue)
-                        throw new SatsaviException($"Malformed schema row for index '{name}': invalid root page {rootPage}.", ResultCode.Corrupt);
-                    indexRows.Add((name, sql, (int)rootPage));
-                }
-            }
-
-            for (int i = 0; i < indexRows.Count; i++)
-            {
-                var idx = ParseCreateIndex(indexRows[i].Sql, indexRows[i].Name, indexRows[i].RootPage);
-                if (idx == null)
-                    throw new SatsaviException($"Malformed schema row for index '{indexRows[i].Name}'.", ResultCode.Corrupt);
-                if (Schema.FindIndex(idx.Name) != null)
-                    throw new SatsaviException($"Malformed schema: duplicate index '{idx.Name}'.", ResultCode.Corrupt);
-                Schema.AddIndex(idx);
-                if (idx.RootPage > 0)
-                {
-                    // Persistent indexes are opened through native B-tree
-                    // cursors. Do not duplicate every entry during database
-                    // open; diagnostics and ANALYZE materialize on demand.
-                    idx.MarkStorageStale();
-                }
-                else if (CanRebuildSimpleIndex(idx))
-                {
-                    RebuildSimpleIndexEntries(idx);
-                }
-                else
-                {
-                    // Legacy rootpage=0 expression/partial indexes were never
-                    // persisted and remain unavailable after reopen.
-                    Schema.DropIndex(idx.Name);
-                }
-            }
-    }
-
-    private IndexInfo? ParseCreateIndex(string sql, string name, int rootPage)
-    {
-        try
-        {
-            var stmt = new Parser(sql, _stringPool, ResourceLimits).ParseOne();
-            if (stmt is not CreateIndexStmt ci) return null;
-
-            var table = Schema.FindTable(ci.Table, ci.Schema ?? "main");
-            if (table == null)
-                throw new SatsaviException($"Malformed schema row for index '{name}': table '{ci.Table}' does not exist.", ResultCode.Corrupt);
-
-            var idx = new IndexInfo
-            {
-                Name = ci.Index.Length > 0 ? ci.Index : name,
-                TableName = ci.Table,
-                TableRootPage = table.RootPage,
-                RootPage = rootPage,
-                Unique = ci.Unique,
-                WhereExpr = ci.Where,
-            };
-
-            for (int i = 0; i < ci.Columns.Count; i++)
-            {
-                var indexedColumn = ci.Columns[i];
-                bool isExpr = indexedColumn.Expr != null && indexedColumn.Expr.Kind != ExprKind.Column;
-                string colName = isExpr ? "" : (indexedColumn.Expr?.Name ?? "");
-                idx.Columns.Add(colName);
-                int colIdx = isExpr ? -1 : table.ColumnIndex(colName);
-                idx.ColumnIndexes.Add(colIdx < 0 ? 0 : colIdx);
-                idx.Descending.Add(indexedColumn.Desc);
-                idx.ColumnExprs.Add(isExpr ? indexedColumn.Expr : null);
-            }
-
-            return idx;
-        }
-        catch (Exception exception) when (exception is SatsaviParseException or
-            ArgumentException or InvalidOperationException or OverflowException)
-        {
-            return null;
         }
     }
 
@@ -459,8 +211,10 @@ public sealed partial class SatsaviConnection : IDisposable
 
     internal void AppendIndexIntegrityErrors(System.Text.StringBuilder sb)
     {
-        foreach (var idx in Schema.AllIndexes())
+        foreach (var idx in Schema.IndexesInSchema("main").ToArray())
         {
+            if (!AppendIndexOrderError(sb, idx))
+                continue;
             EnsurePersistentIndexCurrent(idx);
             if (!CanRebuildSimpleIndex(idx))
                 continue;
@@ -489,15 +243,15 @@ public sealed partial class SatsaviConnection : IDisposable
     {
         expectedCount = 0;
         missingEntry = false;
-        var table = Schema.FindTable(idx.TableName);
+        var table = Schema.TableOf(idx);
         if (table == null || idx.Columns.Count == 0)
             return false;
 
         var sql = new System.Text.StringBuilder();
         sql.Append("SELECT rowid");
         for (int i = 0; i < idx.Columns.Count; i++)
-            sql.Append(", ").Append(QuoteIdentifier(idx.Columns[i]));
-        sql.Append(" FROM ").Append(QuoteIdentifier(idx.TableName));
+            sql.Append(", ").Append(QuoteIdentifier(idx.SourceColumnName(i)!));
+        sql.Append(" FROM ").Append(QualifiedTableSql(table));
 
         var keys = new Mem[idx.Columns.Count];
         try
@@ -539,14 +293,15 @@ public sealed partial class SatsaviConnection : IDisposable
         var roots = new List<uint> { 1 };
         foreach (var table in Schema.AllTables())
         {
-            if (table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            if (!DatabaseSchema.IsMainSchema(table.Schema) ||
+                table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
                 continue;
 
             var root = (uint)table.RootPage;
             if (!roots.Contains(root))
                 roots.Add(root);
         }
-        foreach (var index in Schema.AllIndexes())
+        foreach (var index in Schema.IndexesInSchema("main"))
         {
             if (index.RootPage <= 0) continue;
             var root = (uint)index.RootPage;
@@ -566,15 +321,15 @@ public sealed partial class SatsaviConnection : IDisposable
 
     private List<IndexEntry>? BuildSimpleIndexEntries(IndexInfo idx)
     {
-        var table = Schema.FindTable(idx.TableName);
+        var table = Schema.TableOf(idx);
         if (table == null || idx.Columns.Count == 0)
             return null;
 
         var sql = new System.Text.StringBuilder();
         sql.Append("SELECT rowid");
         for (int i = 0; i < idx.Columns.Count; i++)
-            sql.Append(", ").Append(QuoteIdentifier(idx.Columns[i]));
-        sql.Append(" FROM ").Append(QuoteIdentifier(idx.TableName));
+            sql.Append(", ").Append(QuoteIdentifier(idx.SourceColumnName(i)!));
+        sql.Append(" FROM ").Append(QualifiedTableSql(table));
 
         var entries = new List<IndexEntry>();
         using var cmd = new SatsaviCommand
@@ -591,7 +346,7 @@ public sealed partial class SatsaviConnection : IDisposable
             for (int i = 0; i < keys.Length; i++)
                 keys[i] = ReadMem(reader, i + 1);
 
-            int pos = FindInsertPos(entries, keys, rowid, keys.Length);
+            int pos = FindInsertPos(idx, entries, keys, rowid, keys.Length);
             var entry = new IndexEntry(keys, rowid);
             if (pos == entries.Count)
                 entries.Add(entry);
@@ -608,7 +363,7 @@ public sealed partial class SatsaviConnection : IDisposable
         sb.Append(message);
     }
 
-    private static int FindInsertPos(List<IndexEntry> entries, Mem[] keys, long rowid, int nSearch)
+    private static int FindInsertPos(IndexInfo index, List<IndexEntry> entries, Mem[] keys, long rowid, int nSearch)
     {
         int lo = 0;
         int hi = entries.Count;
@@ -616,7 +371,7 @@ public sealed partial class SatsaviConnection : IDisposable
         {
             int mid = (lo + hi) >> 1;
             var entry = entries[mid];
-            int cmp = IndexInfo.CompareKeys(entry.Keys, keys, nSearch);
+            int cmp = index.CompareKeys(entry.Keys, keys, nSearch);
             if (cmp < 0 || (cmp == 0 && entry.Rowid < rowid))
                 lo = mid + 1;
             else
@@ -631,7 +386,7 @@ public sealed partial class SatsaviConnection : IDisposable
             return false;
 
         for (int i = 0; i < idx.ColumnExprs.Count; i++)
-            if (idx.ColumnExprs[i] != null)
+            if (idx.SourceColumnName(i) == null)
                 return false;
 
         return true;
@@ -670,101 +425,8 @@ public sealed partial class SatsaviConnection : IDisposable
     private static string QuoteIdentifier(string name)
         => "\"" + name.Replace("\"", "\"\"") + "\"";
 
-    private TableInfo? ParseCreateTable(string sql, string name, int rootPage)
-    {
-        try
-        {
-            var stmt = new Parser(sql, _stringPool, ResourceLimits).ParseOne();
-            if (stmt is not CreateTableStmt ct) return null;
-
-            var ti = new TableInfo
-            {
-                Name = ct.Table.Length > 0 ? ct.Table : name,
-                Schema = ct.Schema ?? "main",
-                RootPage = rootPage,
-                IsView = ct.IsView,
-                ViewSql = ct.IsView && ct.AsSelect != null
-                    ? StatementSerializer.SelectToSql(ct.AsSelect)
-                    : null,
-                WithoutRowid = ct.WithoutRowId,
-                IsStrict = ct.Strict,
-            };
-            for (int i = 0; i < ct.Columns.Count; i++)
-            {
-                var col = ct.Columns[i];
-                ti.Columns.Add(new ColumnInfo
-                {
-                    Name = col.Name,
-                    TypeName = col.TypeName ?? "TEXT",
-                    Index = i,
-                    NotNull = col.NotNull,
-                    PrimaryKey = col.PrimaryKey,
-                    Collation = col.Collation,
-                    GeneratedExpr = col.GeneratedExpr,
-                    IsStored = col.IsStored,
-                    IsGenerated = col.IsGenerated,
-                    DefaultExpr = col.DefaultExpr,
-                });
-                if (col.PrimaryKey && ti.PkColumnIndex < 0)
-                    ti.PkColumnIndex = i;
-                if (col.CheckExpr != null)
-                    ti.CheckExprs.Add(col.CheckExpr);
-                if (col.FkTable != null)
-                {
-                    ti.ForeignKeys.Add(new ForeignKeyInfo
-                    {
-                        LocalColIndex = i,
-                        ParentTable = col.FkTable,
-                        ParentColName = col.FkColumn,
-                        OnDelete = col.FkOnDelete,
-                        OnUpdate = col.FkOnUpdate,
-                        Deferrable = col.FkDeferrable,
-                        InitiallyDeferred = col.FkInitiallyDeferred,
-                    });
-                }
-            }
-
-            foreach (var constraint in ct.Constraints)
-            {
-                if (constraint.Type == TableConstraint.Kind.PrimaryKey &&
-                    ti.PkColumnIndex < 0 && constraint.Columns.Count > 0)
-                {
-                    ti.PkColumnIndex = ti.ColumnIndex(constraint.Columns[0]);
-                }
-                else if (constraint.Type == TableConstraint.Kind.Check &&
-                    constraint.CheckExpr != null)
-                {
-                    ti.CheckExprs.Add(constraint.CheckExpr);
-                }
-                else if (constraint.Type == TableConstraint.Kind.ForeignKey &&
-                    constraint.FkTable != null)
-                {
-                    for (int i = 0; i < constraint.Columns.Count; i++)
-                    {
-                        ti.ForeignKeys.Add(new ForeignKeyInfo
-                        {
-                            LocalColIndex = ti.ColumnIndex(constraint.Columns[i]),
-                            ParentTable = constraint.FkTable,
-                            ParentColName = constraint.FkColumns != null &&
-                                i < constraint.FkColumns.Count
-                                    ? constraint.FkColumns[i]
-                                    : null,
-                            OnDelete = constraint.FkOnDelete,
-                            OnUpdate = constraint.FkOnUpdate,
-                            Deferrable = constraint.FkDeferrable,
-                            InitiallyDeferred = constraint.FkInitiallyDeferred,
-                        });
-                    }
-                }
-            }
-            return ti;
-        }
-        catch (Exception exception) when (exception is SatsaviParseException or
-            ArgumentException or InvalidOperationException or OverflowException)
-        {
-            return null;
-        }
-    }
+    private static string QualifiedTableSql(TableInfo table)
+        => QuoteIdentifier(table.Schema) + "." + QuoteIdentifier(table.Name);
 
     private static bool TryParseSimpleCreateTable(
         string sql,
@@ -849,11 +511,6 @@ public sealed partial class SatsaviConnection : IDisposable
         return true;
     }
 
-    /// <summary>
-    /// Shares the small set of column names and type names that commonly repeat
-    /// while one schema is loaded. The cache is deliberately local to an open so
-    /// arbitrary user identifiers are not retained process-wide.
-    /// </summary>
     private struct SchemaStringCache
     {
         private string? _first;
@@ -934,8 +591,6 @@ public sealed partial class SatsaviConnection : IDisposable
                 notNull = true;
                 tail = tail["NOT NULL".Length..].TrimStart();
             }
-            else if (tail.StartsWith("UNIQUE", StringComparison.OrdinalIgnoreCase))
-                tail = tail["UNIQUE".Length..].TrimStart();
             else
                 return false;
         }
@@ -944,7 +599,7 @@ public sealed partial class SatsaviConnection : IDisposable
 
     internal bool TryGetCachedFtsMatch(string tableName, string query, out HashSet<long>? matches)
     {
-        if (string.Equals(LastFtsMatchTable, tableName, StringComparison.OrdinalIgnoreCase) &&
+        if (SqlIdentifier.Equals(LastFtsMatchTable, tableName) &&
             string.Equals(LastFtsQuery, query, StringComparison.Ordinal))
         {
             matches = LastFtsMatchRows;
@@ -973,7 +628,7 @@ public sealed partial class SatsaviConnection : IDisposable
     internal bool TryGetCachedFtsMatch(
         string tableName, ReadOnlySpan<byte> query, out HashSet<long>? matches)
     {
-        if (string.Equals(LastFtsMatchTable, tableName, StringComparison.OrdinalIgnoreCase) &&
+        if (SqlIdentifier.Equals(LastFtsMatchTable, tableName) &&
             _lastFtsQueryUtf8 != null &&
             query.SequenceEqual(_lastFtsQueryUtf8))
         {
@@ -1028,8 +683,14 @@ public sealed partial class SatsaviConnection : IDisposable
         catch (System.Text.Json.JsonException)
         {
             document = null;
-            return false;
         }
+
+        if (!SatsaviDB.Functions.Json5Text.TryConvert(text, out string converted))
+            return false;
+        document = System.Text.Json.JsonDocument.Parse(converted);
+        _lastJsonText = text;
+        _lastJsonDocument = document;
+        return true;
     }
 
     internal bool TryGetCachedJsonDocument(
@@ -1067,37 +728,61 @@ public sealed partial class SatsaviConnection : IDisposable
         catch (System.Text.Json.JsonException)
         {
             document = null;
+        }
+
+        if (!SatsaviDB.Functions.Json5Text.TryConvert(utf8, out byte[] converted))
+        {
+            _lastJsonUtf8Length = 0;
             return false;
         }
+
+        document = System.Text.Json.JsonDocument.Parse(converted);
+        _lastJsonDocument = document;
+        return true;
     }
 
-    internal void EnterOperation()
+    internal int EnterOperation()
     {
-        if (Interlocked.CompareExchange(ref _activeOperation, 1, 0) != 0)
+        int lease = NextOperationLease();
+        if (Interlocked.CompareExchange(ref _activeOperation, lease, 0) != 0)
             throw new InvalidOperationException(
                 "Concurrent operations on one SatsaviConnection are not supported. Use a separate connection per concurrent operation.");
         try
         {
-            // SatsaviResourceLimits validates every mutation in its setters.
-            // Rechecking all SQL limits here adds work to every prepared step
-            // without protecting an additional state transition.
             _executionMemory.BeginQuery();
         }
         catch
         {
-            Volatile.Write(ref _activeOperation, 0);
+            Interlocked.CompareExchange(ref _activeOperation, 0, lease);
             throw;
         }
+        return lease;
     }
 
-    internal void ExitOperation()
+    internal void ExitOperation(int lease)
     {
+        if (lease == 0 || Volatile.Read(ref _activeOperation) != lease)
+            return;
+        if (!InExplicitTransaction)
+        {
+            _btree?.ReleaseIdleReadSnapshot();
+            EndAttachedAutocommitState();
+        }
         _executionMemory.EndQuery();
-        Volatile.Write(ref _activeOperation, 0);
+        Interlocked.CompareExchange(ref _activeOperation, 0, lease);
     }
+
+    private int NextOperationLease()
+    {
+        int lease;
+        do
+        {
+            lease = Interlocked.Increment(ref _operationLeaseSequence);
+        } while (lease == 0);
+        return lease;
+    }
+
     internal ExecutionMemoryBudget ExecutionMemory => _executionMemory;
-    internal long DataChangeVersion => _dataChangeVersion;
-    internal void NoteDataChange() => _dataChangeVersion++;
     internal long StorageCacheClearCount => _btree?.CacheClearCount ?? 0;
     internal bool TryTakeCachedNextRowid(uint rootPage, out long rowid)
     {
@@ -1122,27 +807,18 @@ public sealed partial class SatsaviConnection : IDisposable
         _nextRowidCache.Remove(rootPage);
     }
 
-    /// <summary>
-    /// Executes the non query operation.
-    /// </summary>
     public int ExecuteNonQuery(string sql)
     {
         using var cmd = CreateCommand(sql);
         return cmd.ExecuteNonQuery();
     }
 
-    /// <summary>
-    /// Executes the scalar operation.
-    /// </summary>
     public object? ExecuteScalar(string sql)
     {
         using var cmd = CreateCommand(sql);
         return cmd.ExecuteScalar();
     }
 
-    /// <summary>
-    /// Executes the query operation.
-    /// </summary>
     public List<Dictionary<string, object?>> ExecuteQuery(string sql)
     {
         using var cmd = CreateCommand(sql);
@@ -1153,14 +829,6 @@ public sealed partial class SatsaviConnection : IDisposable
         return results;
     }
 
-    /// <summary>
-    /// Performs the backup database operation.
-    /// </summary>
-    /// <remarks>
-    /// The copy is staged and atomically replaces an existing backup file only
-    /// after successful completion. Cancellation is cooperative and never
-    /// publishes the staging file.
-    /// </remarks>
     public void BackupDatabase(
         string destinationPath,
         IProgress<SatsaviBackupProgress>? progress = null,
@@ -1177,7 +845,7 @@ public sealed partial class SatsaviConnection : IDisposable
         Directory.CreateDirectory(directory);
         string staged = Path.Combine(directory,
             $".{Path.GetFileName(fullPath)}.backup-{Guid.NewGuid():N}.tmp");
-        EnterOperation();
+        int lease = EnterOperation();
         try
         {
             var rc = _btree?.BackupTo(staged, progress, cancellationToken) ?? ResultCode.Misuse;
@@ -1188,19 +856,14 @@ public sealed partial class SatsaviConnection : IDisposable
         }
         finally
         {
-            ExitOperation();
+            ExitOperation(lease);
             DeleteRestoreArtifacts(staged);
         }
     }
 
-    /// <summary>
-    /// Gets storage metrics.
-    /// </summary>
     public SatsaviStorageMetrics GetStorageMetrics()
     {
         EnsureOpen();
-        // Refresh this connection's stable pager so WAL counters describe the
-        // currently published head rather than its last statement snapshot.
         _btree?.RefreshReadSnapshot();
         var pager = _btree?.Bt?.Pager;
         var storage = pager?.OperationalMetrics() ?? default;
@@ -1252,14 +915,6 @@ public sealed partial class SatsaviConnection : IDisposable
         };
     }
 
-    /// <summary>
-    /// Performs the checkpoint operation.
-    /// </summary>
-    /// <remarks>
-    /// Cancellation is observed before and after the synchronous storage
-    /// checkpoint; it does not interrupt a checkpoint already inside the VFS.
-    /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="mode"/> is not supported.</exception>
     public SatsaviCheckpointResult Checkpoint(
         SatsaviCheckpointMode mode = SatsaviCheckpointMode.Passive,
         IProgress<SatsaviCheckpointProgress>? progress = null,
@@ -1269,7 +924,7 @@ public sealed partial class SatsaviConnection : IDisposable
         if ((uint)mode > (uint)SatsaviCheckpointMode.Truncate)
             throw new ArgumentOutOfRangeException(
                 nameof(mode), mode, "Unsupported checkpoint mode.");
-        EnterOperation();
+        int lease = EnterOperation();
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1309,13 +964,10 @@ public sealed partial class SatsaviConnection : IDisposable
         }
         finally
         {
-            ExitOperation();
+            ExitOperation(lease);
         }
     }
 
-    /// <summary>
-    /// Gets health snapshot.
-    /// </summary>
     public SatsaviDatabaseHealth GetHealthSnapshot()
     {
         var metrics = GetStorageMetrics();
@@ -1364,17 +1016,9 @@ public sealed partial class SatsaviConnection : IDisposable
         }
         catch
         {
-            // Observability hooks must never alter database behavior.
         }
     }
 
-    /// <summary>
-    /// Performs the restore database operation.
-    /// </summary>
-    /// <remarks>
-    /// Restore publishes only a validated staging copy and never overwrites an
-    /// existing destination. Cancellation removes unpublished staging files.
-    /// </remarks>
     public static void RestoreDatabase(
         string backupPath,
         string destinationPath,
@@ -1504,32 +1148,53 @@ public sealed partial class SatsaviConnection : IDisposable
 
     internal void AttachDatabase(string filename, string schemaName)
     {
-        if (_attached.ContainsKey(schemaName))
-            throw new InvalidOperationException($"Schema '{schemaName}' is already attached.");
-        if (_attached.Count >= ResourceLimits.MaxAttached)
+        if (FindAttachedDatabase(schemaName) != null ||
+            SqlIdentifier.Equals(schemaName, "main") ||
+            SqlIdentifier.Equals(schemaName, "temp"))
+            throw new SatsaviException($"database {schemaName} is already in use", ResultCode.Error);
+        if (AttachedDatabaseCount() >= ResourceLimits.MaxAttached)
             throw new SatsaviException(
-                $"Cannot attach more than {ResourceLimits.MaxAttached} databases.", ResultCode.TooBig);
+                $"too many attached databases - max {ResourceLimits.MaxAttached}", ResultCode.TooBig);
 
-        var attached = new SatsaviConnection(
-            string.IsNullOrEmpty(filename) || filename == ":memory:"
-                ? ""
-                : $"Data Source={filename}");
-        attached.Open();
-        _attached[schemaName] = attached;
-
-        foreach (var tbl in attached.Schema.AllTables())
-            Schema.AddTableWithSchema(tbl, schemaName);
+        bool memory = string.IsNullOrEmpty(filename) || filename == ":memory:";
+        string file = memory ? "" : Path.GetFullPath(filename);
+        var storage = new SatsaviConnection(memory ? ":memory:" : $"Data Source={file}")
+        {
+            BusyTimeout = _busyTimeout,
+            StorageOnly = true,
+        };
+        storage.Open();
+        if (!memory)
+            file = CanonicalFilePath.Resolve(file);
+        var database = new AttachedDatabase(schemaName, file, storage);
+        AddAttachedDatabase(database);
+        Schema.RegisterSchema(schemaName, file);
+        try
+        {
+            LoadAttachedSchema(database);
+        }
+        catch
+        {
+            Schema.UnregisterSchema(schemaName);
+            _attachedDatabaseList?.Remove(database);
+            storage.Dispose();
+            throw;
+        }
+        ClearQueryPlanCache();
     }
-
-    internal BTree? GetAttachedBtree(string schemaName)
-        => _attached.TryGetValue(schemaName, out var conn) ? conn._btree : null;
 
     internal void DetachDatabase(string schemaName)
     {
-        if (!_attached.TryGetValue(schemaName, out var attached))
-            throw new InvalidOperationException($"No attached database with schema name '{schemaName}'.");
-        Schema.RemoveSchemaPrefix(schemaName);
-        _attached.Remove(schemaName);
-        attached.Dispose();
+        if (DatabaseSchema.IsMainSchema(schemaName) ||
+            (DdlCompiler.IsTempSchema(schemaName) && FindAttachedDatabase(schemaName) != null))
+            throw new SatsaviException($"cannot detach database {schemaName}", ResultCode.Error);
+        AttachedDatabase database = FindAttachedDatabase(schemaName) ??
+            throw new SatsaviException($"no such database: {schemaName}", ResultCode.Error);
+        if (database.Btree.TxnState() != (int)TransactionStatePublic.None)
+            throw new SatsaviException($"database {schemaName} is locked", ResultCode.Error);
+        Schema.UnregisterSchema(database.Name);
+        _attachedDatabaseList?.Remove(database);
+        ClearQueryPlanCache();
+        database.Storage.Dispose();
     }
 }

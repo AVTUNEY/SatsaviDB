@@ -72,9 +72,6 @@ public sealed class PageCacheLifecycleTests
         warmup.BtPageHelper = new MemPage();
         cache.Release(warmup);
 
-        // Exercise the actual eviction path before measuring. In particular, this
-        // keeps first-use Dictionary.Remove and tiered-JIT/OSR setup out of the
-        // steady-state allocation window on non-Windows runtimes.
         for (uint pageNumber = 2; pageNumber <= 10_001; pageNumber++)
         {
             PgHdr page = cache.Fetch(pageNumber, create: true)!;

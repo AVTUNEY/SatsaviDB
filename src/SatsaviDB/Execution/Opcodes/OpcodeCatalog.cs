@@ -32,10 +32,6 @@ internal readonly record struct OpcodeMetadata(
     internal bool Supported => (Traits & OpcodeTraits.Unsupported) == 0;
 }
 
-/// <summary>
-/// Single source of runtime metadata for every VDBE opcode. Dispatch stays in
-/// the executor switch; validation and diagnostics consume this catalog.
-/// </summary>
 internal static class OpcodeCatalog
 {
     private static readonly OpcodeMetadata?[] s_byValue = Build();
@@ -103,7 +99,8 @@ internal static class OpcodeCatalog
             traits |= OpcodeTraits.DeclaresCursor;
 
         if (opcode is Opcode.FkCheck2 or Opcode.FtsInsert or Opcode.FtsDelete or
-            Opcode.RTreeInsert or Opcode.RTreeDelete or Opcode.RTreeScan)
+            Opcode.RTreeInsert or Opcode.RTreeDelete or Opcode.RTreeScan or
+            Opcode.GetUnmatchedOuterRow)
             traits |= OpcodeTraits.Unsupported;
         return traits;
     }

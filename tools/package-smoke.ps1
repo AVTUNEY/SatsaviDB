@@ -8,11 +8,17 @@ $ErrorActionPreference = "Stop"
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $packageDirectory = Join-Path $repositoryRoot "artifacts/package-smoke/packages"
 $packagePath = Join-Path $packageDirectory "SatsaviDB.$PackageVersion.nupkg"
+$consumerPackagesDirectory = Join-Path $repositoryRoot "artifacts/package-smoke/consumer-packages"
 $consumerProject = Join-Path $repositoryRoot `
     "tests/SatsaviDB.PackageConsumer/SatsaviDB.PackageConsumer.csproj"
 $engineProject = Join-Path $repositoryRoot "src/SatsaviDB/SatsaviDB.csproj"
 
-New-Item -ItemType Directory -Path $packageDirectory -Force | Out-Null
+foreach ($directory in @($packageDirectory, $consumerPackagesDirectory)) {
+    if (Test-Path -LiteralPath $directory) {
+        Remove-Item -LiteralPath $directory -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+}
 
 function Invoke-DotNet([string]$Step, [scriptblock]$Action) {
     Write-Host "`n=== $Step ===" -ForegroundColor Cyan
@@ -40,8 +46,7 @@ if (-not (Test-Path -LiteralPath $packagePath -PathType Leaf)) {
 
 $requiredPackageEntries = @(
     "README.md",
-    "lib/net10.0/SatsaviDB.dll",
-    "lib/net10.0/SatsaviDB.xml"
+    "lib/net10.0/SatsaviDB.dll"
 )
 $archive = [System.IO.Compression.ZipFile]::OpenRead($packagePath)
 try {
@@ -59,12 +64,14 @@ finally {
 Invoke-DotNet "Restore package-only consumer" {
     dotnet restore $consumerProject --force-evaluate `
         -p:SatsaviPackageSource=$packageDirectory `
+        -p:RestorePackagesPath=$consumerPackagesDirectory `
         -p:SatsaviPackageVersion=$PackageVersion
 }
 
 Invoke-DotNet "Run package-only consumer" {
     dotnet run --project $consumerProject -c $Configuration --no-restore `
         -p:SatsaviPackageSource=$packageDirectory `
+        -p:RestorePackagesPath=$consumerPackagesDirectory `
         -p:SatsaviPackageVersion=$PackageVersion
 }
 

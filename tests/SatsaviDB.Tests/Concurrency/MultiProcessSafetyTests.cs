@@ -72,6 +72,66 @@ public sealed class MultiProcessSafetyTests : IDisposable
     }
 
     [Fact]
+    public void LeavingWal_WhileSecondProcessHasConnection_FailsBusyAndKeepsWal()
+    {
+        using (var setup = DbHelper.OpenFile(_dbPath))
+        {
+            Assert.Equal("wal", DbHelper.Scalar(setup, "PRAGMA journal_mode=wal"));
+        }
+
+        var readyPath = Path.Combine(_tempDir, "wal-hold-ready.txt");
+        var stopPath = Path.Combine(_tempDir, "wal-hold-stop.txt");
+        using var child = StartProbe("hold", _dbPath, readyPath, stopPath);
+        using var owner = DbHelper.OpenFile(_dbPath);
+        owner.BusyTimeout = 0;
+
+        try
+        {
+            WaitForFile(readyPath, child);
+            DbHelper.Exec(owner, "INSERT INTO items VALUES (2, 'two')");
+
+            var error = Assert.Throws<SatsaviException>(() => DbHelper.Exec(owner, "PRAGMA journal_mode=delete"));
+            Assert.Equal(ResultCode.Busy, error.ResultCode);
+            Assert.True(File.Exists(_dbPath + "-wal"));
+            Assert.Equal("wal", DbHelper.Scalar(owner, "PRAGMA journal_mode"));
+        }
+        finally
+        {
+            File.WriteAllText(stopPath, "stop");
+            if (!child.WaitForExit(5000))
+                child.Kill(entireProcessTree: true);
+        }
+
+        Assert.Equal("delete", DbHelper.Scalar(owner, "PRAGMA journal_mode=delete"));
+        Assert.False(File.Exists(_dbPath + "-wal"));
+        Assert.Equal("two", DbHelper.Scalar(owner, "SELECT value FROM items WHERE id = 2"));
+    }
+
+    [Fact]
+    public void RollbackMode_SecondProcessDdlAndUpdates_AreVisibleToOpenConnection()
+    {
+        using var owner = DbHelper.OpenFile(_dbPath);
+        Assert.Equal("delete", DbHelper.Scalar(owner, "PRAGMA journal_mode"));
+        Assert.Equal("one", DbHelper.Scalar(owner, "SELECT value FROM items WHERE id = 1"));
+
+        int exitCode = RunProbe("exec", _dbPath,
+            "CREATE TABLE extra(x)",
+            "INSERT INTO extra VALUES (5)",
+            "UPDATE items SET value = 'uno' WHERE id = 1");
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("5", DbHelper.Scalar(owner, "SELECT x FROM extra"));
+        Assert.Equal("uno", DbHelper.Scalar(owner, "SELECT value FROM items WHERE id = 1"));
+        DbHelper.Exec(owner, "CREATE TABLE IF NOT EXISTS extra(x)");
+        DbHelper.Exec(owner, "INSERT INTO extra VALUES (6)");
+
+        Assert.Equal(0, RunProbe("exec", _dbPath, "INSERT INTO extra VALUES (7)"));
+        Assert.Equal("18", DbHelper.Scalar(owner, "SELECT sum(x) FROM extra"));
+        Assert.Equal("ok", DbHelper.Scalar(owner, "PRAGMA integrity_check"));
+        Assert.Equal("2", DbHelper.Scalar(owner, "SELECT count(*) FROM satsavi_master"));
+    }
+
+    [Fact]
     public void SecondProcessWriter_BlocksCurrentProcessWriter_ButAllowsReader()
     {
         var readyPath = Path.Combine(_tempDir, "writer-ready.txt");

@@ -25,12 +25,12 @@ internal sealed class GroupCommitCoordinator
         int maxBatchSize)
         => Commit((freezeWriters, synchronizeAndPromote),
             static state => state.freezeWriters(),
-            static state => state.synchronizeAndPromote(),
+            static (state, _) => state.synchronizeAndPromote(),
             collectionWindowMilliseconds, maxBatchSize);
 
     internal ResultCode Commit<TState>(TState state,
         Func<TState, IDisposable> freezeWriters,
-        Func<TState, ResultCode> synchronizeAndPromote,
+        Func<TState, IDisposable, ResultCode> synchronizeAndPromote,
         int collectionWindowMilliseconds, int maxBatchSize,
         int adaptiveCollectionWindowMicroseconds = 0)
     {
@@ -71,8 +71,6 @@ internal sealed class GroupCommitCoordinator
             Exception? fatal = null;
             try
             {
-                // Re-enter writer admission only after queued writers have had
-                // the opportunity to stage and join this batch.
                 using var freeze = freezeWriters(state);
                 lock (_gate)
                 {
@@ -82,7 +80,7 @@ internal sealed class GroupCommitCoordinator
                 long barrierStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    result = synchronizeAndPromote(state);
+                    result = synchronizeAndPromote(state, freeze);
                 }
                 finally
                 {

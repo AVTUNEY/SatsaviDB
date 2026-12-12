@@ -1,10 +1,17 @@
+using SatsaviDB.Infrastructure.Common;
+
 namespace SatsaviDB.Compiler;
+
+internal readonly record struct FtsPhraseInstance(int Phrase, int Column, int Token, int Length);
+
+internal readonly record struct FtsToken(int Start, int End, string Stem);
 
 internal class FtsIndex
 {
     public List<string> ContentColumns = new();
+    public string? ContentTable;
     public Dictionary<string, SortedSet<long>> Inverted =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(SqlIdentifier.Comparer);
     public Dictionary<long, string[]> Docs = new();
     private readonly Dictionary<long, string[][]> _docTokens = new();
     private readonly Dictionary<long, Dictionary<string, int>> _docTermFrequencies = new();
@@ -16,7 +23,7 @@ internal class FtsIndex
     private List<(string term, long doc, long cnt)>? _sortedVocabCache;
     private int _vocabCacheVersion = -1;
     private readonly Dictionary<string, string[]> _matchingTokenCache =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(SqlIdentifier.Comparer);
     private int _matchingTokenCacheVersion = -1;
 
     public List<(string term, long doc, long cnt)> GetSortedVocab()
@@ -39,7 +46,7 @@ internal class FtsIndex
         Docs[rowid] = vals;
         if (rowid > MaxRowid) MaxRowid = rowid;
         var tokenizedCols = new string[vals.Length][];
-        var termFrequencies = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var termFrequencies = new Dictionary<string, int>(SqlIdentifier.Comparer);
         int tokCount = 0;
         for (int i = 0; i < vals.Length; i++)
         {
@@ -149,7 +156,7 @@ internal class FtsIndex
     {
         var result = new List<(int col, int start, int end)>(16);
         if (!Docs.TryGetValue(rowid, out var vals)) return result;
-        var termSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var termSet = new HashSet<string>(SqlIdentifier.Comparer);
         foreach (var qt in queryTerms)
             foreach (var t in MatchingTokens(qt)) termSet.Add(t);
 
@@ -179,6 +186,87 @@ internal class FtsIndex
         return result;
     }
 
+    public List<FtsPhraseInstance> FindPhraseInstances(long rowid, string query)
+    {
+        var instances = new List<FtsPhraseInstance>();
+        if (!Docs.TryGetValue(rowid, out var values))
+            return instances;
+        var phrases = new List<(string[] Terms, bool Stemmed, HashSet<int>? Columns)>();
+        CollectPhrases(ParseQuery(query), phrases);
+        for (int column = 1; column < values.Length; column++)
+        {
+            var tokens = TokenizeWithOffsets(values[column]);
+            for (int phrase = 0; phrase < phrases.Count; phrase++)
+            {
+                var (terms, stemmed, columns) = phrases[phrase];
+                if (terms.Length == 0 || (columns != null && !columns.Contains(column)))
+                    continue;
+                for (int start = 0; start + terms.Length <= tokens.Count; start++)
+                {
+                    bool matched = true;
+                    for (int k = 0; k < terms.Length && matched; k++)
+                        matched = TokenMatchesTerm(tokens[start + k].Stem, terms[k], stemmed);
+                    if (matched)
+                        instances.Add(new FtsPhraseInstance(phrase, column, start, terms.Length));
+                }
+            }
+        }
+
+        instances.Sort(static (a, b) => a.Column != b.Column ? a.Column.CompareTo(b.Column) : a.Token.CompareTo(b.Token));
+        return instances;
+    }
+
+    public static List<FtsToken> TokenizeWithOffsets(string? text)
+    {
+        var tokens = new List<FtsToken>();
+        if (string.IsNullOrEmpty(text))
+            return tokens;
+        int start = -1;
+        for (int i = 0; i <= text.Length; i++)
+        {
+            bool isWordChar = i < text.Length && (char.IsLetterOrDigit(text[i]) || text[i] == '_');
+            if (isWordChar && start < 0)
+            {
+                start = i;
+            }
+            else if (!isWordChar && start >= 0)
+            {
+                tokens.Add(new FtsToken(start, i, PorterStem(text[start..i].ToLowerInvariant())));
+                start = -1;
+            }
+        }
+
+        return tokens;
+    }
+
+    private static bool TokenMatchesTerm(string stem, string term, bool stemmed)
+    {
+        if (stemmed)
+            return string.Equals(stem, term, StringComparison.Ordinal);
+        if (term.EndsWith("*", StringComparison.Ordinal))
+            return stem.StartsWith(PorterStem(term[..^1].ToLowerInvariant()), StringComparison.Ordinal);
+        return string.Equals(stem, PorterStem(term.ToLowerInvariant()), StringComparison.Ordinal);
+    }
+
+    private static void CollectPhrases(QueryNode? node, List<(string[] Terms, bool Stemmed, HashSet<int>? Columns)> phrases)
+    {
+        if (node == null)
+            return;
+        if (node.Kind == QueryNodeKind.Term)
+        {
+            phrases.Add((new[] { node.Term! }, false, node.Columns));
+            return;
+        }
+        if (node.Kind == QueryNodeKind.Phrase)
+        {
+            phrases.Add((node.PhraseTerms!.ToArray(), true, node.Columns));
+            return;
+        }
+        CollectPhrases(node.Left, phrases);
+        if (node.Kind != QueryNodeKind.Not)
+            CollectPhrases(node.Right, phrases);
+    }
+
     public List<string> ParseQueryTerms(string query)
     {
         var terms = new List<string>();
@@ -192,8 +280,8 @@ internal class FtsIndex
         if (node == null) return;
         if (node.Kind == QueryNodeKind.Term) { terms.Add(node.Term!); return; }
         CollectTerms(node.Left, terms);
-        CollectTerms(node.Right, terms);
-        if (node.Kind == QueryNodeKind.Not) CollectTerms(node.Right, terms);
+        if (node.Kind != QueryNodeKind.Not)
+            CollectTerms(node.Right, terms);
     }
 
     private IReadOnlyList<string> MatchingTokens(string term)
@@ -233,12 +321,25 @@ internal class FtsIndex
                 {
                     var result = new HashSet<long>();
                     foreach (var tok in MatchingTokens(node.Term!))
-                        if (Inverted.TryGetValue(tok, out var set))
+                    {
+                        if (!Inverted.TryGetValue(tok, out var set))
+                            continue;
+                        if (node.Columns == null)
+                        {
                             result.UnionWith(set);
+                            continue;
+                        }
+
+                        foreach (long rowid in set)
+                        {
+                            if (DocumentHasTokenInColumns(rowid, tok, node.Columns))
+                                result.Add(rowid);
+                        }
+                    }
                     return result;
                 }
             case QueryNodeKind.Phrase:
-                return EvalPhrase(node.PhraseTerms!);
+                return EvalPhrase(node.PhraseTerms!, node.Columns);
             case QueryNodeKind.And:
                 {
                     var left = EvalQuery(node.Left!);
@@ -253,10 +354,9 @@ internal class FtsIndex
                 }
             case QueryNodeKind.Not:
                 {
-                    var all = new HashSet<long>(Docs.Keys);
-                    all.ExceptWith(EvalQuery(node.Right!));
-                    var left = EvalQuery(node.Left!);
-                    left.IntersectWith(all);
+                    var left = node.Left == null ? new HashSet<long>(Docs.Keys) : EvalQuery(node.Left);
+                    if (node.Right != null)
+                        left.ExceptWith(EvalQuery(node.Right));
                     return left;
                 }
             default:
@@ -264,7 +364,25 @@ internal class FtsIndex
         }
     }
 
-    private HashSet<long> EvalPhrase(List<string> terms)
+    private bool DocumentHasTokenInColumns(long rowid, string token, HashSet<int> columns)
+    {
+        if (!_docTokens.TryGetValue(rowid, out var tokenizedVals))
+            return false;
+        foreach (int column in columns)
+        {
+            if (column >= tokenizedVals.Length || tokenizedVals[column] == null)
+                continue;
+            foreach (string candidate in tokenizedVals[column])
+            {
+                if (SqlIdentifier.Equals(candidate, token))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private HashSet<long> EvalPhrase(List<string> terms, HashSet<int>? columns)
     {
         var phraseTerms = new List<string>(terms.Count);
         HashSet<long>? candidates = null;
@@ -286,14 +404,15 @@ internal class FtsIndex
         foreach (var rowid in candidates)
         {
             if (!_docTokens.TryGetValue(rowid, out var tokenizedVals)) continue;
-            foreach (var tokens in tokenizedVals)
+            for (int column = 0; column < tokenizedVals.Length; column++)
             {
-                if (tokens == null || tokens.Length == 0) continue;
+                var tokens = tokenizedVals[column];
+                if (tokens == null || tokens.Length == 0 || (columns != null && !columns.Contains(column))) continue;
                 for (int i = 0; i <= tokens.Length - phraseTerms.Count; i++)
                 {
                     bool match = true;
                     for (int j = 0; j < phraseTerms.Count; j++)
-                        if (!string.Equals(tokens[i + j], phraseTerms[j], StringComparison.OrdinalIgnoreCase))
+                        if (!SqlIdentifier.Equals(tokens[i + j], phraseTerms[j]))
                         { match = false; break; }
                     if (match) { result.Add(rowid); goto nextDoc; }
                 }
@@ -329,6 +448,7 @@ internal class FtsIndex
         public string? Term;
         public List<string>? PhraseTerms;
         public QueryNode? Left, Right;
+        public HashSet<int>? Columns;
     }
 
     private QueryNode? ParseQuery(string query)
@@ -341,7 +461,7 @@ internal class FtsIndex
     private QueryNode? ParseOr(List<string> toks, ref int pos)
     {
         var left = ParseAnd(toks, ref pos);
-        while (pos < toks.Count && string.Equals(toks[pos], "OR", StringComparison.OrdinalIgnoreCase))
+        while (pos < toks.Count && SqlIdentifier.Equals(toks[pos], "OR"))
         {
             pos++;
             var right = ParseAnd(toks, ref pos);
@@ -352,49 +472,57 @@ internal class FtsIndex
 
     private QueryNode? ParseAnd(List<string> toks, ref int pos)
     {
-        var left = ParseNot(toks, ref pos);
+        var left = ParseExclusion(null, toks, ref pos);
         while (pos < toks.Count &&
-               !string.Equals(toks[pos], "OR", StringComparison.OrdinalIgnoreCase) &&
+               !SqlIdentifier.Equals(toks[pos], "OR") &&
                toks[pos] != ")")
         {
-            if (string.Equals(toks[pos], "AND", StringComparison.OrdinalIgnoreCase)) pos++;
+            if (toks[pos] == "-" && !IsColumnFilterAt(toks, pos + 1))
+            {
+                left = ParseExclusion(left, toks, ref pos);
+                continue;
+            }
+            if (SqlIdentifier.Equals(toks[pos], "AND")) pos++;
             var right = ParseNot(toks, ref pos);
             if (right == null) break;
-            left = new QueryNode { Kind = QueryNodeKind.And, Left = left, Right = right };
+            left = left == null ? right : new QueryNode { Kind = QueryNodeKind.And, Left = left, Right = right };
         }
         return left;
     }
 
+    private QueryNode? ParseExclusion(QueryNode? left, List<string> toks, ref int pos)
+    {
+        if (pos >= toks.Count || toks[pos] != "-" || IsColumnFilterAt(toks, pos + 1))
+            return left ?? ParseNot(toks, ref pos);
+        pos++;
+        var excluded = ParseAtom(toks, ref pos);
+        return new QueryNode { Kind = QueryNodeKind.Not, Left = left, Right = excluded };
+    }
+
     private QueryNode? ParseNot(List<string> toks, ref int pos)
     {
-        if (pos < toks.Count && string.Equals(toks[pos], "NOT", StringComparison.OrdinalIgnoreCase))
+        if (pos < toks.Count && SqlIdentifier.Equals(toks[pos], "NOT"))
+            throw new SatsaviException("fts5: syntax error near \"NOT\"");
+
+        var left = ParseAtom(toks, ref pos);
+        while (pos < toks.Count && SqlIdentifier.Equals(toks[pos], "NOT"))
         {
             pos++;
-            var sub = ParseAtom(toks, ref pos);
-            return new QueryNode
-            {
-                Kind = QueryNodeKind.Not,
-                Left = new QueryNode { Kind = QueryNodeKind.Term, Term = "" },
-                Right = sub
-            };
+            var right = ParseAtom(toks, ref pos);
+            left = new QueryNode { Kind = QueryNodeKind.Not, Left = left, Right = right };
         }
-        if (pos < toks.Count && toks[pos] == "-")
-        {
-            pos++;
-            var sub = ParseAtom(toks, ref pos);
-            return new QueryNode
-            {
-                Kind = QueryNodeKind.Not,
-                Left = new QueryNode { Kind = QueryNodeKind.Term, Term = "" },
-                Right = sub
-            };
-        }
-        return ParseAtom(toks, ref pos);
+        return left;
     }
 
     private QueryNode? ParseAtom(List<string> toks, ref int pos)
     {
         if (pos >= toks.Count) return null;
+        if (TryParseColumnFilter(toks, ref pos, out var columns))
+        {
+            var filtered = ParseAtom(toks, ref pos);
+            RestrictToColumns(filtered, columns);
+            return filtered;
+        }
         if (toks[pos] == "(")
         {
             pos++;
@@ -414,6 +542,85 @@ internal class FtsIndex
         return new QueryNode { Kind = QueryNodeKind.Term, Term = t };
     }
 
+    private static bool IsColumnFilterAt(List<string> toks, int pos)
+    {
+        if (pos >= toks.Count)
+            return false;
+        if (toks[pos] == "{")
+            return true;
+        return pos + 1 < toks.Count && toks[pos + 1] == ":" && IsBareword(toks[pos]);
+    }
+
+    private static bool IsBareword(string token)
+        => token.Length > 0 && token[0] != '"' && token is not ("(" or ")" or "-" or ":" or "{" or "}");
+
+    private bool TryParseColumnFilter(List<string> toks, ref int pos, out HashSet<int> columns)
+    {
+        columns = new HashSet<int>();
+        bool negated = toks[pos] == "-";
+        int start = negated ? pos + 1 : pos;
+        if (!IsColumnFilterAt(toks, start))
+            return false;
+
+        var names = new List<string>();
+        int next = start;
+        if (toks[next] == "{")
+        {
+            next++;
+            while (next < toks.Count && toks[next] != "}")
+                names.Add(toks[next++]);
+            next++;
+        }
+        else
+        {
+            names.Add(toks[next++]);
+        }
+
+        if (next >= toks.Count || toks[next] != ":")
+            throw new SatsaviException("fts5: syntax error near \"" + (next < toks.Count ? toks[next] : "") + "\"");
+        pos = next + 1;
+
+        var named = new HashSet<int>();
+        foreach (string name in names)
+        {
+            int index = ContentColumns.FindIndex(column => SqlIdentifier.Equals(column, name));
+            if (index < 0)
+                throw new SatsaviException($"no such column: {name}");
+            named.Add(index + 1);
+        }
+
+        if (!negated)
+        {
+            columns = named;
+            return true;
+        }
+
+        for (int column = 1; column <= ContentColumns.Count; column++)
+        {
+            if (!named.Contains(column))
+                columns.Add(column);
+        }
+
+        return true;
+    }
+
+    private static void RestrictToColumns(QueryNode? node, HashSet<int> columns)
+    {
+        if (node == null)
+            return;
+        if (node.Kind is QueryNodeKind.Term or QueryNodeKind.Phrase)
+        {
+            if (node.Columns == null)
+                node.Columns = new HashSet<int>(columns);
+            else
+                node.Columns.IntersectWith(columns);
+            return;
+        }
+
+        RestrictToColumns(node.Left, columns);
+        RestrictToColumns(node.Right, columns);
+    }
+
     private static List<string> TokenizeQuery(string query)
     {
         var result = new List<string>();
@@ -429,15 +636,15 @@ internal class FtsIndex
                 i = end + 1;
                 continue;
             }
-            if (query[i] == '(' || query[i] == ')' || query[i] == '-')
+            if (query[i] is '(' or ')' or '-' or ':' or '{' or '}')
             {
-                result.Add(query[i] == '(' ? "(" : query[i] == ')' ? ")" : "-");
+                result.Add(query[i].ToString());
                 i++;
                 continue;
             }
             int start = i;
             while (i < query.Length && !char.IsWhiteSpace(query[i]) &&
-                   query[i] != '(' && query[i] != ')')
+                   query[i] is not ('(' or ')' or ':' or '{' or '}' or '"'))
                 i++;
             result.Add(query[start..i]);
         }
@@ -468,19 +675,16 @@ internal class FtsIndex
     public static string PorterStem(string word)
     {
         if (word.Length <= 2) return word;
-        // +2 headroom: step1b can append 'e' once; all other ops shorten or replace in-place.
         Span<char> buf = word.Length + 2 <= 80
             ? stackalloc char[word.Length + 2]
             : new char[word.Length + 2];
         word.AsSpan().CopyTo(buf);
         int wlen = word.Length;
 
-        // Step 1a
         if (SpanEndsWith(buf, wlen, "sses")) wlen -= 2;
         else if (SpanEndsWith(buf, wlen, "ies")) wlen -= 2;
         else if (!SpanEndsWith(buf, wlen, "ss") && SpanEndsWith(buf, wlen, "s") && wlen > 2) wlen--;
 
-        // Step 1b
         bool step1bDone = false;
         if (SpanEndsWith(buf, wlen, "eed") && MeasureM(buf[..(wlen - 3)]) > 0)
         { wlen--; }
@@ -500,16 +704,13 @@ internal class FtsIndex
                 buf[wlen++] = 'e';
         }
 
-        // Step 1c
         if (SpanEndsWith(buf, wlen, "y") && ContainsVowel(buf[..(wlen - 1)]))
             buf[wlen - 1] = 'i';
 
-        // Steps 2, 3, 4 — all span-based, no intermediate string allocations
         wlen = ApplyStepRulesSpan(buf, wlen, _step2Rules, minM: 0);
         wlen = ApplyStepRulesSpan(buf, wlen, _step3Rules, minM: 0);
         wlen = ApplyStep4Span(buf, wlen);
 
-        // Step 5a
         if (SpanEndsWith(buf, wlen, "e"))
         {
             int stemLen = wlen - 1;
@@ -518,20 +719,16 @@ internal class FtsIndex
                 wlen = stemLen;
         }
 
-        // Step 5b
         if (MeasureM(buf[..wlen]) > 1 && IsDoubleConsonant(buf[..wlen]) && buf[wlen - 1] == 'l')
             wlen--;
 
-        // Only allocate a new string if the word actually changed
         var result = buf[..wlen];
         return result.SequenceEqual(word.AsSpan()) ? word : new string(result);
     }
 
-    // True iff buf[0..len] ends with the given suffix literal (ordinal, case-sensitive).
     private static bool SpanEndsWith(Span<char> buf, int len, string suffix)
         => len >= suffix.Length && buf[(len - suffix.Length)..len].SequenceEqual(suffix.AsSpan());
 
-    // Apply step rules in-place on the buffer; returns new length. Replaces ApplyStep2/ApplyStep3.
     private static int ApplyStepRulesSpan(Span<char> buf, int wlen, (string suffix, string replacement)[] rules, int minM)
     {
         if (wlen < 4) return wlen;
@@ -548,7 +745,6 @@ internal class FtsIndex
         return wlen;
     }
 
-    // Step 4: remove suffixes when M > 1 (special case for "ion"). Replaces ApplyStep4.
     private static int ApplyStep4Span(Span<char> buf, int wlen)
     {
         foreach (var suffix in _step4Suffixes)
@@ -567,7 +763,6 @@ internal class FtsIndex
         return wlen;
     }
 
-    // Span-based helpers — no string allocation; replaces all string-parameter overloads.
     private static bool IsVowel(char c) => c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u';
 
     private static bool ContainsVowel(ReadOnlySpan<char> s)

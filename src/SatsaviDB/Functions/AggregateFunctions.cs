@@ -5,7 +5,7 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Functions;
 
-internal static class AggregateFunctions
+internal static partial class AggregateFunctions
 {
     internal static void RegisterAll()
     {
@@ -31,6 +31,59 @@ internal static class AggregateFunctions
 
         A("first", 1, FirstStep, FirstFinal);
         A("last", 1, LastStep, LastFinal);
+
+        RegisterCollatedVariants("NOCASE", "__nocase");
+        RegisterCollatedVariants("RTRIM", "__rtrim");
+        RegisterDistinctWrappers();
+    }
+
+    private static void RegisterCollatedVariants(string collation, string suffix)
+    {
+        A("min" + suffix, 1, (agg, args) => CollatedMinMaxStep(agg, args, collation, isMax: false), MinFinal);
+        A("max" + suffix, 1, (agg, args) => CollatedMinMaxStep(agg, args, collation, isMax: true), MaxFinal);
+        A("__count_distinct" + suffix, 1, (agg, args) =>
+        {
+            if (TryAddDistinctValue(agg, args, collation))
+                agg.Long0++;
+        }, CountDistinctFinal);
+        A("__sum_distinct" + suffix, 1, (agg, args) =>
+        {
+            if (TryAddDistinctValue(agg, args, collation))
+                SumStep(agg, args);
+        }, SumFinal);
+        A("__total_distinct" + suffix, 1, (agg, args) =>
+        {
+            if (TryAddDistinctValue(agg, args, collation))
+                TotalStep(agg, args);
+        }, TotalFinal);
+        A("__avg_distinct" + suffix, 1, (agg, args) =>
+        {
+            if (TryAddDistinctValue(agg, args, collation))
+                AvgStep(agg, args);
+        }, AvgFinal);
+    }
+
+    private static void CollatedMinMaxStep(SatsaviAggContext agg, Mem[] args, string collation, bool isMax)
+    {
+        agg.UserData ??= new MinMaxState { IsMax = isMax };
+        var st = (MinMaxState)agg.UserData;
+        if (agg.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0)
+        {
+            agg.SkipBareColumnLoad = st.HasBest;
+            return;
+        }
+        agg.SkipBareColumnLoad = false;
+        if (!st.HasBest)
+        {
+            st.HasBest = true;
+            BuiltinFunctions.Copy(args[0], ref st.Best);
+            return;
+        }
+        int cmp = VdbeMem.Compare(in args[0], in st.Best, collation);
+        if ((isMax && cmp > 0) || (!isMax && cmp < 0))
+            BuiltinFunctions.Copy(args[0], ref st.Best);
+        else
+            agg.SkipBareColumnLoad = true;
     }
 
     private static void A(string name, int nArg, SatsaviAggStepFunc step, SatsaviAggFinalFunc final, SatsaviAggInverseFunc? inverse = null)
@@ -38,7 +91,7 @@ internal static class AggregateFunctions
 
     private static void CountStep(SatsaviAggContext agg, Mem[] args)
     {
-        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) == 0)
+        if (agg.ArgCount == 0 || (args[0].Flags & MemFlags.Null) == 0)
             agg.Long0++;
     }
 
@@ -49,13 +102,13 @@ internal static class AggregateFunctions
 
     private static void CountInverse(SatsaviAggContext agg, Mem[] args)
     {
-        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) == 0)
+        if (agg.ArgCount == 0 || (args[0].Flags & MemFlags.Null) == 0)
             if (agg.Long0 > 0) agg.Long0--;
     }
 
     private static void CountDistinctStep(SatsaviAggContext agg, Mem[] args)
     {
-        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0)
+        if (agg.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0)
             return;
 
         var state = agg.UserData as DistinctValueSet;
@@ -90,34 +143,31 @@ internal static class AggregateFunctions
             AvgStep(agg, args);
     }
 
-    private static bool TryAddDistinctValue(SatsaviAggContext aggregate, Mem[] args)
+    private static bool TryAddDistinctValue(SatsaviAggContext aggregate, Mem[] args, string? collation = null)
     {
-        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0)
+        if (aggregate.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0)
             return false;
 
         var state = aggregate.UserData as DistinctValueSet;
         if (state == null)
         {
-            state = new DistinctValueSet();
+            state = new DistinctValueSet(collation);
             aggregate.UserData = state;
         }
 
         return state.TryAdd(in args[0]);
     }
 
-    /// <summary>
-    /// Retains exact Mem values so equality is the same equality used by the
-    /// execution engine. Hash buckets keep the common case O(1), while the
-    /// equality check inside a bucket prevents hash collisions from dropping
-    /// distinct values.
-    /// </summary>
     private sealed class DistinctValueSet : IDisposable
     {
         private readonly Dictionary<int, List<Mem>> _buckets = new();
+        private readonly string? _collation;
+
+        public DistinctValueSet(string? collation = null) => _collation = collation;
 
         public bool TryAdd(in Mem value)
         {
-            int hash = Hash(in value);
+            int hash = Hash(in value, _collation);
             if (!_buckets.TryGetValue(hash, out var bucket))
             {
                 bucket = new List<Mem>(1);
@@ -126,8 +176,13 @@ internal static class AggregateFunctions
             else
             {
                 foreach (var existing in bucket)
-                    if (BuiltinFunctions.MemCompare(in existing, in value) == 0)
+                {
+                    int cmp = _collation == null
+                        ? BuiltinFunctions.MemCompare(in existing, in value)
+                        : VdbeMem.Compare(in existing, in value, _collation);
+                    if (cmp == 0)
                         return false;
+                }
             }
 
             bucket.Add(Mem.CloneMem(value));
@@ -147,7 +202,7 @@ internal static class AggregateFunctions
             _buckets.Clear();
         }
 
-        private static int Hash(in Mem value)
+        private static int Hash(in Mem value, string? collation)
         {
             unchecked
             {
@@ -164,11 +219,21 @@ internal static class AggregateFunctions
                     return HashCode.Combine(1, bits);
                 }
 
-                int hash = (value.Flags & MemFlags.Str) != 0 ? 17 : 31;
+                bool text = (value.Flags & MemFlags.Str) != 0;
+                int hash = text ? 17 : 31;
                 if (value.Z != null)
                 {
-                    for (int i = 0; i < value.N; i++)
-                        hash = (hash * 16777619) ^ value.Z[i];
+                    ReadOnlySpan<byte> bytes = value.Z.AsSpan(0, value.N);
+                    bool noCase = text && string.Equals(collation, "NOCASE", StringComparison.OrdinalIgnoreCase);
+                    if (text && string.Equals(collation, "RTRIM", StringComparison.OrdinalIgnoreCase))
+                        bytes = bytes.TrimEnd((byte)' ');
+                    for (int i = 0; i < bytes.Length; i++)
+                    {
+                        byte b = bytes[i];
+                        if (noCase && b >= (byte)'A' && b <= (byte)'Z')
+                            b = (byte)(b + 32);
+                        hash = (hash * 16777619) ^ b;
+                    }
                 }
                 return hash;
             }
@@ -177,119 +242,80 @@ internal static class AggregateFunctions
 
     private static void SumStep(SatsaviAggContext agg, Mem[] args)
     {
-        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
-        agg.Bool1 = true;
-        if ((args[0].Flags & MemFlags.Real) != 0)
-        {
-            agg.Bool0 = true;
-            agg.Double0 += args[0].R;
-        }
-        else if ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
-        {
-            if (!agg.Bool2)
-            {
-                try { agg.Long0 = checked(agg.Long0 + args[0].I); }
-                catch (OverflowException) { agg.Bool2 = true; }
-            }
-            agg.Double0 += (double)args[0].I;
-        }
-        else
-        {
-            double v = BuiltinFunctions.ParseDouble(args[0]);
-            agg.Bool0 = true;
-            agg.Double0 += v;
-        }
+        if (agg.ArgCount == 0) return;
+        StepSum(agg, in args[0]);
+    }
+
+    internal static void StepSum(SatsaviAggContext agg, in Mem arg)
+        => agg.Sum.Add(in arg);
+
+    internal static void SetSumResult(in SumAccumulator sum, SatsaviContext ctx)
+    {
+        if (!sum.HasValue) ctx.SetNull();
+        else if (sum.IntegerOverflow) ctx.SetError("integer overflow");
+        else if (!sum.Approximate) ctx.SetInt64(sum.IntegerSum);
+        else ctx.SetDouble(sum.RealTotal);
     }
 
     private static void SumFinal(SatsaviAggContext agg, SatsaviContext ctx)
-    {
-        if (!agg.Bool1) { ctx.SetNull(); return; }
-        if (!agg.Bool0 && !agg.Bool2) ctx.SetInt64(agg.Long0);
-        else ctx.SetDouble(agg.Double0);
-    }
+        => SetSumResult(in agg.Sum, ctx);
 
     private static void SumInverse(SatsaviAggContext agg, Mem[] args)
     {
-        if (!agg.Bool1 || args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
-        if ((args[0].Flags & MemFlags.Real) != 0)
-            agg.Double0 -= args[0].R;
-        else if ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
-        {
-            if (!agg.Bool2)
-            {
-                try { agg.Long0 = checked(agg.Long0 - args[0].I); }
-                catch (OverflowException) { agg.Bool2 = true; }
-            }
-            agg.Double0 -= (double)args[0].I;
-        }
-        else
-            agg.Double0 -= BuiltinFunctions.ParseDouble(args[0]);
+        if (agg.ArgCount == 0) return;
+        agg.Sum.Remove(in args[0]);
     }
 
     private static void TotalStep(SatsaviAggContext agg, Mem[] args)
         => SumStep(agg, args);
 
     private static void TotalFinal(SatsaviAggContext agg, SatsaviContext ctx)
-    {
-        double total = 0.0;
-        if (agg.Bool1)
-            total = (!agg.Bool0 && !agg.Bool2) ? (double)agg.Long0 : agg.Double0;
-        ctx.SetDouble(total);
-    }
+        => ctx.SetDouble(agg.Sum.RealTotal);
 
     private static void AvgStep(SatsaviAggContext agg, Mem[] args)
-    {
-        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
-        agg.Double0 += (args[0].Flags & MemFlags.Real) != 0 ? args[0].R :
-                       (args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? (double)args[0].I :
-                       BuiltinFunctions.ParseDouble(args[0]);
-        agg.Long0++;
-    }
+        => SumStep(agg, args);
 
     private static void AvgFinal(SatsaviAggContext agg, SatsaviContext ctx)
     {
-        if (agg.Long0 == 0) { ctx.SetNull(); return; }
-        ctx.SetDouble(agg.Double0 / agg.Long0);
+        if (!agg.Sum.HasValue) { ctx.SetNull(); return; }
+        ctx.SetDouble(agg.Sum.RealTotal / agg.Sum.Count);
     }
 
     private static void AvgInverse(SatsaviAggContext agg, Mem[] args)
-    {
-        if (agg.Long0 == 0 || args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
-        var v = (args[0].Flags & MemFlags.Real) != 0 ? args[0].R :
-                (args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? (double)args[0].I :
-                BuiltinFunctions.ParseDouble(args[0]);
-        agg.Double0 -= v;
-        agg.Long0--;
-    }
+        => SumInverse(agg, args);
 
     private sealed class MinMaxState { public Mem Best = new() { Flags = MemFlags.Null }; public bool HasBest; public bool IsMax; }
 
     private static void MinStep(SatsaviAggContext agg, Mem[] args)
     {
         agg.UserData ??= new MinMaxState { IsMax = false };
-        AggMinMaxStep((MinMaxState)agg.UserData, args, false);
+        agg.SkipBareColumnLoad = !AggMinMaxStep((MinMaxState)agg.UserData, args, agg.ArgCount, false);
     }
 
     private static void MaxStep(SatsaviAggContext agg, Mem[] args)
     {
         agg.UserData ??= new MinMaxState { IsMax = true };
-        AggMinMaxStep((MinMaxState)agg.UserData, args, true);
+        agg.SkipBareColumnLoad = !AggMinMaxStep((MinMaxState)agg.UserData, args, agg.ArgCount, true);
     }
 
-    private static void AggMinMaxStep(MinMaxState st, Mem[] args, bool isMax)
+    private static bool AggMinMaxStep(MinMaxState st, Mem[] args, int argCount, bool isMax)
     {
-        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        if (argCount == 0 || (args[0].Flags & MemFlags.Null) != 0)
+            return !st.HasBest;
         if (!st.HasBest)
         {
             st.HasBest = true;
             BuiltinFunctions.Copy(args[0], ref st.Best);
+            return true;
         }
-        else
+
+        int cmp = BuiltinFunctions.MemCompare(args[0], st.Best);
+        if ((isMax && cmp > 0) || (!isMax && cmp < 0))
         {
-            int cmp = BuiltinFunctions.MemCompare(args[0], st.Best);
-            if ((isMax && cmp > 0) || (!isMax && cmp < 0))
-                BuiltinFunctions.Copy(args[0], ref st.Best);
+            BuiltinFunctions.Copy(args[0], ref st.Best);
+            return true;
         }
+        return false;
     }
 
     private static void MinFinal(SatsaviAggContext agg, SatsaviContext ctx)
@@ -316,9 +342,9 @@ internal static class AggregateFunctions
         agg.UserData ??= new GroupConcatState();
         var st = (GroupConcatState)agg.UserData;
 
-        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        if (agg.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
 
-        if (args.Length >= 2 && (args[1].Flags & MemFlags.Null) == 0)
+        if (agg.ArgCount >= 2 && (args[1].Flags & MemFlags.Null) == 0)
             st.Sep = BuiltinFunctions.StrVal(args[1]) ?? ",";
 
         if (!st.First) st.Sb.Append(st.Sep);
@@ -339,7 +365,7 @@ internal static class AggregateFunctions
     {
         agg.UserData ??= new JsonGroupArrayState();
         var st = (JsonGroupArrayState)agg.UserData;
-        if (args.Length == 0) return;
+        if (agg.ArgCount == 0) return;
         st.Items.Add(MemToJsonValue(args[0]));
     }
 
@@ -358,7 +384,7 @@ internal static class AggregateFunctions
     {
         agg.UserData ??= new JsonGroupObjectState();
         var st = (JsonGroupObjectState)agg.UserData;
-        if (args.Length < 2 || (args[0].Flags & MemFlags.Null) != 0) return;
+        if (agg.ArgCount < 2 || (args[0].Flags & MemFlags.Null) != 0) return;
         string key = BuiltinFunctions.StrVal(args[0]) ?? "null";
         st.Pairs.Add((key, MemToJsonValue(args[1])));
     }
@@ -388,7 +414,7 @@ internal static class AggregateFunctions
     {
         agg.UserData ??= new SortedValuesState();
         var st = (SortedValuesState)agg.UserData;
-        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        if (agg.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
         st.Values.Add(MemToDouble(args[0]));
     }
 
@@ -414,7 +440,7 @@ internal static class AggregateFunctions
     {
         agg.UserData ??= new PercentileState();
         var st = (PercentileState)agg.UserData;
-        if (args.Length < 2) return;
+        if (agg.ArgCount < 2) return;
         if ((args[0].Flags & MemFlags.Null) == 0) st.Values.Add(MemToDouble(args[0]));
         if ((args[1].Flags & MemFlags.Null) == 0) st.P = MemToDouble(args[1]);
     }
@@ -438,7 +464,7 @@ internal static class AggregateFunctions
     {
         agg.UserData ??= new PercentileContState();
         var st = (PercentileContState)agg.UserData;
-        if (args.Length < 2) return;
+        if (agg.ArgCount < 2) return;
         if ((args[0].Flags & MemFlags.Null) == 0) st.Values.Add(MemToDouble(args[0]));
         if ((args[1].Flags & MemFlags.Null) == 0) st.P = MemToDouble(args[1]);
     }
@@ -461,7 +487,7 @@ internal static class AggregateFunctions
     {
         agg.UserData ??= new PercentileDiscState();
         var st = (PercentileDiscState)agg.UserData;
-        if (args.Length < 2) return;
+        if (agg.ArgCount < 2) return;
         if ((args[0].Flags & MemFlags.Null) == 0) st.Values.Add(MemToDouble(args[0]));
         if ((args[1].Flags & MemFlags.Null) == 0) st.P = MemToDouble(args[1]);
     }
@@ -507,7 +533,7 @@ internal static class AggregateFunctions
 
     private static void FirstStep(SatsaviAggContext agg, Mem[] args)
     {
-        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        if (agg.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
         agg.UserData ??= new FirstState();
         var st = (FirstState)agg.UserData;
         if (!st.HasValue) { st.Value = args[0].Clone(); st.HasValue = true; }
@@ -524,7 +550,7 @@ internal static class AggregateFunctions
 
     private static void LastStep(SatsaviAggContext agg, Mem[] args)
     {
-        if (args.Length == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
+        if (agg.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0) return;
         agg.UserData ??= new LastState();
         var st = (LastState)agg.UserData;
         st.Value = args[0].Clone();

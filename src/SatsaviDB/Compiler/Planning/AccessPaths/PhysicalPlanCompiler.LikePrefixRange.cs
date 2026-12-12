@@ -1,4 +1,5 @@
 using System;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -83,10 +84,10 @@ internal static partial class PhysicalPlanCompiler
         foreach (var term in accessPath.UsedTerms)
         {
             if (term.Op == "LIKE_PREFIX" &&
-                string.Equals(term.ColName, columnName, StringComparison.OrdinalIgnoreCase) &&
+                SqlIdentifier.Equals(term.ColName, columnName) &&
                 (string.IsNullOrEmpty(term.TableAlias) ||
                  string.IsNullOrEmpty(tableAlias) ||
-                 string.Equals(term.TableAlias, tableAlias, StringComparison.OrdinalIgnoreCase)) &&
+                 SqlIdentifier.Equals(term.TableAlias, tableAlias)) &&
                 term.ValueExpr.Kind == ExprKind.Lit_String &&
                 string.Equals(term.ValueExpr.StrVal, prefix, StringComparison.Ordinal))
             {

@@ -1050,6 +1050,7 @@ public sealed class LogicalPlanBuilderTests
             columns[i].Index = i;
             table.Columns.Add(columns[i]);
         }
+        SchemaObjectFactory.MarkLegacyRowidAlias(table);
         return table;
     }
 

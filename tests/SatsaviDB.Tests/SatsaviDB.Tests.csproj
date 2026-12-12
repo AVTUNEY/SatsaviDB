@@ -20,6 +20,7 @@
     <ProjectReference Include="../../src/SatsaviDB/SatsaviDB.csproj" />
     <ProjectReference Include="../../tools/SatsaviDB.MultiProcessProbe/SatsaviDB.MultiProcessProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../SatsaviDB.PublicApiContract/SatsaviDB.PublicApiContract.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../src/SatsaviDB.Console/SatsaviDB.Console.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
   <ItemGroup>

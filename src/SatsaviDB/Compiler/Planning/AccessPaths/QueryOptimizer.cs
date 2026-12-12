@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -96,14 +97,14 @@ internal static class QueryOptimizer
     {
         if (expr.Kind == ExprKind.Column && groupExpr.Kind == ExprKind.Column)
         {
-            if (!string.Equals(expr.Name, groupExpr.Name, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(expr.Name, groupExpr.Name))
                 return false;
             return string.IsNullOrEmpty(expr.TableName) ||
                 string.IsNullOrEmpty(groupExpr.TableName) ||
-                string.Equals(expr.TableName, groupExpr.TableName, StringComparison.OrdinalIgnoreCase);
+                SqlIdentifier.Equals(expr.TableName, groupExpr.TableName);
         }
 
-        return string.Equals(ExprKey(expr), ExprKey(groupExpr), StringComparison.OrdinalIgnoreCase);
+        return SqlIdentifier.Equals(ExprKey(expr), ExprKey(groupExpr));
     }
 
     private static Select NormalizeGroupByWithoutAggregates(Select select)
@@ -125,7 +126,8 @@ internal static class QueryOptimizer
 
         var groupedExprs = new HashSet<string>(
             select.GroupBy.Select(ExprKey),
-            StringComparer.OrdinalIgnoreCase);
+            SqlIdentifier.Comparer);
+        var outputExprs = new HashSet<string>(SqlIdentifier.Comparer);
 
         foreach (var column in select.Columns)
         {
@@ -135,9 +137,14 @@ internal static class QueryOptimizer
                 return select;
             if (ContainsWindowCall(column.Expression))
                 return select;
-            if (!groupedExprs.Contains(ExprKey(column.Expression)))
+            string key = ExprKey(column.Expression);
+            if (!groupedExprs.Contains(key))
                 return select;
+            outputExprs.Add(key);
         }
+
+        if (!outputExprs.SetEquals(groupedExprs))
+            return select;
 
         select.Distinct = true;
         select.GroupBy = null;
@@ -280,14 +287,14 @@ internal static class QueryOptimizer
             int refCount = 0;
             for (int i = 0; i < select.From.Count; i++)
             {
-                if (string.Equals(select.From[i].TableName, cte.Name, StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(select.From[i].TableName, cte.Name))
                 {
                     refCount++;
                     fromRef = i;
                 }
             }
 
-            if (refCount != 1 || !CanInlineCteBody(cte.Body))
+            if (refCount != 1 || !CanInlineCteBody(cte.Body) || ReferencedOutsideTopLevelFrom(select, cte.Name))
             {
                 remaining.Add(cte);
                 continue;
@@ -312,6 +319,92 @@ internal static class QueryOptimizer
 
         select.Ctes = remaining.Count == 0 ? null : remaining;
         return select;
+    }
+
+    private static bool ReferencedOutsideTopLevelFrom(Select select, string tableName)
+    {
+        foreach (var item in select.From)
+        {
+            if (item.SubSelect != null && SelectMentionsTable(item.SubSelect, tableName))
+                return true;
+            if (ExprMentionsTable(item.JoinOn, tableName))
+                return true;
+        }
+
+        return ClausesMentionTable(select, tableName);
+    }
+
+    private static bool SelectMentionsTable(Select select, string tableName)
+    {
+        for (var current = select; current != null; current = current.Prior)
+        {
+            foreach (var item in current.From)
+            {
+                if (SqlIdentifier.Equals(item.TableName, tableName))
+                    return true;
+                if (item.SubSelect != null && SelectMentionsTable(item.SubSelect, tableName))
+                    return true;
+                if (ExprMentionsTable(item.JoinOn, tableName))
+                    return true;
+            }
+
+            if (ClausesMentionTable(current, tableName))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool ClausesMentionTable(Select select, string tableName)
+    {
+        foreach (var column in select.Columns)
+        {
+            if (ExprMentionsTable(column.Expression, tableName))
+                return true;
+        }
+
+        if (ExprMentionsTable(select.Where, tableName) || ExprMentionsTable(select.Having, tableName))
+            return true;
+
+        if (select.GroupBy != null)
+        {
+            foreach (var expr in select.GroupBy)
+            {
+                if (ExprMentionsTable(expr, tableName))
+                    return true;
+            }
+        }
+
+        if (select.OrderBy != null)
+        {
+            foreach (var item in select.OrderBy)
+            {
+                if (ExprMentionsTable(item.Expr, tableName))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ExprMentionsTable(Expr? expr, string tableName)
+    {
+        if (expr == null)
+            return false;
+        if (expr.SubSelect != null && SelectMentionsTable(expr.SubSelect, tableName))
+            return true;
+        if (ExprMentionsTable(expr.LeftExpr, tableName) || ExprMentionsTable(expr.Filter, tableName))
+            return true;
+        if (expr.Args != null)
+        {
+            foreach (var arg in expr.Args)
+            {
+                if (ExprMentionsTable(arg, tableName))
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool CanInlineCteBody(Select body)
@@ -383,7 +476,7 @@ internal static class QueryOptimizer
     {
         foreach (var cte in ctes)
         {
-            if (string.Equals(cte.Name, cteName, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(cte.Name, cteName))
                 continue;
             if (SelectReferencesTable(cte.Body, cteName))
                 return true;
@@ -408,7 +501,7 @@ internal static class QueryOptimizer
         {
             foreach (var from in select.From)
             {
-                if (string.Equals(from.TableName, tableName, StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(from.TableName, tableName))
                     return true;
                 if (from.SubSelect != null && SelectReferencesTable(from.SubSelect, tableName))
                     return true;
@@ -446,6 +539,10 @@ internal static class QueryOptimizer
             return select;
         if (sub.CompoundOp != CompoundOp.None || sub.Prior != null)
             return select;
+        if (AggregatesOrWindows(select) && (ReshapesRows(sub) || sub.OrderBy != null))
+            return select;
+        if (SubqueryComputesWindows(sub) && (select.OrderBy != null || !ProjectsPlainColumns(select.Columns)))
+            return select;
 
         var outputMap = BuildDerivedOutputMap(sub);
         if (outputMap.Count == 0)
@@ -471,6 +568,45 @@ internal static class QueryOptimizer
         return collapsed;
     }
 
+    private static bool AggregatesOrWindows(Select select)
+    {
+        foreach (var column in select.Columns)
+            if (column.Expression != null &&
+                (SqlCompilerUtilities.ContainsAggCall(column.Expression) || ContainsWindowCall(column.Expression)))
+                return true;
+        if (select.OrderBy != null)
+            foreach (var item in select.OrderBy)
+                if (SqlCompilerUtilities.ContainsAggCall(item.Expr) || ContainsWindowCall(item.Expr))
+                    return true;
+        return false;
+    }
+
+    private static bool SubqueryComputesWindows(Select sub)
+    {
+        foreach (var column in sub.Columns)
+        {
+            if (column.Expression != null && ContainsWindowCall(column.Expression))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool ProjectsPlainColumns(List<ResultColumn> columns)
+    {
+        foreach (var column in columns)
+        {
+            if (column.Expression is not { Kind: ExprKind.Column })
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool ReshapesRows(Select sub)
+        => sub.Distinct || sub.GroupBy != null || sub.Having != null || sub.Limit != null || sub.Offset != null ||
+           sub.WindowDefs != null || AggregatesOrWindows(sub);
+
     private static Select FlattenSimpleDerivedTables(Select select, bool caseSensitiveLike)
     {
         if (select.From == null || select.From.Count == 0)
@@ -486,7 +622,10 @@ internal static class QueryOptimizer
 
             from.SubSelect = Optimize(from.SubSelect, caseSensitiveLike);
 
+            bool expandStar = SelectsAllColumnsOf(select.Columns, from.Alias);
             if (!CanFlattenSimpleDerivedTable(from.SubSelect, out var outputMap))
+                continue;
+            if (expandStar && (select.From.Count != 1 || outputMap.Count != from.SubSelect.Columns.Count))
                 continue;
 
             var replacement = CloneFromItem(from.SubSelect.From[0], caseSensitiveLike);
@@ -497,6 +636,8 @@ internal static class QueryOptimizer
                 replacement.Alias = from.Alias;
 
             select.Columns = RewriteResultColumns(select.Columns, from.Alias, outputMap, allowUnqualified);
+            if (expandStar)
+                select.Columns = ExpandStarToDerivedColumns(select.Columns, from.SubSelect.Columns);
             select.Where = RewriteExprWithDerivedMap(select.Where, from.Alias, outputMap, allowUnqualified);
             if (from.SubSelect.Where != null)
                 select.Where = select.Where == null ? CloneExpr(from.SubSelect.Where) : And(CloneExpr(from.SubSelect.Where), select.Where);
@@ -613,7 +754,7 @@ internal static class QueryOptimizer
 
     private static Dictionary<string, Expr> BuildDerivedOutputMap(Select sub)
     {
-        var map = new Dictionary<string, Expr>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, Expr>(SqlIdentifier.Comparer);
         for (int i = 0; i < sub.Columns.Count; i++)
         {
             var rc = sub.Columns[i];
@@ -635,7 +776,7 @@ internal static class QueryOptimizer
         {
             if (!string.IsNullOrEmpty(expr.TableName))
             {
-                if (!string.Equals(expr.TableName, derivedAlias, StringComparison.OrdinalIgnoreCase))
+                if (!SqlIdentifier.Equals(expr.TableName, derivedAlias))
                     return false;
             }
             else if (!allowUnqualified)
@@ -670,7 +811,7 @@ internal static class QueryOptimizer
         if (expr.Kind == ExprKind.Column)
         {
             bool matches = !string.IsNullOrEmpty(expr.TableName)
-                ? string.Equals(expr.TableName, derivedAlias, StringComparison.OrdinalIgnoreCase)
+                ? SqlIdentifier.Equals(expr.TableName, derivedAlias)
                 : allowUnqualified;
             if (!matches)
                 return null;
@@ -704,7 +845,7 @@ internal static class QueryOptimizer
     private static void CollectConjuncts(Expr expr, List<Expr> result)
     {
         if (expr.Kind == ExprKind.Binary &&
-            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expr.Name, "AND") &&
             expr.Args?.Count == 2)
         {
             CollectConjuncts(expr.Args[0], result);
@@ -839,9 +980,41 @@ internal static class QueryOptimizer
         return select;
     }
 
+    private static List<ResultColumn> ExpandStarToDerivedColumns(List<ResultColumn> columns, List<ResultColumn> derivedColumns)
+    {
+        var expanded = new List<ResultColumn>(columns.Count + derivedColumns.Count);
+        foreach (var col in columns)
+        {
+            if (!col.IsStar && col.TableStar == null && col.Expression?.Kind != ExprKind.Star)
+            {
+                expanded.Add(col);
+                continue;
+            }
+
+            foreach (var derived in derivedColumns)
+                expanded.Add(new ResultColumn { Alias = derived.Alias, Expression = CloneExpr(derived.Expression!) });
+        }
+        return expanded;
+    }
+
+    private static bool SelectsAllColumnsOf(List<ResultColumn> columns, string? alias)
+    {
+        foreach (var col in columns)
+        {
+            if (col.IsStar)
+                return true;
+            string? starTable = col.TableStar ?? (col.Expression?.Kind == ExprKind.Star ? col.Expression.TableName ?? "" : null);
+            if (starTable == null)
+                continue;
+            if (starTable.Length == 0 || SqlIdentifier.Equals(starTable, alias))
+                return true;
+        }
+        return false;
+    }
+
     private static bool CanFlattenSimpleDerivedTable(Select sub, out Dictionary<string, Expr> outputMap)
     {
-        outputMap = new Dictionary<string, Expr>(StringComparer.OrdinalIgnoreCase);
+        outputMap = new Dictionary<string, Expr>(SqlIdentifier.Comparer);
 
         if (sub.From == null || sub.From.Count != 1)
             return false;
@@ -853,6 +1026,11 @@ internal static class QueryOptimizer
             return false;
         if (sub.Ctes != null || sub.WindowDefs != null)
             return false;
+        foreach (var column in sub.Columns)
+        {
+            if (column.Expression != null && ContainsWindowCall(column.Expression))
+                return false;
+        }
 
         outputMap = BuildDerivedOutputMap(sub);
         return outputMap.Count > 0;
@@ -866,14 +1044,7 @@ internal static class QueryOptimizer
             case ExprKind.In_Select:
                 return OptimizeInSelectExpr(expr, select);
 
-            case ExprKind.Like when caseSensitiveLike:
-                return OptimizeLikeExpr(expr);
-
-            case ExprKind.Binary when caseSensitiveLike &&
-                                      string.Equals(expr.Name, "LIKE", StringComparison.OrdinalIgnoreCase):
-                return OptimizeLikeExpr(expr);
-
-            case ExprKind.Binary when string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase):
+            case ExprKind.Binary when SqlIdentifier.Equals(expr.Name, "AND"):
                 if (expr.Args?.Count >= 2)
                 {
                     var left = OptimizeWhereExpr(expr.Args[0], select, caseSensitiveLike);
@@ -900,29 +1071,6 @@ internal static class QueryOptimizer
         }
 
         return expr;
-    }
-
-    private static Expr OptimizeLikeExpr(Expr likeExpr)
-    {
-        if (likeExpr.Args?.Count != 2)
-            return likeExpr;
-
-        var patternExpr = likeExpr.Args[1];
-        if (patternExpr.Kind != ExprKind.Lit_String)
-            return likeExpr;
-
-        var pattern = patternExpr.StrVal;
-        
-        var prefixResult = ClauseOptimizer.DetectLikePrefix(pattern);
-        if (!prefixResult.HasValue || !prefixResult.Value.isPrefix)
-            return likeExpr;
-
-        var prefix = prefixResult.Value.prefix;
-        
-        // Convert LIKE 'prefix%' to >= 'prefix' AND < 'prefix~'
-        // This allows the optimizer to use range indexes
-        var converted = ClauseOptimizer.ConvertLikePrefixToRange(likeExpr, prefix);
-        return converted ?? likeExpr;
     }
 
     private static Expr OptimizeInSelectExpr(Expr expr, Select outerSelect)
@@ -1074,6 +1222,8 @@ internal static class QueryOptimizer
         var subExpr = sub.Columns[0].Expression;
         if (subExpr == null || subExpr.Kind != ExprKind.Column || subExpr.Name == null)
             return false;
+        if (BuildOuterTableNameSet(outer).Contains(subFrom.Alias ?? subFrom.TableName))
+            return false;
 
         var subTable = schema.FindTable(subFrom.TableName, subFrom.SchemaName ?? "main");
         if (subTable == null || !IsUniqueSingleColumn(subTable, subExpr.Name, schema))
@@ -1144,6 +1294,8 @@ internal static class QueryOptimizer
 
         string subAlias = subFrom.Alias ?? subFrom.TableName;
         var outerTables = BuildOuterTableNameSet(outer);
+        if (outerTables.Contains(subAlias))
+            return false;
         var subConjuncts = SplitConjuncts(sub.Where);
         for (int i = 0; i < subConjuncts.Count; i++)
         {
@@ -1205,7 +1357,7 @@ internal static class QueryOptimizer
         outerExpr = null!;
 
         if (conjunct.Kind != ExprKind.Binary ||
-            !string.Equals(conjunct.Name, "=", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(conjunct.Name, "=") ||
             conjunct.Args == null || conjunct.Args.Count != 2)
             return false;
 
@@ -1252,8 +1404,8 @@ internal static class QueryOptimizer
         if (expr.Kind != ExprKind.Column || string.IsNullOrEmpty(expr.Name))
             return false;
         if (!string.IsNullOrEmpty(expr.TableName) &&
-            !string.Equals(expr.TableName, subAlias, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(expr.TableName, subTable.Name, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(expr.TableName, subAlias) &&
+            !SqlIdentifier.Equals(expr.TableName, subTable.Name))
             return false;
         if (subTable.ColumnIndex(expr.Name) < 0)
             return false;
@@ -1265,8 +1417,8 @@ internal static class QueryOptimizer
     private static void RequalifyTableColumns(Expr expr, string oldAlias, string? oldTableName, string newAlias)
     {
         if (expr.Kind == ExprKind.Column &&
-            (string.Equals(expr.TableName, oldAlias, StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(expr.TableName, oldTableName, StringComparison.OrdinalIgnoreCase)))
+            (SqlIdentifier.Equals(expr.TableName, oldAlias) ||
+             SqlIdentifier.Equals(expr.TableName, oldTableName)))
         {
             expr.TableName = newAlias;
         }
@@ -1291,12 +1443,14 @@ internal static class QueryOptimizer
         if (column.PrimaryKey)
             return true;
 
-        var indexes = schema.IndexesForTable(table.Name ?? "");
+        var indexes = schema.IndexesForTable(table);
         for (int i = 0; i < indexes.Count; i++)
         {
             var index = indexes[i];
             if (index.Unique && index.Columns.Count == 1 &&
-                string.Equals(index.Columns[0], column.Name, StringComparison.OrdinalIgnoreCase))
+                IndexUsability.IsFullColumnIndex(index) &&
+                !index.HasCollatedKeyColumns &&
+                SqlIdentifier.Equals(index.Columns[0], column.Name))
                 return true;
         }
 
@@ -1305,7 +1459,7 @@ internal static class QueryOptimizer
 
     private static string MakeUniqueAlias(string baseAlias, Select select, string prefix = "__in_")
     {
-        var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var aliases = new HashSet<string>(SqlIdentifier.Comparer);
         foreach (var from in select.From)
         {
             if (!string.IsNullOrEmpty(from.Alias))
@@ -1350,7 +1504,7 @@ internal static class QueryOptimizer
 
     private static HashSet<string> BuildOuterTableNameSet(Select outerSelect)
     {
-        var outerTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var outerTables = new HashSet<string>(SqlIdentifier.Comparer);
         foreach (var from in outerSelect.From)
         {
             if (!string.IsNullOrEmpty(from.Alias))
@@ -1419,7 +1573,7 @@ internal static class QueryOptimizer
     {
         if (string.IsNullOrEmpty(tableName))
             return false;
-        if (expr.Kind == ExprKind.Column && string.Equals(expr.TableName, tableName, StringComparison.OrdinalIgnoreCase))
+        if (expr.Kind == ExprKind.Column && SqlIdentifier.Equals(expr.TableName, tableName))
             return true;
 
         if (expr.Args != null)
@@ -1436,7 +1590,7 @@ internal static class QueryOptimizer
         if (expr.LeftExpr != null && ExprReferencesTable(expr.LeftExpr, tableName))
             return true;
         return expr.SubSelect != null && ContainsOuterTableReferences(expr.SubSelect,
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { tableName });
+            new HashSet<string>(SqlIdentifier.Comparer) { tableName });
     }
 
     private static bool ExprReferencesOuterTable(Expr expr, HashSet<string> outerTables)
@@ -1478,11 +1632,11 @@ internal static class QueryOptimizer
         if (resultCol.Expression?.Kind == ExprKind.Function)
         {
             string funcName = resultCol.Expression.Name ?? "";
-            return string.Equals(funcName, "COUNT", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(funcName, "SUM", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(funcName, "AVG", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(funcName, "MAX", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(funcName, "MIN", StringComparison.OrdinalIgnoreCase);
+            return SqlIdentifier.Equals(funcName, "COUNT") ||
+                   SqlIdentifier.Equals(funcName, "SUM") ||
+                   SqlIdentifier.Equals(funcName, "AVG") ||
+                   SqlIdentifier.Equals(funcName, "MAX") ||
+                   SqlIdentifier.Equals(funcName, "MIN");
         }
 
         return false;
@@ -1495,7 +1649,7 @@ internal static class QueryOptimizer
     {
         foreach (var col in columns)
         {
-            if (col.IsStar || col.Expression == null)
+            if (col.IsStar || col.Expression == null || col.Expression.Kind == ExprKind.Star)
                 return false;
             if (!ReferencesOnlyDerivedOutputs(col.Expression, derivedAlias, outputMap, true))
                 return false;
@@ -1620,7 +1774,6 @@ internal static class QueryOptimizer
         if (select.Where == null)
             return select;
 
-        // Reorder AND predicates by estimated cost for better short-circuit evaluation
         var reordered = ClauseOptimizer.ReorderAndPredicates(select.Where);
         if (reordered != select.Where)
         {

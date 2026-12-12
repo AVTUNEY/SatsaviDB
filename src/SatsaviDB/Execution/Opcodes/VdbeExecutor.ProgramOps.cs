@@ -17,7 +17,6 @@ internal sealed partial class VdbeExecutor
         }
         catch
         {
-            // Preserve SqlExec behavior: nested SQL failures do not halt the parent program.
         }
     }
 

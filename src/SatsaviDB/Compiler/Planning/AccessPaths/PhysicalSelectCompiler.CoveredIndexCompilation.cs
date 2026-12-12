@@ -3,10 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool TryEmitCoveredIndexResult(
@@ -33,8 +33,8 @@ internal static partial class PhysicalSelectCompiler
                     if (!ReferenceEquals(ti, table))
                         continue;
                     tableMatches =
-                        string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase);
+                        SqlIdentifier.Equals(expr.TableName, alias) ||
+                        SqlIdentifier.Equals(expr.TableName, table.Name);
                     break;
                 }
                 if (!tableMatches)
@@ -42,7 +42,7 @@ internal static partial class PhysicalSelectCompiler
             }
 
             var colInfo = table.Columns.FirstOrDefault(c =>
-                string.Equals(c.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+                SqlIdentifier.Equals(c.Name, expr.Name));
             if (colInfo != null && IsIntegerPrimaryKey(colInfo))
                 continue;
 
@@ -51,7 +51,7 @@ internal static partial class PhysicalSelectCompiler
             {
                 if (index.ColumnExprs.Count > k && index.ColumnExprs[k] != null)
                     continue;
-                if (string.Equals(index.Columns[k], expr.Name, StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(index.Columns[k], expr.Name))
                 {
                     indexColumn = k;
                     break;
@@ -65,7 +65,7 @@ internal static partial class PhysicalSelectCompiler
         {
             var expr = resultExprs[i].Expression!;
             var colInfo = table.Columns.FirstOrDefault(c =>
-                string.Equals(c.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+                SqlIdentifier.Equals(c.Name, expr.Name));
             if (colInfo != null && IsIntegerPrimaryKey(colInfo))
             {
                 b.AddOp2(Opcode.SCopy, rowidReg, resultBase + i);
@@ -76,7 +76,7 @@ internal static partial class PhysicalSelectCompiler
             {
                 if (index.ColumnExprs.Count > k && index.ColumnExprs[k] != null)
                     continue;
-                if (string.Equals(index.Columns[k], expr.Name, StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(index.Columns[k], expr.Name))
                 {
                     b.AddOp3(Opcode.Column, indexCursor, k, resultBase + i);
                     break;
@@ -107,8 +107,8 @@ internal static partial class PhysicalSelectCompiler
                     if (!ReferenceEquals(ti, table))
                         continue;
                     tableMatches =
-                        string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase);
+                        SqlIdentifier.Equals(expr.TableName, alias) ||
+                        SqlIdentifier.Equals(expr.TableName, table.Name);
                     break;
                 }
                 if (!tableMatches)
@@ -116,7 +116,7 @@ internal static partial class PhysicalSelectCompiler
             }
 
             var colInfo = table.Columns.FirstOrDefault(c =>
-                string.Equals(c.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+                SqlIdentifier.Equals(c.Name, expr.Name));
             if (colInfo != null && IsIntegerPrimaryKey(colInfo))
                 continue;
 
@@ -125,7 +125,7 @@ internal static partial class PhysicalSelectCompiler
             {
                 if (index.ColumnExprs.Count > k && index.ColumnExprs[k] != null)
                     continue;
-                if (string.Equals(index.Columns[k], expr.Name, StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(index.Columns[k], expr.Name))
                 {
                     found = true;
                     break;
@@ -327,7 +327,7 @@ internal static partial class PhysicalSelectCompiler
             return false;
 
         string op = expr.Name ?? "";
-        if (string.Equals(op, "AND", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(op, "AND"))
         {
             return TryEmitJumpIfFalseWithHoistedStringLiterals(expr.Args[0], falseLabel, ctx, columnRegs, literalRegs) &&
                    TryEmitJumpIfFalseWithHoistedStringLiterals(expr.Args[1], falseLabel, ctx, columnRegs, literalRegs);
@@ -359,7 +359,7 @@ internal static partial class PhysicalSelectCompiler
             return false;
 
         string op = expr.Name ?? "";
-        if (string.Equals(op, "AND", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(op, "AND"))
         {
             return TryEmitCoveredIndexStringJumpIfFalse(expr.Args[0], falseLabel, index, table, tableCursor, indexCursor, ctx) &&
                    TryEmitCoveredIndexStringJumpIfFalse(expr.Args[1], falseLabel, index, table, tableCursor, indexCursor, ctx);
@@ -389,7 +389,7 @@ internal static partial class PhysicalSelectCompiler
             return false;
 
         string op = expr.Name ?? "";
-        if (string.Equals(op, "AND", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(op, "AND"))
         {
             return CanEmitCoveredIndexStringJumpIfFalse(expr.Args[0], index, table, tableCursor, ctx) &&
                    CanEmitCoveredIndexStringJumpIfFalse(expr.Args[1], index, table, tableCursor, ctx);
@@ -653,8 +653,8 @@ internal static partial class PhysicalSelectCompiler
     }
 
     private static bool IsCoveredPredicateBinaryOp(string op)
-        => string.Equals(op, "AND", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(op, "OR", StringComparison.OrdinalIgnoreCase) ||
+        => SqlIdentifier.Equals(op, "AND") ||
+           SqlIdentifier.Equals(op, "OR") ||
            op is "=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">=";
 
     private static bool IsCoveredColumnRef(IndexInfo index, TableInfo table, Expr expr, CompileContext ctx)
@@ -670,8 +670,8 @@ internal static partial class PhysicalSelectCompiler
                 if (!ReferenceEquals(ti, table))
                     continue;
                 tableMatches =
-                    string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase);
+                    SqlIdentifier.Equals(expr.TableName, alias) ||
+                    SqlIdentifier.Equals(expr.TableName, table.Name);
                 break;
             }
             if (!tableMatches)
@@ -679,7 +679,7 @@ internal static partial class PhysicalSelectCompiler
         }
 
         var colInfo = table.Columns.FirstOrDefault(c =>
-            string.Equals(c.Name, expr.Name, StringComparison.OrdinalIgnoreCase));
+            SqlIdentifier.Equals(c.Name, expr.Name));
         if (colInfo != null && IsIntegerPrimaryKey(colInfo))
             return true;
 
@@ -687,7 +687,7 @@ internal static partial class PhysicalSelectCompiler
         {
             if (index.ColumnExprs.Count > k && index.ColumnExprs[k] != null)
                 continue;
-            if (string.Equals(index.Columns[k], expr.Name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(index.Columns[k], expr.Name))
                 return true;
         }
 

@@ -24,23 +24,20 @@ internal sealed partial class VdbeExecutor
             int recDataLen = recMem.N;
             if (recDataBuf == null)
             {
-                _v.NChange++;
+                NoteRowInserted(in op, rowid);
                 break;
             }
 
             if (cur.FtsTable != null)
             {
+                if (!WriteFtsContent(cur.FtsTable, rowid, recDataBuf, recDataLen))
+                    return false;
                 var vals = DecodeRecordStrings(recDataBuf.AsSpan(0, recDataLen));
                 cur.FtsTable.Remove(rowid);
                 cur.FtsTable.Index(rowid, vals);
-                _v.NChange++;
                 if (_v.Db is SatsaviConnection connFts)
-                {
                     connFts.InvalidateFtsCaches();
-                    connFts.LastInsertRowid = rowid;
-                    connFts.Changes++;
-                    connFts.TotalChanges++;
-                }
+                NoteRowInserted(in op, rowid);
 
                 break;
             }
@@ -55,13 +52,7 @@ internal sealed partial class VdbeExecutor
                     if (rowid > cur.RTreeTable.MaxRowid) cur.RTreeTable.MaxRowid = rowid;
                 }
 
-                _v.NChange++;
-                if (_v.Db is SatsaviConnection connRt)
-                {
-                    connRt.LastInsertRowid = rowid;
-                    connRt.Changes++;
-                    connRt.TotalChanges++;
-                }
+                NoteRowInserted(in op, rowid);
 
                 break;
             }
@@ -81,7 +72,6 @@ internal sealed partial class VdbeExecutor
                 cur.EphValueSet = null;
                 EphemeralRowFingerprintSetPool.Return(cur.EphFingerprintSet as EphemeralRowFingerprintSet);
                 cur.EphFingerprintSet = null;
-                _v.NChange++;
                 break;
             }
 
@@ -116,26 +106,49 @@ internal sealed partial class VdbeExecutor
                 }
                 else
                 {
-                    if (_v.Db is SatsaviConnection rowidConn)
-                        rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
+                    if (_v.Db is SatsaviConnection rowidConn && ReferenceEquals(cur.PBtCursor?.Pbtree, _v.Btree))
+                    {
+                        if (cur.HasAllocatedRowid && cur.AllocatedRowid == rowid)
+                            rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
+                        else
+                            rowidConn.InvalidateRowidCache(cur.PgnoRoot);
+                    }
                     ClearRowidExistsCaches(cur.PgnoRoot);
                 }
+
+                cur.HasAllocatedRowid = false;
             }
 
             InvalidateCursorRowCache(cur);
             _v.CacheCtr++;
-            _v.NChange++;
-            if (_v.Db is SatsaviConnection connIns)
-            {
-                connIns.LastInsertRowid = rowid;
-                connIns.Changes++;
-                connIns.TotalChanges++;
-            }
+            NoteRowInserted(in op, rowid);
 
             break;
 
         } while (false);
         return true;
+    }
+
+    private long _lastInsertRowidBeforeRow;
+    private bool _insertedRowSetLastRowid;
+
+    private void NoteRowInserted(in VdbeOp op, long rowid)
+    {
+        if (op.P1 == 0 && _v.CountedRowChanges == RowChangeCounting.Inserts)
+            _v.NChange++;
+        _insertedRowSetLastRowid = false;
+        if ((op.P5 & VdbeOpFlags.InsertSetsLastRowid) != 0 && _v.Db is SatsaviConnection connection)
+        {
+            _lastInsertRowidBeforeRow = connection.LastInsertRowid;
+            _insertedRowSetLastRowid = true;
+            connection.LastInsertRowid = rowid;
+        }
+    }
+
+    private void NoteRowDeleted(in VdbeOp op)
+    {
+        if (op.P1 == 0 && _v.CountedRowChanges == RowChangeCounting.Deletes)
+            _v.NChange++;
     }
 
     private bool ExecuteDelete(in VdbeOp op)
@@ -145,14 +158,12 @@ internal sealed partial class VdbeExecutor
             var cur = _v.Cursor(op.P1);
             if (cur?.FtsTable != null)
             {
+                if (!WriteFtsContent(cur.FtsTable, cur.FtsCurrentRowid, null, 0))
+                    return false;
                 cur.FtsTable.Remove(cur.FtsCurrentRowid);
-                _v.NChange++;
                 if (_v.Db is SatsaviConnection connFtsDel)
-                {
                     connFtsDel.InvalidateFtsCaches();
-                    connFtsDel.Changes++;
-                    connFtsDel.TotalChanges++;
-                }
+                NoteRowDeleted(in op);
 
                 break;
             }
@@ -160,12 +171,7 @@ internal sealed partial class VdbeExecutor
             if (cur?.RTreeTable != null)
             {
                 cur.RTreeTable.Entries.Remove(cur.RTreeCurrentRowid);
-                _v.NChange++;
-                if (_v.Db is SatsaviConnection connRtDel)
-                {
-                    connRtDel.Changes++;
-                    connRtDel.TotalChanges++;
-                }
+                NoteRowDeleted(in op);
 
                 break;
             }
@@ -178,12 +184,7 @@ internal sealed partial class VdbeExecutor
                     if (_v.Db is SatsaviConnection rowidConn)
                         rowidConn.InvalidateRowidCache(cur.PgnoRoot);
                     ClearRowidExistsCaches(cur.PgnoRoot);
-                    _v.NChange++;
-                    if (_v.Db is SatsaviConnection connDel)
-                    {
-                        connDel.Changes++;
-                        connDel.TotalChanges++;
-                    }
+                    NoteRowDeleted(in op);
                 }
                 else
                 {
@@ -197,12 +198,7 @@ internal sealed partial class VdbeExecutor
             }
             else
             {
-                _v.NChange++;
-                if (_v.Db is SatsaviConnection connDel2)
-                {
-                    connDel2.Changes++;
-                    connDel2.TotalChanges++;
-                }
+                NoteRowDeleted(in op);
             }
 
             break;
@@ -242,13 +238,7 @@ internal sealed partial class VdbeExecutor
                         return false;
                     }
                     if (conflict)
-                    {
-                        string colName = cur.IndexData.Columns.Count > 0
-                            ? cur.IndexData.Columns[0]
-                            : "?";
-                        throw new SatsaviException(
-                            $"UNIQUE constraint failed: {cur.IndexData.TableName}.{colName}");
-                    }
+                        throw UniqueConstraintFailure(cur.IndexData);
                 }
                 var nativeInsertRc = PersistentIndexStore.Upsert(
                     cur.PBtCursor!, nativeKeys, rowid);
@@ -282,15 +272,9 @@ internal sealed partial class VdbeExecutor
                     if (chkPos < cur.IndexData.Entries.Count)
                     {
                         var existing = cur.IndexData.Entries[chkPos];
-                        if (SatsaviDB.Compiler.IndexInfo.CompareKeys(existing.Keys, keys, nCols) == 0
+                        if (cur.IndexData.CompareKeys(existing.Keys, keys, nCols) == 0
                             && existing.Rowid != rowid)
-                        {
-                            string colName = cur.IndexData.Columns.Count > 0
-                                ? cur.IndexData.Columns[0]
-                                : "?";
-                            throw new SatsaviDB.SatsaviException(
-                                $"UNIQUE constraint failed: {cur.IndexData.TableName}.{colName}");
-                        }
+                            throw UniqueConstraintFailure(cur.IndexData);
                     }
                 }
             }
@@ -319,6 +303,42 @@ internal sealed partial class VdbeExecutor
 
         } while (false);
         return true;
+    }
+
+    private SatsaviException UniqueConstraintFailure(IndexInfo index)
+    {
+        if (_insertedRowSetLastRowid && _v.Db is SatsaviConnection connection)
+            connection.LastInsertRowid = _lastInsertRowidBeforeRow;
+        _insertedRowSetLastRowid = false;
+        return UniqueConstraintException(index);
+    }
+
+    internal static SatsaviException UniqueConstraintException(IndexInfo index)
+        => new(UniqueConstraintMessage(index), (int)ResultCode.Constraint, UniqueConstraintCode(index));
+
+    internal static int UniqueConstraintCode(IndexInfo index)
+        => index.IsPrimaryKey ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintUnique;
+
+    internal static string UniqueConstraintMessage(IndexInfo index)
+    {
+        for (int i = 0; i < index.ColumnExprs.Count; i++)
+        {
+            if (index.ColumnExprs[i] is { Kind: not ExprKind.Column })
+                return $"UNIQUE constraint failed: index '{index.Name}'";
+        }
+
+        var columns = new System.Text.StringBuilder("UNIQUE constraint failed: ");
+        for (int i = 0; i < index.Columns.Count; i++)
+        {
+            if (i > 0)
+                columns.Append(", ");
+            string column = i < index.ColumnExprs.Count && index.ColumnExprs[i] is { } collated
+                ? collated.Name ?? ""
+                : index.Columns[i];
+            columns.Append(index.TableName).Append('.').Append(column);
+        }
+
+        return columns.ToString();
     }
 
     private bool ExecuteIndexDelete(in VdbeOp op, Mem[] aMem)
@@ -369,5 +389,46 @@ internal sealed partial class VdbeExecutor
             break;
         } while (false);
         return true;
+    }
+
+    private bool WriteFtsContent(FtsIndex index, long rowid, byte[]? record, int recordLength)
+    {
+        if (index.ContentTable == null || _v.Btree == null || _v.Db is not SatsaviConnection connection)
+            return true;
+        var content = connection.Schema.FindTable(index.ContentTable);
+        if (content == null || content.RootPage <= 0)
+            return true;
+
+        var rc = _v.Btree.OpenCursor(out BtCursor? cursor, (uint)content.RootPage, wrFlag: true, keyInfo: null);
+        if (rc != ResultCode.OK || cursor == null)
+            return FailFtsContentWrite(rc);
+        try
+        {
+            rc = cursor.TableMoveto(rowid, 0, out int result);
+            if (rc == ResultCode.OK && result == 0 && cursor.EState == CursorState.Valid)
+                rc = cursor.Delete(0);
+            if (rc == ResultCode.OK && record != null)
+            {
+                rc = cursor.Insert(new BtreePayload
+                {
+                    NKey = rowid,
+                    PData = record,
+                    NData = recordLength,
+                }, 0, 0);
+            }
+        }
+        finally
+        {
+            cursor.Close();
+        }
+
+        return rc == ResultCode.OK || FailFtsContentWrite(rc);
+    }
+
+    private bool FailFtsContentWrite(ResultCode rc)
+    {
+        _v.Rc = (int)rc;
+        _v.ZErrMsg = $"FTS content write failed: {rc}";
+        return false;
     }
 }

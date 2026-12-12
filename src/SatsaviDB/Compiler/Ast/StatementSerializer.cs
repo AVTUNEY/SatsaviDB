@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -15,192 +17,583 @@ internal static class StatementSerializer
         _ => throw new NotSupportedException($"Cannot serialize {stmt.GetType().Name} to SQL")
     };
 
-    private static string InsertToSql(InsertStmt ins)
-    {
-        var sb = new StringBuilder("INSERT");
-        if (ins.OnConflict == ConflictClause.Replace) sb.Append(" OR REPLACE");
-        else if (ins.OnConflict == ConflictClause.Ignore) sb.Append(" OR IGNORE");
-        sb.Append($" INTO {Q(ins.Schema != null ? ins.Schema + "." + ins.Table : ins.Table)}");
-        if (ins.Columns != null && ins.Columns.Count > 0)
-            sb.Append($" ({string.Join(", ", ins.Columns)})");
-        if (ins.Values != null)
-        {
-            sb.Append(" VALUES ");
-            for (int _ri = 0; _ri < ins.Values.Count; _ri++)
-            {
-                if (_ri > 0) sb.Append(", ");
-                sb.Append('(');
-                AppendJoined(sb, ins.Values[_ri], ExprToSql);
-                sb.Append(')');
-            }
-        }
-        return sb.ToString();
-    }
-
-    private static string UpdateToSql(UpdateStmt upd)
-    {
-        var sb = new StringBuilder($"UPDATE {Q(upd.Table)} SET ");
-        AppendJoined(sb, upd.Sets, s => $"{s.Col} = {ExprToSql(s.Val)}");
-        if (upd.Where != null) sb.Append($" WHERE {ExprToSql(upd.Where)}");
-        return sb.ToString();
-    }
-
-    private static string DeleteToSql(DeleteStmt del)
-    {
-        var sb = new StringBuilder($"DELETE FROM {Q(del.Table)}");
-        if (del.Where != null) sb.Append($" WHERE {ExprToSql(del.Where)}");
-        return sb.ToString();
-    }
-
     public static string ExprToSql(Expr? e)
     {
-        if (e == null) return "NULL";
-        return e.Kind switch
-        {
-            ExprKind.Lit_Null => "NULL",
-            ExprKind.Lit_Int => e.IntVal.ToString(),
-            ExprKind.Lit_Float => e.FloatVal.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            ExprKind.Lit_String => "'" + (e.StrVal ?? "").Replace("'", "''") + "'",
-            ExprKind.Lit_Blob => $"X'{(e.StrVal ?? "")}'",
-            ExprKind.Column => e.TableName != null ? $"{e.TableName}.{e.Name}" : e.Name ?? "?",
-            ExprKind.Star => "*",
-            ExprKind.Rowid => "rowid",
-            ExprKind.Binary => $"({ExprToSql(e.Args?[0])} {e.Name} {ExprToSql(e.Args?[1])})",
-            ExprKind.Unary => $"({e.Name} {ExprToSql(e.Args?[0])})",
-            ExprKind.Function => BuildFunctionSql(e),
-            ExprKind.Variable => e.VarName ?? $"?{e.VarNumber}",
-            ExprKind.IsNull => $"({ExprToSql(e.Args?[0])} IS NULL)",
-            ExprKind.IsNotNull => $"({ExprToSql(e.Args?[0])} IS NOT NULL)",
-            ExprKind.Between => $"({ExprToSql(e.Args?[0])} BETWEEN {ExprToSql(e.Args?[1])} AND {ExprToSql(e.Args?[2])})",
-            ExprKind.In_List => BuildInListSql(e),
-            ExprKind.In_Select => $"({ExprToSql(e.Args?[0])} IN ({SelectToSql(e.SubSelect!)}))",
-            ExprKind.Subquery => $"({SelectToSql(e.SubSelect!)})",
-            ExprKind.Exists => $"EXISTS ({SelectToSql(e.SubSelect!)})",
-            ExprKind.Cast => $"CAST({ExprToSql(e.Args?[0])} AS {e.Name})",
-            ExprKind.Like => $"({ExprToSql(e.Args?[0])} LIKE {ExprToSql(e.Args?[1])})",
-            ExprKind.Glob => $"({ExprToSql(e.Args?[0])} GLOB {ExprToSql(e.Args?[1])})",
-            ExprKind.Raise => $"RAISE({e.RaiseHow.ToString().ToUpper()}{(e.StrVal != null ? ", '" + e.StrVal + "'" : "")})",
-            ExprKind.Case => BuildCaseSql(e),
-            _ => e.StrVal ?? e.Name ?? "?"
-        };
-    }
-
-    private static string BuildInListSql(Expr e)
-    {
-        var sb = new StringBuilder("(").Append(ExprToSql(e.Args?[0])).Append(" IN (");
-        if (e.Args != null)
-            for (int _i = 1; _i < e.Args.Count; _i++)
-            {
-                if (_i > 1) sb.Append(", ");
-                sb.Append(ExprToSql(e.Args[_i]));
-            }
-        return sb.Append("))").ToString();
-    }
-
-    private static string BuildCaseSql(Expr e)
-    {
-        var sb = new StringBuilder("CASE");
-        if (e.LeftExpr != null) sb.Append(' ').Append(ExprToSql(e.LeftExpr));
-        IReadOnlyList<Expr> args = e.Args is null ? Array.Empty<Expr>() : e.Args;
-        bool hasElse = args.Count % 2 == 1;
-        int nPairs = hasElse ? args.Count - 1 : args.Count;
-        for (int i = 0; i < nPairs; i += 2)
-            sb.Append(" WHEN ").Append(ExprToSql(args[i])).Append(" THEN ").Append(ExprToSql(args[i + 1]));
-        if (hasElse) sb.Append(" ELSE ").Append(ExprToSql(args[args.Count - 1]));
-        sb.Append(" END");
-        return sb.ToString();
-    }
-
-    private static string BuildFunctionSql(Expr e)
-    {
         var sb = new StringBuilder();
-        sb.Append(e.Name).Append('(');
-        if (e.Args != null) AppendJoined(sb, e.Args, ExprToSql);
-        sb.Append(')');
-        if (e.Over != null)
-        {
-            sb.Append(" OVER (");
-            bool needSpace = false;
-            if (e.Over.PartitionBy?.Count > 0)
-            {
-                sb.Append("PARTITION BY ");
-                AppendJoined(sb, e.Over.PartitionBy, ExprToSql);
-                needSpace = true;
-            }
-            if (e.Over.OrderBy?.Count > 0)
-            {
-                if (needSpace) sb.Append(' ');
-                sb.Append("ORDER BY ");
-                AppendJoined(sb, e.Over.OrderBy, o => ExprToSql(o.Expr) + (o.Desc ? " DESC" : ""));
-                needSpace = true;
-            }
-            if (e.Over.FrameType != WindowFrameType.Range ||
-                e.Over.FrameStart != WindowFrameBound.UnboundedPreceding ||
-                e.Over.FrameEnd != WindowFrameBound.CurrentRow)
-            {
-                if (needSpace) sb.Append(' ');
-                string ft = e.Over.FrameType == WindowFrameType.Rows ? "ROWS" : "RANGE";
-                sb.Append(ft).Append(' ').Append(FrameBoundToSql(e.Over.FrameStart, e.Over.FrameStartOffset));
-                if (e.Over.FrameEnd != WindowFrameBound.CurrentRow)
-                    sb.Append(" AND ").Append(FrameBoundToSql(e.Over.FrameEnd, e.Over.FrameEndOffset));
-            }
-            sb.Append(')');
-        }
+        AppendExpr(sb, e);
         return sb.ToString();
     }
-
-    private static string FrameBoundToSql(WindowFrameBound bound, Expr? offset) => bound switch
-    {
-        WindowFrameBound.UnboundedPreceding => "UNBOUNDED PRECEDING",
-        WindowFrameBound.Preceding => (offset != null ? ExprToSql(offset) : "1") + " PRECEDING",
-        WindowFrameBound.CurrentRow => "CURRENT ROW",
-        WindowFrameBound.Following => (offset != null ? ExprToSql(offset) : "1") + " FOLLOWING",
-        WindowFrameBound.UnboundedFollowing => "UNBOUNDED FOLLOWING",
-        _ => "CURRENT ROW"
-    };
 
     public static string SelectToSql(Select sel)
     {
         var sb = new StringBuilder();
-        AppendSelectBranch(sb, sel);
+        AppendSelect(sb, sel);
         return sb.ToString();
     }
 
-    public static string SelectBranchToSql(Select sel)
+    public static string SelectWithCtesToSql(List<CteDefinition>? outerCtes, Select sel)
+    {
+        if (outerCtes is not { Count: > 0 })
+            return SelectToSql(sel);
+        var ctes = new List<CteDefinition>(outerCtes);
+        if (sel.Ctes != null)
+            ctes.AddRange(sel.Ctes);
+        var sb = new StringBuilder();
+        AppendWith(sb, ctes);
+        AppendCompound(sb, sel);
+        return sb.ToString();
+    }
+
+    public static string SelectBranchToSql(Select sel, List<CteDefinition>? compoundCtes = null)
     {
         var sb = new StringBuilder();
+        AppendWith(sb, compoundCtes);
         AppendOneBranch(sb, sel);
         return sb.ToString();
     }
 
     public static string CteToSql(CteDefinition cte)
     {
-        var sb = new StringBuilder(cte.Name);
-        if (cte.ColumnNames is { Count: > 0 })
-        {
-            sb.Append('(');
-            AppendJoined(sb, cte.ColumnNames, static name => name);
-            sb.Append(')');
-        }
-
-        sb.Append(" AS (")
-            .Append(SelectToSql(cte.Body))
-            .Append(')');
+        var sb = new StringBuilder();
+        AppendCte(sb, cte);
         return sb.ToString();
     }
 
-    private static void AppendSelectBranch(StringBuilder sb, Select sel)
+    public static string QuoteIdentifier(string name)
+    {
+        if (IsBareIdentifier(name))
+            return name;
+        return "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+    }
+
+    private static bool IsBareIdentifier(string name)
+    {
+        if (name.Length == 0 || Tokenizer.IsKeyword(name))
+            return false;
+        char first = name[0];
+        if (!(char.IsAsciiLetter(first) || first == '_'))
+            return false;
+        foreach (char c in name)
+        {
+            if (!(char.IsAsciiLetterOrDigit(c) || c == '_' || c == '$'))
+                return false;
+        }
+        return true;
+    }
+
+    private static string InsertToSql(InsertStmt ins)
+    {
+        var sb = new StringBuilder();
+        AppendWith(sb, ins.Ctes);
+        sb.Append("INSERT");
+        AppendConflict(sb, ins.OnConflict);
+        sb.Append(" INTO ");
+        AppendQualifiedName(sb, ins.Schema, ins.Table);
+        if (ins.Columns is { Count: > 0 })
+        {
+            sb.Append(" (");
+            AppendJoined(sb, ins.Columns, QuoteIdentifier);
+            sb.Append(')');
+        }
+
+        if (ins.DefaultValues)
+        {
+            sb.Append(" DEFAULT VALUES");
+        }
+        else if (ins.SelectSource != null)
+        {
+            sb.Append(' ');
+            AppendSelect(sb, ins.SelectSource);
+        }
+        else if (ins.Values != null)
+        {
+            sb.Append(" VALUES ");
+            for (int row = 0; row < ins.Values.Count; row++)
+            {
+                if (row > 0) sb.Append(", ");
+                sb.Append('(');
+                AppendExprList(sb, ins.Values[row]);
+                sb.Append(')');
+            }
+        }
+
+        AppendUpsert(sb, ins);
+        AppendReturning(sb, ins.Returning);
+        return sb.ToString();
+    }
+
+    private static void AppendUpsert(StringBuilder sb, InsertStmt ins)
+    {
+        if (!ins.UpsertDoNothing && ins.UpsertSetClauses == null)
+            return;
+
+        sb.Append(" ON CONFLICT");
+        if (ins.UpsertConflictCols != null)
+        {
+            sb.Append(" (");
+            AppendJoined(sb, ins.UpsertConflictCols, QuoteIdentifier);
+            sb.Append(')');
+            AppendClause(sb, " WHERE ", ins.UpsertConflictWhere);
+        }
+
+        if (ins.UpsertDoNothing)
+        {
+            sb.Append(" DO NOTHING");
+            return;
+        }
+
+        sb.Append(" DO UPDATE SET ");
+        AppendAssignments(sb, ins.UpsertSetClauses!);
+        AppendClause(sb, " WHERE ", ins.UpsertDoUpdateWhere);
+    }
+
+    private static string UpdateToSql(UpdateStmt upd)
+    {
+        var sb = new StringBuilder();
+        AppendWith(sb, upd.Ctes);
+        sb.Append("UPDATE");
+        AppendConflict(sb, upd.OnConflict);
+        sb.Append(' ');
+        AppendQualifiedName(sb, upd.Schema, upd.Table);
+        if (upd.Alias != null)
+            sb.Append(" AS ").Append(QuoteIdentifier(upd.Alias));
+        sb.Append(" SET ");
+        AppendAssignments(sb, upd.Sets);
+        if (upd.From is { Count: > 0 })
+        {
+            sb.Append(" FROM ");
+            AppendFrom(sb, upd.From);
+        }
+        AppendClause(sb, " WHERE ", upd.Where);
+        AppendOrderBy(sb, upd.OrderBy);
+        AppendLimit(sb, upd.Limit, upd.Offset, withTies: false);
+        AppendReturning(sb, upd.Returning);
+        return sb.ToString();
+    }
+
+    private static string DeleteToSql(DeleteStmt del)
+    {
+        var sb = new StringBuilder();
+        AppendWith(sb, del.Ctes);
+        sb.Append("DELETE FROM ");
+        AppendQualifiedName(sb, del.Schema, del.Table);
+        AppendClause(sb, " WHERE ", del.Where);
+        AppendOrderBy(sb, del.OrderBy);
+        AppendLimit(sb, del.Limit, del.Offset, withTies: false);
+        AppendReturning(sb, del.Returning);
+        return sb.ToString();
+    }
+
+    private static void AppendConflict(StringBuilder sb, ConflictClause conflict)
+    {
+        string? keyword = conflict switch
+        {
+            ConflictClause.Rollback => "ROLLBACK",
+            ConflictClause.Abort => "ABORT",
+            ConflictClause.Fail => "FAIL",
+            ConflictClause.Ignore => "IGNORE",
+            ConflictClause.Replace => "REPLACE",
+            _ => null,
+        };
+        if (keyword != null)
+            sb.Append(" OR ").Append(keyword);
+    }
+
+    private static void AppendAssignments(StringBuilder sb, List<(string Col, Expr Val)> assignments)
+    {
+        for (int i = 0; i < assignments.Count; i++)
+        {
+            if (i > 0) sb.Append(", ");
+            sb.Append(QuoteIdentifier(assignments[i].Col)).Append(" = ");
+            AppendExpr(sb, assignments[i].Val);
+        }
+    }
+
+    private static void AppendReturning(StringBuilder sb, List<ResultColumn>? returning)
+    {
+        if (returning is not { Count: > 0 })
+            return;
+        sb.Append(" RETURNING ");
+        AppendResultColumns(sb, returning);
+    }
+
+    private static void AppendQualifiedName(StringBuilder sb, string? schema, string name)
+    {
+        if (schema != null)
+            sb.Append(QuoteIdentifier(schema)).Append('.');
+        sb.Append(QuoteIdentifier(name));
+    }
+
+    private static void AppendExpr(StringBuilder sb, Expr? e)
+    {
+        if (e == null)
+        {
+            sb.Append("NULL");
+            return;
+        }
+
+        if (e.Collation != null)
+        {
+            sb.Append('(');
+            AppendExprWithoutCollation(sb, e);
+            sb.Append(" COLLATE ").Append(QuoteIdentifier(e.Collation)).Append(')');
+            return;
+        }
+
+        AppendExprWithoutCollation(sb, e);
+    }
+
+    private static void AppendExprWithoutCollation(StringBuilder sb, Expr e)
+    {
+        switch (e.Kind)
+        {
+            case ExprKind.Lit_Null:
+                sb.Append("NULL");
+                break;
+            case ExprKind.Lit_Int:
+                AppendInteger(sb, e.IntVal);
+                break;
+            case ExprKind.Lit_Float:
+                AppendReal(sb, e.FloatVal);
+                break;
+            case ExprKind.Lit_String:
+                AppendStringLiteral(sb, e.StrVal ?? string.Empty);
+                break;
+            case ExprKind.Lit_Blob:
+                sb.Append("X'").Append(e.StrVal ?? string.Empty).Append('\'');
+                break;
+            case ExprKind.Column:
+                if (e.SchemaName != null && e.TableName != null)
+                    sb.Append(QuoteIdentifier(e.SchemaName)).Append('.');
+                if (e.TableName != null)
+                    sb.Append(QuoteIdentifier(e.TableName)).Append('.');
+                sb.Append(QuoteIdentifier(e.Name ?? string.Empty));
+                break;
+            case ExprKind.Star:
+                if (e.TableName != null)
+                    sb.Append(QuoteIdentifier(e.TableName)).Append('.');
+                sb.Append('*');
+                break;
+            case ExprKind.Rowid:
+                sb.Append("rowid");
+                break;
+            case ExprKind.Binary:
+                sb.Append('(');
+                AppendExpr(sb, Arg(e, 0));
+                sb.Append(' ').Append(e.Name).Append(' ');
+                AppendExpr(sb, Arg(e, 1));
+                sb.Append(')');
+                break;
+            case ExprKind.Unary when e.Name == "+":
+                sb.Append('+');
+                AppendExpr(sb, Arg(e, 0));
+                break;
+            case ExprKind.Unary:
+                sb.Append('(').Append(e.Name).Append(' ');
+                AppendExpr(sb, Arg(e, 0));
+                sb.Append(')');
+                break;
+            case ExprKind.Function:
+                AppendFunction(sb, e);
+                break;
+            case ExprKind.Variable:
+                sb.Append(e.VarNumber > 0 ? "?" + e.VarNumber.ToString(CultureInfo.InvariantCulture) : e.VarName ?? "?");
+                break;
+            case ExprKind.IsNull:
+                sb.Append('(');
+                AppendExpr(sb, Arg(e, 0));
+                sb.Append(" IS NULL)");
+                break;
+            case ExprKind.IsNotNull:
+                sb.Append('(');
+                AppendExpr(sb, Arg(e, 0));
+                sb.Append(" IS NOT NULL)");
+                break;
+            case ExprKind.Between:
+                sb.Append('(');
+                AppendExpr(sb, Arg(e, 0));
+                sb.Append(e.Negated ? " NOT BETWEEN " : " BETWEEN ");
+                AppendExpr(sb, Arg(e, 1));
+                sb.Append(" AND ");
+                AppendExpr(sb, Arg(e, 2));
+                sb.Append(')');
+                break;
+            case ExprKind.In_List:
+                sb.Append('(');
+                AppendExpr(sb, Arg(e, 0));
+                sb.Append(e.Negated ? " NOT IN (" : " IN (");
+                if (e.Args != null)
+                {
+                    for (int i = 1; i < e.Args.Count; i++)
+                    {
+                        if (i > 1) sb.Append(", ");
+                        AppendExpr(sb, e.Args[i]);
+                    }
+                }
+                sb.Append("))");
+                break;
+            case ExprKind.In_Select:
+                sb.Append('(');
+                AppendExpr(sb, Arg(e, 0));
+                sb.Append(e.Negated ? " NOT IN (" : " IN (");
+                AppendSelect(sb, e.SubSelect!);
+                sb.Append("))");
+                break;
+            case ExprKind.Subquery:
+                sb.Append('(');
+                AppendSelect(sb, e.SubSelect!);
+                sb.Append(')');
+                break;
+            case ExprKind.Exists:
+                sb.Append(e.Negated ? "(NOT EXISTS (" : "(EXISTS (");
+                AppendSelect(sb, e.SubSelect!);
+                sb.Append("))");
+                break;
+            case ExprKind.Cast:
+                sb.Append("CAST(");
+                AppendExpr(sb, Arg(e, 0));
+                sb.Append(" AS ").Append(QuoteIdentifier(e.CastType ?? "BLOB")).Append(')');
+                break;
+            case ExprKind.Like:
+            case ExprKind.Glob:
+            case ExprKind.Regexp:
+                AppendPatternMatch(sb, e);
+                break;
+            case ExprKind.Raise:
+                sb.Append("RAISE(").Append(e.RaiseHow.ToString().ToUpperInvariant());
+                if (e.StrVal != null)
+                {
+                    sb.Append(", ");
+                    AppendStringLiteral(sb, e.StrVal);
+                }
+                sb.Append(')');
+                break;
+            case ExprKind.Case:
+                AppendCase(sb, e);
+                break;
+            default:
+                throw new NotSupportedException($"Cannot serialize expression kind {e.Kind} to SQL");
+        }
+    }
+
+    private static Expr? Arg(Expr e, int index)
+        => e.Args != null && index < e.Args.Count ? e.Args[index] : null;
+
+    private static void AppendInteger(StringBuilder sb, long value)
+    {
+        if (value >= 0)
+            sb.Append(value.ToString(CultureInfo.InvariantCulture));
+        else if (value == long.MinValue)
+            sb.Append("(-9223372036854775807 - 1)");
+        else
+            sb.Append("(-").Append((-value).ToString(CultureInfo.InvariantCulture)).Append(')');
+    }
+
+    private static void AppendReal(StringBuilder sb, double value)
+    {
+        if (double.IsNaN(value))
+        {
+            sb.Append("NULL");
+            return;
+        }
+        if (double.IsPositiveInfinity(value))
+        {
+            sb.Append("1e999");
+            return;
+        }
+        if (double.IsNegativeInfinity(value))
+        {
+            sb.Append("(-1e999)");
+            return;
+        }
+
+        string text = Math.Abs(value).ToString("R", CultureInfo.InvariantCulture);
+        if (text.IndexOfAny(['.', 'E', 'e']) < 0)
+            text += ".0";
+        if (value < 0 || (value == 0 && double.IsNegative(value)))
+            sb.Append("(-").Append(text).Append(')');
+        else
+            sb.Append(text);
+    }
+
+    private static void AppendStringLiteral(StringBuilder sb, string value)
+        => sb.Append('\'').Append(value.Replace("'", "''", StringComparison.Ordinal)).Append('\'');
+
+    private static void AppendPatternMatch(StringBuilder sb, Expr e)
+    {
+        string keyword = e.Kind switch
+        {
+            ExprKind.Like => "LIKE",
+            ExprKind.Glob => "GLOB",
+            _ => "REGEXP",
+        };
+        sb.Append('(');
+        AppendExpr(sb, Arg(e, 0));
+        sb.Append(e.Negated ? " NOT " : " ").Append(keyword).Append(' ');
+        AppendExpr(sb, Arg(e, 1));
+        if (e.Args is { Count: > 2 })
+        {
+            sb.Append(" ESCAPE (");
+            AppendExpr(sb, e.Args[2]);
+            sb.Append(')');
+        }
+        sb.Append(')');
+    }
+
+    private static void AppendCase(StringBuilder sb, Expr e)
+    {
+        sb.Append("CASE");
+        if (e.LeftExpr != null)
+        {
+            sb.Append(' ');
+            AppendExpr(sb, e.LeftExpr);
+        }
+        IReadOnlyList<Expr> args = e.Args is null ? Array.Empty<Expr>() : e.Args;
+        bool hasElse = args.Count % 2 == 1;
+        int nPairs = hasElse ? args.Count - 1 : args.Count;
+        for (int i = 0; i < nPairs; i += 2)
+        {
+            sb.Append(" WHEN ");
+            AppendExpr(sb, args[i]);
+            sb.Append(" THEN ");
+            AppendExpr(sb, args[i + 1]);
+        }
+        if (hasElse)
+        {
+            sb.Append(" ELSE ");
+            AppendExpr(sb, args[args.Count - 1]);
+        }
+        sb.Append(" END");
+    }
+
+    private static bool IsBareDateTimeKeyword(Expr e)
+        => (e.Args == null || e.Args.Count == 0) && e.Over == null && e.Filter == null && !e.Distinct &&
+           (SqlIdentifier.Equals(e.Name, "current_date") ||
+            SqlIdentifier.Equals(e.Name, "current_time") ||
+            SqlIdentifier.Equals(e.Name, "current_timestamp"));
+
+    private static void AppendFunction(StringBuilder sb, Expr e)
+    {
+        if (IsBareDateTimeKeyword(e))
+        {
+            sb.Append(e.Name);
+            return;
+        }
+
+        sb.Append(SatsaviDB.Functions.FunctionRegistry.DisplayName(e.Name ?? string.Empty)).Append('(');
+        if (e.Distinct)
+            sb.Append("DISTINCT ");
+        if (e.Args != null)
+            AppendExprList(sb, e.Args);
+        sb.Append(')');
+
+        if (e.Filter != null)
+        {
+            sb.Append(" FILTER (WHERE ");
+            AppendExpr(sb, e.Filter);
+            sb.Append(')');
+        }
+
+        if (e.Over != null)
+        {
+            sb.Append(" OVER (");
+            AppendWindowSpec(sb, e.Over);
+            sb.Append(')');
+        }
+    }
+
+    private static void AppendWindowSpec(StringBuilder sb, WindowSpec spec)
+    {
+        bool needSpace = false;
+        if (spec.WindowName != null)
+        {
+            sb.Append(QuoteIdentifier(spec.WindowName));
+            needSpace = true;
+        }
+        if (spec.PartitionBy is { Count: > 0 })
+        {
+            if (needSpace) sb.Append(' ');
+            sb.Append("PARTITION BY ");
+            AppendExprList(sb, spec.PartitionBy);
+            needSpace = true;
+        }
+        if (spec.OrderBy is { Count: > 0 })
+        {
+            if (needSpace) sb.Append(' ');
+            sb.Append("ORDER BY ");
+            AppendOrderByItems(sb, spec.OrderBy);
+            needSpace = true;
+        }
+        if (spec.FrameType != WindowFrameType.Range ||
+            spec.FrameStart != WindowFrameBound.UnboundedPreceding ||
+            spec.FrameEnd != WindowFrameBound.CurrentRow)
+        {
+            if (needSpace) sb.Append(' ');
+            sb.Append(spec.FrameType switch
+            {
+                WindowFrameType.Rows => "ROWS",
+                WindowFrameType.Groups => "GROUPS",
+                _ => "RANGE",
+            });
+            sb.Append(" BETWEEN ").Append(FrameBoundToSql(spec.FrameStart, spec.FrameStartOffset));
+            sb.Append(" AND ").Append(FrameBoundToSql(spec.FrameEnd, spec.FrameEndOffset));
+        }
+    }
+
+    private static string FrameBoundToSql(WindowFrameBound bound, Expr? offset) => bound switch
+    {
+        WindowFrameBound.UnboundedPreceding => "UNBOUNDED PRECEDING",
+        WindowFrameBound.Preceding => "(" + (offset != null ? ExprToSql(offset) : "1") + ") PRECEDING",
+        WindowFrameBound.CurrentRow => "CURRENT ROW",
+        WindowFrameBound.Following => "(" + (offset != null ? ExprToSql(offset) : "1") + ") FOLLOWING",
+        WindowFrameBound.UnboundedFollowing => "UNBOUNDED FOLLOWING",
+        _ => "CURRENT ROW"
+    };
+
+    private static void AppendWith(StringBuilder sb, List<CteDefinition>? ctes)
+    {
+        if (ctes is not { Count: > 0 })
+            return;
+        sb.Append("WITH ");
+        for (int i = 0; i < ctes.Count; i++)
+        {
+            if (i > 0) sb.Append(", ");
+            AppendCte(sb, ctes[i]);
+        }
+        sb.Append(' ');
+    }
+
+    private static void AppendCte(StringBuilder sb, CteDefinition cte)
+    {
+        sb.Append(QuoteIdentifier(cte.Name));
+        if (cte.ColumnNames is { Count: > 0 })
+        {
+            sb.Append('(');
+            AppendJoined(sb, cte.ColumnNames, QuoteIdentifier);
+            sb.Append(')');
+        }
+        sb.Append(" AS (");
+        AppendSelect(sb, cte.Body);
+        sb.Append(')');
+    }
+
+    private static void AppendSelect(StringBuilder sb, Select sel)
+    {
+        AppendWith(sb, sel.Ctes);
+        AppendCompound(sb, sel);
+    }
+
+    private static void AppendCompound(StringBuilder sb, Select sel)
     {
         if (sel.Prior != null)
         {
-            AppendSelectBranch(sb, sel.Prior);
+            AppendCompound(sb, sel.Prior);
             sb.Append(sel.CompoundOp switch
             {
-                CompoundOp.Union => " UNION ",
                 CompoundOp.UnionAll => " UNION ALL ",
                 CompoundOp.Intersect => " INTERSECT ",
                 CompoundOp.Except => " EXCEPT ",
-                _ => " UNION "
+                _ => " UNION ",
             });
         }
         AppendOneBranch(sb, sel);
@@ -210,57 +603,199 @@ internal static class StatementSerializer
     {
         sb.Append("SELECT ");
         if (sel.Distinct) sb.Append("DISTINCT ");
-        AppendJoined(sb, sel.Columns, c =>
-        {
-            string expr = ExprToSql(c.Expression);
-            return c.Alias != null ? $"{expr} AS {c.Alias}" : expr;
-        });
+        else if (sel.All) sb.Append("ALL ");
+        AppendResultColumns(sb, sel.Columns);
 
         if (sel.From.Count > 0)
         {
             sb.Append(" FROM ");
-            for (int i = 0; i < sel.From.Count; i++)
-            {
-                var f = sel.From[i];
-                if (i > 0)
-                {
-                    if ((f.Join & JoinType.Left) != 0) sb.Append(" LEFT JOIN ");
-                    else if (f.Join != JoinType.None) sb.Append(" JOIN ");
-                    else sb.Append(", ");
-                }
-                if (f.SubSelect != null) sb.Append($"({SelectToSql(f.SubSelect)})");
-                else sb.Append(f.TableName!);
-                if (f.Alias != null) sb.Append($" AS {f.Alias}");
-                if (f.JoinOn != null) sb.Append($" ON {ExprToSql(f.JoinOn)}");
-                else if (f.JoinUsing?.Count > 0)
-                    sb.Append($" USING ({string.Join(", ", f.JoinUsing)})");
-            }
+            AppendFrom(sb, sel.From);
         }
-        if (sel.Where != null) sb.Append($" WHERE {ExprToSql(sel.Where)}");
-        if (sel.GroupBy?.Count > 0)
+        AppendClause(sb, " WHERE ", sel.Where);
+        if (sel.GroupBy is { Count: > 0 })
         {
             sb.Append(" GROUP BY ");
-            AppendJoined(sb, sel.GroupBy, ExprToSql);
+            AppendExprList(sb, sel.GroupBy);
         }
-        if (sel.Having != null) sb.Append($" HAVING {ExprToSql(sel.Having)}");
-        if (sel.OrderBy?.Count > 0)
+        AppendClause(sb, " HAVING ", sel.Having);
+        if (sel.WindowDefs is { Count: > 0 })
         {
-            sb.Append(" ORDER BY ");
-            AppendJoined(sb, sel.OrderBy, o => ExprToSql(o.Expr) + (o.Desc ? " DESC" : ""));
+            sb.Append(" WINDOW ");
+            for (int i = 0; i < sel.WindowDefs.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append(QuoteIdentifier(sel.WindowDefs[i].Name)).Append(" AS (");
+                AppendWindowSpec(sb, sel.WindowDefs[i].Spec);
+                sb.Append(')');
+            }
         }
-        if (sel.Limit != null) sb.Append($" LIMIT {ExprToSql(sel.Limit)}");
-        if (sel.WithTies) sb.Append(" WITH TIES");
-        if (sel.Offset != null) sb.Append($" OFFSET {ExprToSql(sel.Offset)}");
+        AppendOrderBy(sb, sel.OrderBy);
+        AppendLimit(sb, sel.Limit, sel.Offset, sel.WithTies);
     }
 
-    private static string Q(string name) => name.Contains('.') ? name : name;
-
-    private static void AppendJoined<T>(StringBuilder sb, List<T> list, Func<T, string> selector)
+    private static void AppendResultColumns(StringBuilder sb, List<ResultColumn> columns)
     {
-        for (int _j = 0; _j < list.Count; _j++)
+        for (int i = 0; i < columns.Count; i++)
         {
-            if (_j > 0) sb.Append(", ");
-            sb.Append(selector(list[_j]));
+            if (i > 0) sb.Append(", ");
+            ResultColumn column = columns[i];
+            if (column.IsStar && column.Expression == null)
+            {
+                if (column.TableStar != null)
+                    sb.Append(QuoteIdentifier(column.TableStar)).Append('.');
+                sb.Append('*');
+            }
+            else
+            {
+                AppendExpr(sb, column.Expression);
+            }
+            if (column.Alias != null)
+                sb.Append(" AS ").Append(QuoteIdentifier(column.Alias));
+        }
+    }
+
+    private static void AppendFrom(StringBuilder sb, List<FromItem> from)
+    {
+        for (int i = 0; i < from.Count; i++)
+        {
+            FromItem f = from[i];
+            if (i > 0)
+                AppendJoinOperator(sb, f.Join);
+            AppendFromItem(sb, f);
+        }
+    }
+
+    private static void AppendJoinOperator(StringBuilder sb, JoinType join)
+    {
+        if (join == JoinType.None)
+        {
+            sb.Append(", ");
+            return;
+        }
+        sb.Append(' ');
+        if ((join & JoinType.Natural) != 0) sb.Append("NATURAL ");
+        if ((join & JoinType.Left) != 0) sb.Append("LEFT ");
+        if ((join & JoinType.Right) != 0) sb.Append("RIGHT ");
+        if ((join & JoinType.Full) != 0) sb.Append("FULL ");
+        if ((join & JoinType.Outer) != 0) sb.Append("OUTER ");
+        if ((join & JoinType.Inner) != 0) sb.Append("INNER ");
+        if ((join & JoinType.Cross) != 0) sb.Append("CROSS ");
+        sb.Append("JOIN ");
+    }
+
+    private static void AppendFromItem(StringBuilder sb, FromItem f)
+    {
+        if (f.SubSelect != null)
+        {
+            sb.Append('(');
+            AppendSelect(sb, f.SubSelect);
+            sb.Append(')');
+        }
+        else if (f.ValuesList != null)
+        {
+            sb.Append("(VALUES ");
+            for (int row = 0; row < f.ValuesList.Count; row++)
+            {
+                if (row > 0) sb.Append(", ");
+                sb.Append('(');
+                AppendExprList(sb, f.ValuesList[row]);
+                sb.Append(')');
+            }
+            sb.Append(')');
+        }
+        else if (f.FuncName != null)
+        {
+            sb.Append(QuoteIdentifier(f.FuncName)).Append('(');
+            if (f.FuncArgs != null)
+                AppendExprList(sb, f.FuncArgs);
+            sb.Append(')');
+        }
+        else
+        {
+            AppendQualifiedName(sb, f.SchemaName, f.TableName ?? string.Empty);
+        }
+
+        if (f.Alias != null)
+        {
+            sb.Append(" AS ").Append(QuoteIdentifier(f.Alias));
+            if (f.ValuesColumns is { Count: > 0 })
+            {
+                sb.Append('(');
+                AppendJoined(sb, f.ValuesColumns, QuoteIdentifier);
+                sb.Append(')');
+            }
+        }
+
+        if (f.JoinOn != null)
+        {
+            sb.Append(" ON ");
+            AppendExpr(sb, f.JoinOn);
+        }
+        else if (f.JoinUsing is { Count: > 0 })
+        {
+            sb.Append(" USING (");
+            AppendJoined(sb, f.JoinUsing, QuoteIdentifier);
+            sb.Append(')');
+        }
+    }
+
+    private static void AppendOrderBy(StringBuilder sb, List<OrderByItem>? orderBy)
+    {
+        if (orderBy is not { Count: > 0 })
+            return;
+        sb.Append(" ORDER BY ");
+        AppendOrderByItems(sb, orderBy);
+    }
+
+    private static void AppendOrderByItems(StringBuilder sb, List<OrderByItem> items)
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (i > 0) sb.Append(", ");
+            AppendExpr(sb, items[i].Expr);
+            if (items[i].Desc) sb.Append(" DESC");
+            if (items[i].NullsLast) sb.Append(" NULLS LAST");
+        }
+    }
+
+    private static void AppendLimit(StringBuilder sb, Expr? limit, Expr? offset, bool withTies)
+    {
+        if (limit == null)
+            return;
+        sb.Append(" LIMIT ");
+        AppendExpr(sb, limit);
+        if (offset != null)
+        {
+            sb.Append(" OFFSET ");
+            AppendExpr(sb, offset);
+        }
+        if (withTies)
+            sb.Append(" WITH TIES");
+    }
+
+    private static void AppendClause(StringBuilder sb, string keyword, Expr? expr)
+    {
+        if (expr == null)
+            return;
+        sb.Append(keyword);
+        AppendExpr(sb, expr);
+    }
+
+    private static void AppendExprList(StringBuilder sb, List<Expr> exprs)
+    {
+        for (int i = 0; i < exprs.Count; i++)
+        {
+            if (i > 0) sb.Append(", ");
+            AppendExpr(sb, exprs[i]);
+        }
+    }
+
+    private static void AppendJoined(StringBuilder sb, List<string> items, Func<string, string> selector)
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (i > 0) sb.Append(", ");
+            sb.Append(selector(items[i]));
         }
     }
 }

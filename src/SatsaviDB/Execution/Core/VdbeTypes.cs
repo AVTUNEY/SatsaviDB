@@ -105,47 +105,7 @@ internal struct Mem
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetStringSpan(ReadOnlySpan<byte> data)
     {
-        const MemFlags NotOwnedMask = MemFlags.Static | MemFlags.Dyn | MemFlags.Ephem;
-        if ((Flags & NotOwnedMask) != 0)
-        {
-            if ((Flags & MemFlags.Dyn) != 0 && Z != null && Z.Length >= data.Length)
-            {
-                data.CopyTo(Z);
-                N = data.Length;
-                Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
-                Enc = 1;
-                return;
-            }
-            if ((Flags & MemFlags.Ephem) != 0 && Z != null && Z.Length >= data.Length)
-            {
-                var ownedBuf = ArrayPool<byte>.Shared.Rent(data.Length);
-                data.CopyTo(ownedBuf);
-                Z = ownedBuf;
-                XDel = VdbeMem.s_returnByteArrayToSharedPool;
-                N = data.Length;
-                Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
-                Enc = 1;
-                return;
-            }
-            Release();
-        }
-        else if (Z == null || Z.Length < data.Length)
-        {
-            Release();
-        }
-        else
-        {
-            data.CopyTo(Z);
-            N = data.Length;
-            Flags = MemFlags.Str | MemFlags.Term;
-            Enc = 1;
-            return;
-        }
-        var buf = ArrayPool<byte>.Shared.Rent(data.Length);
-        data.CopyTo(buf);
-        Z = buf;
-        XDel = VdbeMem.s_returnByteArrayToSharedPool;
-        N = data.Length;
+        data.CopyTo(PrepareOwnedBuffer(data.Length));
         Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
         Enc = 1;
     }
@@ -153,79 +113,60 @@ internal struct Mem
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetBlobSpan(ReadOnlySpan<byte> data)
     {
-        const MemFlags NotOwnedMask = MemFlags.Static | MemFlags.Dyn | MemFlags.Ephem;
-        if ((Flags & NotOwnedMask) != 0)
-        {
-            if ((Flags & MemFlags.Dyn) != 0 && Z != null && Z.Length >= data.Length)
-            {
-                data.CopyTo(Z);
-                N = data.Length;
-                Flags = MemFlags.Blob | MemFlags.Dyn;
-                return;
-            }
-            if ((Flags & MemFlags.Ephem) != 0 && Z != null && Z.Length >= data.Length)
-            {
-                var ownedBuf = ArrayPool<byte>.Shared.Rent(data.Length);
-                data.CopyTo(ownedBuf);
-                Z = ownedBuf;
-                XDel = VdbeMem.s_returnByteArrayToSharedPool;
-                N = data.Length;
-                Flags = MemFlags.Blob | MemFlags.Dyn;
-                return;
-            }
-            Release();
-        }
-        else if (Z == null || Z.Length < data.Length)
-        {
-            Release();
-        }
-        else
-        {
-            data.CopyTo(Z);
-            N = data.Length;
-            Flags = MemFlags.Blob;
-            return;
-        }
-        var buf = ArrayPool<byte>.Shared.Rent(data.Length);
-        data.CopyTo(buf);
-        Z = buf;
-        XDel = VdbeMem.s_returnByteArrayToSharedPool;
-        N = data.Length;
+        data.CopyTo(PrepareOwnedBuffer(data.Length));
         Flags = MemFlags.Blob | MemFlags.Dyn;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Span<byte> PrepareTextWrite(int length)
+    {
+        Span<byte> destination = PrepareOwnedBuffer(length);
+        Flags = MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
+        Enc = 1;
+        return destination;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Span<byte> PrepareBlobWrite(int length)
     {
-        const MemFlags NotWritableMask = MemFlags.Static | MemFlags.Ephem;
-        if (Z == null || Z.Length < length || (Flags & NotWritableMask) != 0)
+        Span<byte> destination = PrepareOwnedBuffer(length);
+        Flags = MemFlags.Blob | MemFlags.Dyn;
+        NZero = 0;
+        return destination;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Span<byte> PrepareOwnedBuffer(int length)
+    {
+        byte[]? buffer = Z;
+        if (buffer == null || buffer.Length < length || (Flags & MemFlags.Dyn) == 0)
         {
             Release();
-            Z = ArrayPool<byte>.Shared.Rent(length);
+            buffer = ArrayPool<byte>.Shared.Rent(length);
+            Z = buffer;
             XDel = VdbeMem.s_returnByteArrayToSharedPool;
-            Flags = MemFlags.Blob | MemFlags.Dyn;
-        }
-        else
-        {
-            Flags = MemFlags.Blob | (Flags & MemFlags.Dyn);
         }
         N = length;
-        NZero = 0;
-        return Z.AsSpan(0, length);
+        return buffer.AsSpan(0, length);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Release()
     {
-        const MemFlags BufferMask = MemFlags.Str | MemFlags.Blob | MemFlags.Dyn;
-        if ((Flags & BufferMask) == 0) return;
-        if ((Flags & MemFlags.Dyn) != 0 && XDel != null)
+        byte[]? buffer = Z;
+        if (buffer != null)
         {
-            XDel(Z);
-            XDel = null;
+            if ((Flags & MemFlags.Dyn) != 0 && XDel != null)
+                XDel(buffer);
+            Z = null;
+            N = 0;
         }
-        Z = null;
-        N = 0;
+        else if ((Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
+        {
+            N = 0;
+        }
+        XDel = null;
+        Flags &= ~(MemFlags.Dyn | MemFlags.Static | MemFlags.Ephem);
     }
 
     public void ReleaseRowSet()
@@ -443,6 +384,8 @@ internal sealed class VdbeCursor
     public object? PKeyInfo;
     public uint PgnoRoot;
     public long SeqCount;
+    public long AllocatedRowid;
+    public bool HasAllocatedRowid;
     public uint CacheStatus;
     public int SeekResult;
     public uint IHdrOffset;
@@ -465,7 +408,11 @@ internal sealed class VdbeCursor
     public byte[]? RowidColumnCacheValid;
     public int RowidColumnCacheColumn = -1;
     public bool RowHeaderUsesPayloadCache;
+    private uint[]? _ownedAType;
+    private uint[]? _ownedAOffset;
     public long ReadCacheDataVersion = -1;
+    internal BTree? ReadCacheBtree;
+    internal long BtCursorContentVersion = -1;
     public byte[]? SmallRowidSet;
     public long SmallRowidSetBase;
     public int SmallRowidSetLength;
@@ -531,6 +478,30 @@ internal sealed class VdbeCursor
         PSorter = null;
     }
 
+    internal void UsePayloadHeader(RowidPayloadHeader header)
+    {
+        if (!RowHeaderUsesPayloadCache)
+        {
+            _ownedAType = AType;
+            _ownedAOffset = AOffset;
+        }
+        AType = header.Types;
+        AOffset = header.Offsets;
+        NField = header.FieldCount;
+        RowHeaderUsesPayloadCache = true;
+    }
+
+    internal void EnsureOwnedRowHeader()
+    {
+        if (!RowHeaderUsesPayloadCache)
+            return;
+        AType = _ownedAType;
+        AOffset = _ownedAOffset;
+        _ownedAType = null;
+        _ownedAOffset = null;
+        RowHeaderUsesPayloadCache = false;
+    }
+
     internal void CloseBtreeCursor(BtCursorPool pool)
     {
         PBtCursor?.Close(pool);
@@ -586,6 +557,8 @@ internal sealed class VdbeCursor
         PKeyInfo = null;
         PgnoRoot = 0;
         SeqCount = 0;
+        AllocatedRowid = 0;
+        HasAllocatedRowid = false;
         CacheStatus = uint.MaxValue;
         SeekResult = 0;
         IHdrOffset = 0;
@@ -604,8 +577,10 @@ internal sealed class VdbeCursor
         if (RowidPayloadCacheHeaders != null)
             Array.Clear(RowidPayloadCacheHeaders);
         ClearRowidColumnCache();
-        RowHeaderUsesPayloadCache = false;
+        EnsureOwnedRowHeader();
         ReadCacheDataVersion = -1;
+        ReadCacheBtree = null;
+        BtCursorContentVersion = -1;
         if (SmallRowidSet != null)
             Array.Clear(SmallRowidSet);
         SmallRowidSetBase = 0;
@@ -894,8 +869,6 @@ internal sealed class SorterState
             src.Z.AsSpan(0, src.N).CopyTo(buf);
             dst.Z = buf;
             dst.N = src.N;
-            // Sorter buffers use Dyn as an internal ownership bit. Shallow aliases
-            // deliberately omit it so every pooled payload is returned exactly once.
             dst.Flags |= MemFlags.Dyn;
         }
         if (prev != null && (prevFlags & MemFlags.Dyn) != 0)
@@ -1223,8 +1196,17 @@ internal sealed class VdbeObjectPool
     }
 }
 
+internal enum RowChangeCounting : byte
+{
+    None,
+    Inserts,
+    Deletes,
+}
+
 internal sealed class Vdbe
 {
+    internal static readonly Vdbe Detached = new() { EVdbeState = VdbeState.Halt };
+
     public object? Db;
     internal BTree? Btree;
     public int NVar;
@@ -1258,8 +1240,9 @@ internal sealed class Vdbe
     public bool NoAutoCommit;
     public bool ReadOnly;
     public bool BIsReader;
-    public bool ChangeCntOn;
-    public bool UsesStmtJournal;
+    public RowChangeCounting CountedRowChanges;
+    public bool SkipsStatementJournal;
+    public bool ChangesSchema;
     public bool HasEphemeralCursors;
     public bool HasSorterCursors;
 
@@ -1338,8 +1321,9 @@ internal sealed class Vdbe
         clone.NoAutoCommit = false;
         clone.ReadOnly = ReadOnly;
         clone.BIsReader = BIsReader;
-        clone.ChangeCntOn = ChangeCntOn;
-        clone.UsesStmtJournal = UsesStmtJournal;
+        clone.CountedRowChanges = CountedRowChanges;
+        clone.SkipsStatementJournal = SkipsStatementJournal;
+        clone.ChangesSchema = ChangesSchema;
         clone.HasEphemeralCursors = HasEphemeralCursors;
         clone.HasSorterCursors = HasSorterCursors;
         clone.ZSql = ZSql;
@@ -1363,11 +1347,8 @@ internal sealed class Vdbe
             clone.AMem = clone.RegPool.Rent(AMem.Length);
             clone.AVar = clone.RegPool.Rent(AVar.Length);
         }
-        for (int i = 0; i < clone.AMem.Length; i++)
-            clone.AMem[i].Flags = MemFlags.Null;
-
-        for (int i = 0; i < clone.AVar.Length; i++)
-            clone.AVar[i].Flags = MemFlags.Null;
+        Array.Fill(clone.AMem, new Mem());
+        Array.Fill(clone.AVar, new Mem());
 
         if (clone.ApCsr.Length != ApCsr.Length)
         {

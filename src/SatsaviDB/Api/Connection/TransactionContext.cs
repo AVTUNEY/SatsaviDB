@@ -1,4 +1,5 @@
 using SatsaviDB.Compiler;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB;
 
@@ -16,6 +17,7 @@ internal sealed class TransactionContext
 {
     private static long s_nextId;
     private readonly List<TransactionIndexUndo> _indexUndo = new();
+    private List<string>? _savepoints;
 
     internal TransactionContext(TransactionIsolationLevel isolationLevel, long baseSnapshotVersion)
     {
@@ -30,6 +32,29 @@ internal sealed class TransactionContext
     internal long BaseSnapshotVersion { get; }
     internal TransactionLifecycleState State { get; private set; }
     internal bool IsActive => State == TransactionLifecycleState.Active;
+    internal bool StartedBySavepoint { get; set; }
+
+    internal int SavepointCount => _savepoints?.Count ?? 0;
+
+    internal void PushSavepoint(string name) => (_savepoints ??= new List<string>()).Add(name);
+
+    internal int FindSavepoint(string name)
+    {
+        if (_savepoints == null)
+            return -1;
+        for (int i = _savepoints.Count - 1; i >= 0; i--)
+        {
+            if (SqlIdentifier.Equals(_savepoints[i], name))
+                return i;
+        }
+        return -1;
+    }
+
+    internal void TruncateSavepoints(int count)
+    {
+        if (_savepoints != null && count < _savepoints.Count)
+            _savepoints.RemoveRange(count, _savepoints.Count - count);
+    }
 
     internal void BeginCommit()
     {

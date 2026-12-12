@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -171,7 +172,7 @@ internal static class SelectPlanBuilder
 
         var table = item.TableName == null ? null : schema.FindTable(item.TableName, item.SchemaName ?? "main");
         string name = item.TableName ?? "constant";
-        string alias = item.Alias != null && !string.Equals(item.Alias, name, StringComparison.OrdinalIgnoreCase)
+        string alias = item.Alias != null && !SqlIdentifier.Equals(item.Alias, name)
             ? $" AS {item.Alias}"
             : "";
         return new RelationalPlanNode(RelationalPlanKind.Scan, $"LOGICAL SCAN {name}{alias}")
@@ -319,12 +320,12 @@ internal static class SelectPlanBuilder
         bool caseSensitiveLike)
     {
         var terms = QueryPlanningHelpers.CollectWhereTerms(where);
-        return AccessPathPlanner.Plan(terms, alias, table, schema, caseSensitiveLike);
+        return PhysicalSelectCompiler.SelectQueryPlan(terms, alias, table, schema, caseSensitiveLike, where);
     }
 
     private static PhysicalPlanNode CreateScanNode(TableInfo table, string alias, QueryPlan accessPath)
     {
-        string tableName = string.Equals(alias, table.Name, StringComparison.OrdinalIgnoreCase)
+        string tableName = SqlIdentifier.Equals(alias, table.Name)
             ? table.Name
             : $"{table.Name} AS {alias}";
 
@@ -392,10 +393,11 @@ internal static class SelectPlanBuilder
             if (innerColumn != null && QueryPlanningHelpers.IsIntegerPrimaryKey(innerColumn) && !innerTable.WithoutRowid)
                 return PhysicalPlanKind.RowidLookupJoin;
 
-            foreach (var index in schema.IndexesForTable(innerTable.Name))
+            foreach (var index in schema.IndexesForTable(innerTable))
             {
+                if (index.HasCollatedKeyColumns) continue;
                 if (index.Columns.Count > 0 &&
-                    string.Equals(index.Columns[0], innerColumnName, StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(index.Columns[0], innerColumnName))
                     return PhysicalPlanKind.IndexedJoin;
             }
         }
@@ -414,7 +416,7 @@ internal static class SelectPlanBuilder
     {
         columnName = "";
         if (expr.Kind == ExprKind.Binary &&
-            string.Equals(expr.Name, "=", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expr.Name, "=") &&
             expr.Args is { Count: >= 2 })
         {
             if (IsColumnFromInner(expr.Args[0], innerAlias, innerTable))
@@ -431,7 +433,7 @@ internal static class SelectPlanBuilder
         }
 
         if (expr.Kind == ExprKind.Binary &&
-            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expr.Name, "AND") &&
             expr.Args != null)
         {
             foreach (var arg in expr.Args)
@@ -450,17 +452,17 @@ internal static class SelectPlanBuilder
         if (string.IsNullOrEmpty(expr.TableName))
             return innerTable.FindColumn(expr.Name) != null;
 
-        return string.Equals(expr.TableName, innerAlias, StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(expr.TableName, innerTable.Name, StringComparison.OrdinalIgnoreCase);
+        return SqlIdentifier.Equals(expr.TableName, innerAlias) ||
+               SqlIdentifier.Equals(expr.TableName, innerTable.Name);
     }
 
     private static bool IsEqualityJoin(Expr expr)
     {
         if (expr.Kind == ExprKind.Binary &&
-            string.Equals(expr.Name, "=", StringComparison.OrdinalIgnoreCase))
+            SqlIdentifier.Equals(expr.Name, "="))
             return true;
         if (expr.Kind == ExprKind.Binary &&
-            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expr.Name, "AND") &&
             expr.Args != null)
             return expr.Args.Any(IsEqualityJoin);
         return false;

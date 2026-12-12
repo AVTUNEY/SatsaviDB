@@ -153,9 +153,6 @@ public sealed class SqliteDifferentialTests : IDisposable
             {
                 case 0:
                 {
-                    // Keep the generated state bounded so scheduled campaigns
-                    // spend time exploring operations rather than repeatedly
-                    // scanning a table that grows with the iteration count.
                     int id = random.Next(10_000, 10_256);
                     int age = random.Next(-100, 151);
                     int department = random.Next(1, 3);

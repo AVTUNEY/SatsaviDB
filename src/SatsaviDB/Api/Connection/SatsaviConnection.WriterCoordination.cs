@@ -23,7 +23,7 @@ public sealed partial class SatsaviConnection
     }
 
     internal bool OwnsWriterRole
-        => _writerOwnership != null || Volatile.Read(ref _transientWriterLeases) > 0;
+        => _writerOwnership != null || Volatile.Read(ref _heldWriterLeases) > 0;
 
     internal void YieldWriterOwnership()
     {
@@ -32,37 +32,39 @@ public sealed partial class SatsaviConnection
         ReleaseWriterOwnership();
     }
 
-    internal IDisposable EnterWriterGate(
-        bool retainForConnection = false,
-        bool attachSharedStorage = true)
+    internal IDisposable EnterWriterGate(bool attachSharedStorage = true)
     {
         if (_openedDataSource is not { } path || path == ":memory:")
             return NoopDisposable.Instance;
         if (_writerOwnership != null)
-            return !InExplicitTransaction && !retainForConnection
-                ? new ReleaseWriterOnDispose(this)
-                : NoopDisposable.Instance;
+            return InExplicitTransaction
+                ? NoopDisposable.Instance
+                : new ReleaseWriterOnDispose(this);
         var lease = AcquireWriterGate(path);
         bool attachedSharedStorage = false;
+        bool retainsLease = InExplicitTransaction;
         try
         {
             bool requiresLogicalRebase = true;
             if (attachSharedStorage && _openedVfs != null && _btree != null &&
                 _databaseEnvironment is { } environment)
             {
-                requiresLogicalRebase = environment.Attach(_btree);
+                requiresLogicalRebase = environment.Attach(_btree,
+                    promotePendingCommits: retainsLease);
                 attachedSharedStorage = true;
             }
             ReloadStorageForWriter(path,
                 refreshStorage: !attachedSharedStorage,
-                rebaseLogicalState: requiresLogicalRebase);
+                rebaseLogicalState: requiresLogicalRebase,
+                refreshCacheForBegin: attachedSharedStorage && !retainsLease);
         }
         catch
         {
+            _btree?.EndWriterTurn();
             lease.Dispose();
             throw;
         }
-        if (InExplicitTransaction || retainForConnection)
+        if (retainsLease)
         {
             _writerOwnership = lease;
             return NoopDisposable.Instance;
@@ -84,7 +86,8 @@ public sealed partial class SatsaviConnection
             if (_openedVfs != null && _btree != null &&
                 _databaseEnvironment is { } environment)
             {
-                requiresLogicalRebase = environment.Attach(_btree);
+                requiresLogicalRebase = environment.Attach(_btree,
+                    promotePendingCommits: true);
                 attachedSharedStorage = true;
             }
             ReloadStorageForWriter(path,
@@ -102,7 +105,8 @@ public sealed partial class SatsaviConnection
     private void ReloadStorageForWriter(
         string path,
         bool refreshStorage = true,
-        bool rebaseLogicalState = true)
+        bool rebaseLogicalState = true,
+        bool refreshCacheForBegin = false)
     {
         if (_openedVfs == null || _btree == null)
             throw new SatsaviException("database storage is not open", ResultCode.Misuse);
@@ -115,9 +119,18 @@ public sealed partial class SatsaviConnection
             if (rc != ResultCode.OK)
                 throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);
         }
+        else if (refreshCacheForBegin)
+        {
+            var rc = _btree.RefreshWriterCacheBeforeBegin();
+            if (rc != ResultCode.OK)
+                throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);
+        }
         _observedWalVersion = _btree.WalSnapshotVersion;
         _observedWalSequence = _btree.WalSnapshotSequence;
-        if (rebaseLogicalState)
+        var schemaRc = ReloadSchemaForWriter(out bool schemaChanged);
+        if (schemaRc != ResultCode.OK)
+            throw new SatsaviException($"Cannot read the schema of '{path}' for writing.", schemaRc);
+        if (rebaseLogicalState || schemaChanged)
             RebaseLogicalStorageState();
     }
 
@@ -141,44 +154,50 @@ public sealed partial class SatsaviConnection
                     ElapsedMilliseconds(waitStarted));
                 throw;
             }
-            while (true)
+            AcquireCrossProcessWriter(environment, waitStarted);
+            try
             {
-                try
-                {
-                    environment.AcquireCrossProcessWriter();
-                    try
-                    {
-                        ApplyWalBackpressure(waitStarted);
-                        var result = new WalWriterLease(environment, writerTicket);
-                        writerTicket = -1;
-                        return result;
-                    }
-                    catch
-                    {
-                        environment.ReleaseCrossProcessWriter();
-                        throw;
-                    }
-                }
-                catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy &&
-                    waitStarted != 0 && ElapsedMilliseconds(waitStarted) < _busyTimeout)
-                {
-                    int remaining = _busyTimeout - (int)ElapsedMilliseconds(waitStarted);
-                    Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
-                }
-                catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
-                {
-                    _btree?.Bt?.Pager?.RecordExternalLockContention(
-                        ElapsedMilliseconds(waitStarted));
-                    throw new SatsaviException(
-                        "another process owns this database's writer role",
-                        ResultCode.Busy);
-                }
+                ApplyWalBackpressure(waitStarted);
+                var result = new WalWriterLease(this, environment, writerTicket);
+                writerTicket = -1;
+                return result;
+            }
+            catch
+            {
+                environment.ReleaseCrossProcessWriter();
+                throw;
             }
         }
         finally
         {
             if (writerTicket >= 0)
                 environment.ReleaseWriterTurn(writerTicket);
+        }
+    }
+
+    private void AcquireCrossProcessWriter(DatabaseEnvironment environment, long waitStarted)
+    {
+        while (true)
+        {
+            try
+            {
+                environment.AcquireCrossProcessWriter();
+                return;
+            }
+            catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy &&
+                waitStarted != 0 && ElapsedMilliseconds(waitStarted) < _busyTimeout)
+            {
+                int remaining = _busyTimeout - (int)ElapsedMilliseconds(waitStarted);
+                Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
+            }
+            catch (SatsaviException ex) when (ex.SatsaviErrorCode == (int)ResultCode.Busy)
+            {
+                _btree?.Bt?.Pager?.RecordExternalLockContention(
+                    ElapsedMilliseconds(waitStarted));
+                throw new SatsaviException(
+                    "another process owns this database's writer role",
+                    ResultCode.Busy);
+            }
         }
     }
 
@@ -241,9 +260,26 @@ public sealed partial class SatsaviConnection
         {
             var result = wal.SynchronizeAndPromoteOwn(flags);
             environment.RecordDirectWalCommit();
+            if (result != ResultCode.OK) wal.ForgetUnpublishedCommit();
             return result;
         }
 
+        environment.EnterGroupCommit();
+        try
+        {
+            var rc = CommitWalGroupBatch(environment, wal, flags);
+            if (rc != ResultCode.OK) wal.ForgetUnpublishedCommit();
+            return rc;
+        }
+        finally
+        {
+            environment.ExitGroupCommit();
+        }
+    }
+
+    private ResultCode CommitWalGroupBatch(DatabaseEnvironment environment, Wal wal,
+        IO.SyncFlags flags)
+    {
         uint requiredFrame = wal.StagedCommitFrame;
         ReleaseWriterForGroupCommit();
         var state = (Environment: environment, Wal: wal, Flags: flags,
@@ -256,9 +292,10 @@ public sealed partial class SatsaviConnection
             ? environment.RecommendedGroupCommitDelayMicroseconds
             : 0;
         var rc = environment.CoordinateGroupCommit(state,
-            static item => item.Environment.FreezeWriters(Timeout.Infinite),
-            static item => item.Wal.SynchronizeAndPromoteLatest(
-                item.Flags, item.RequiredFrame),
+            static item => item.Environment.FreezeWritersUnlessPromoted(
+                item.Wal, item.RequiredFrame),
+            static (item, freeze) => item.Environment.SynchronizeAndPromoteBatch(
+                item.Wal, item.Flags, item.RequiredFrame, freeze),
             collectionWindowMilliseconds: collectionDelay,
             maxBatchSize: Math.Clamp(GroupCommitMaxBatchSize, 1, 4096),
             adaptiveCollectionWindowMicroseconds: adaptiveDelayMicroseconds);
@@ -278,6 +315,17 @@ public sealed partial class SatsaviConnection
         ReleaseWriterOwnership();
     }
 
+    private sealed class ConnectionStorageProbe(SatsaviConnection connection) : StorageConnectionProbe
+    {
+        internal override bool SharedWithLocalConnections
+            => connection.SharesDatabaseWithOtherConnections();
+
+        internal override bool HoldsWriterRole => connection.OwnsWriterRole;
+
+        internal override bool ProcessCommitInFlight
+            => connection._databaseEnvironment?.HasGroupCommitInFlight == true;
+    }
+
     private void TransientWriterDisposed(TransientWriterLease lease)
         => Interlocked.CompareExchange(ref _activeTransientWriterLease, null, lease);
 
@@ -287,15 +335,28 @@ public sealed partial class SatsaviConnection
         public void Dispose() { }
     }
 
-    private sealed class WalWriterLease(DatabaseEnvironment environment,
-        long writerTicket) : IDisposable
+    private sealed class WalWriterLease : IDisposable
     {
+        private readonly SatsaviConnection _connection;
+        private readonly DatabaseEnvironment _environment;
+        private readonly long _writerTicket;
         private int _disposed;
+
+        internal WalWriterLease(SatsaviConnection connection, DatabaseEnvironment environment,
+            long writerTicket)
+        {
+            _connection = connection;
+            _environment = environment;
+            _writerTicket = writerTicket;
+            Interlocked.Increment(ref connection._heldWriterLeases);
+        }
+
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            try { environment.ReleaseCrossProcessWriter(); }
-            finally { environment.ReleaseWriterTurn(writerTicket); }
+            Interlocked.Decrement(ref _connection._heldWriterLeases);
+            try { _environment.ReleaseCrossProcessWriter(); }
+            finally { _environment.ReleaseWriterTurn(_writerTicket); }
         }
     }
 
@@ -318,17 +379,16 @@ public sealed partial class SatsaviConnection
         {
             _connection = connection;
             _lease = lease;
-            Interlocked.Increment(ref connection._transientWriterLeases);
         }
 
         public void Dispose()
         {
             var lease = Interlocked.Exchange(ref _lease, null);
             if (lease == null) return;
+            _connection._btree?.EndWriterTurn();
             try { lease.Dispose(); }
             finally
             {
-                Interlocked.Decrement(ref _connection._transientWriterLeases);
                 _connection.TransientWriterDisposed(this);
             }
         }

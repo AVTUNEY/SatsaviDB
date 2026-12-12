@@ -6,4 +6,5 @@
 .vs
 *.satsavi
 *.satsavi-*
-
+artifacts
+perf-results

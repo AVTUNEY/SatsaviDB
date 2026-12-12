@@ -7,7 +7,7 @@ namespace SatsaviDB.Storage;
 
 internal sealed unsafe class WalIndexFile : IDisposable
 {
-    private const ulong Magic = 0x53415453484D3031; // SATSHM01
+    private const ulong Magic = 0x53415453484D3031;
     private const uint Version = 2;
     private const int HeaderSize = 64;
     private const int HeaderCopies = 2;
@@ -24,12 +24,12 @@ internal sealed unsafe class WalIndexFile : IDisposable
     private const int FrameMapCapacity = 8192;
     private const int FrameMapEntrySize = 8;
     private const long FrameMapBaseOffset = ReaderBaseOffset + ReaderSlotCount * ReaderSlotSize;
-    private const ulong StagedMagic = 0x5341545354473031; // SATSTG01
+    private const ulong StagedMagic = 0x5341545354473031;
     private const long StagedHeaderBaseOffset =
         FrameMapBaseOffset + FrameMapCapacity * FrameMapEntrySize;
 
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> ProcessLocks =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(StringComparer.Ordinal);
 
     private readonly string _path;
     private readonly FileStream _stream;
@@ -266,11 +266,6 @@ internal sealed unsafe class WalIndexFile : IDisposable
         PagerCrashInjection.MaybeCrash(
             PagerCrashPoint.AfterWalIndexPublishedFrameMapWrite);
         WritePublishedHeader(next);
-        // The shared index is coordination/cache state, not the durable source
-        // of truth. FULL commits synchronize the WAL before publication and a
-        // missing or torn index is rebuilt from that WAL during recovery. An
-        // fsync here serialized every commit (including NORMAL/OFF) and doubled
-        // the durability barrier without improving recoverability.
         return next;
     }
 
@@ -292,9 +287,6 @@ internal sealed unsafe class WalIndexFile : IDisposable
         }
         else
         {
-            // Published entries are already present in the shared ring. A
-            // staged snapshot only needs the transaction frames that follow
-            // its published base, not a rewrite of the full WAL history.
             firstMappedFrame = Math.Max(retainedFirst, published.CommittedFrame + 1);
             writeFirst = firstMappedFrame;
         }
@@ -448,6 +440,14 @@ internal sealed unsafe class WalIndexFile : IDisposable
         throw new SatsaviException("no shared WAL reader slots are available", ResultCode.Busy);
     }
 
+    public bool HasLiveStagedCommit(bool processCommitInFlight)
+    {
+        var staged = ReadStagedState();
+        if (staged.IsEmpty) return false;
+        int owner = unchecked((int)staged.OwnerProcessId);
+        return owner == Environment.ProcessId ? processCommitInFlight : IsProcessAlive(owner);
+    }
+
     public uint OldestReaderFrame(uint generation, uint fallback)
         => TryGetOldestReaderFrame(generation, out uint oldest) ? oldest : fallback;
 
@@ -539,8 +539,6 @@ internal sealed unsafe class WalIndexFile : IDisposable
                 continue;
             if (BinaryPrimitives.ReadUInt32LittleEndian(slot[24..]) != Checksum(slot[..24]))
             {
-                // A reader is between claiming and publishing its slot (or is
-                // releasing it). Conservatively prevent WAL reset this pass.
                 oldest = 0;
                 found = true;
                 continue;
@@ -768,24 +766,24 @@ internal sealed unsafe class WalIndexFile : IDisposable
     {
         private static readonly object HandleGate = new();
         private static readonly Dictionary<string, SharedHandle> Handles =
-            new(StringComparer.OrdinalIgnoreCase);
+            new(StringComparer.Ordinal);
 
-        private readonly string _path;
+        private readonly string _key;
         private readonly SharedHandle _handle;
         private readonly SemaphoreSlim _processLock;
         private bool _disposed;
 
         internal PersistentByteLock(string path)
         {
-            _path = path;
-            _processLock = ProcessLocks.GetOrAdd(path,
+            _key = DatabasePathKey.For(path);
+            _processLock = ProcessLocks.GetOrAdd(_key,
                 static _ => new SemaphoreSlim(1, 1));
             lock (HandleGate)
             {
-                if (!Handles.TryGetValue(path, out var handle))
+                if (!Handles.TryGetValue(_key, out var handle))
                 {
                     handle = new SharedHandle(path);
-                    Handles.Add(path, handle);
+                    Handles.Add(_key, handle);
                 }
                 else
                 {
@@ -863,10 +861,10 @@ internal sealed unsafe class WalIndexFile : IDisposable
             _disposed = true;
             lock (HandleGate)
             {
-                if (!Handles.TryGetValue(_path, out var handle)) return;
+                if (!Handles.TryGetValue(_key, out var handle)) return;
                 if (--handle.References == 0)
                 {
-                    Handles.Remove(_path);
+                    Handles.Remove(_key);
                     handle.Dispose();
                 }
             }
@@ -900,9 +898,6 @@ internal sealed unsafe class WalIndexFile : IDisposable
                     return;
                 }
 
-                // open(2) is variadic when O_CREAT is used; invoking that form
-                // directly is ABI-sensitive on arm64. Create through .NET once,
-                // then retain a raw descriptor opened with the fixed two-arg ABI.
                 if (!File.Exists(path))
                 {
                     using var created = new FileStream(path,

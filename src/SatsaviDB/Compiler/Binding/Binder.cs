@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -263,7 +264,7 @@ internal sealed class Binder
         var sql = StatementSerializer.ExprToSql(candidate.Source);
         foreach (var expression in expressions)
         {
-            if (string.Equals(StatementSerializer.ExprToSql(expression.Source), sql, System.StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(StatementSerializer.ExprToSql(expression.Source), sql))
                 return true;
         }
 

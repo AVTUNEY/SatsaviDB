@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool TryCompilePhysicalDistinctIndexShortcut(
@@ -39,18 +39,20 @@ internal static partial class PhysicalSelectCompiler
         }
 
         var distinctColNames = new List<string>(nCols);
+        var distinctCollations = new List<string?>(nCols);
         foreach (var rc in resultExprs)
         {
-            if (rc.Expression?.Kind != ExprKind.Column || rc.Expression.Name == null)
+            if (rc.Expression?.Kind != ExprKind.Column || rc.Expression.Name == null || rc.Expression.Collation != null)
                 return false;
 
             distinctColNames.Add(rc.Expression.Name);
+            distinctCollations.Add(IndexInfo.CanonicalCollation(ExprCompiler.GetOrderByCollation(rc.Expression, ctx)));
         }
 
         if (distinctColNames.Count == 0)
             return false;
 
-        IndexInfo? distinctIdx = FindDistinctCoveringIndex(schema, tInfo, distinctColNames, hasOrderBy);
+        IndexInfo? distinctIdx = FindDistinctCoveringIndex(schema, tInfo, distinctColNames, distinctCollations, hasOrderBy);
         if (distinctIdx == null)
             return false;
 
@@ -92,17 +94,19 @@ internal static partial class PhysicalSelectCompiler
         DatabaseSchema schema,
         TableInfo table,
         List<string> distinctColNames,
+        List<string?> distinctCollations,
         bool hasOrderBy)
     {
-        foreach (var idx in schema.IndexesForTable(table.Name))
+        foreach (var idx in schema.IndexesForTable(table))
         {
-            if (idx.Columns.Count < distinctColNames.Count)
+            if (idx.Columns.Count < distinctColNames.Count || !IndexUsability.IsFullColumnIndex(idx))
                 continue;
 
             bool colsMatch = true;
             for (int k = 0; k < distinctColNames.Count; k++)
             {
-                if (!string.Equals(idx.Columns[k], distinctColNames[k], StringComparison.OrdinalIgnoreCase))
+                if (!SqlIdentifier.Equals(idx.Columns[k], distinctColNames[k]) ||
+                    !string.Equals(idx.KeyCollation(k), distinctCollations[k], StringComparison.Ordinal))
                 {
                     colsMatch = false;
                     break;

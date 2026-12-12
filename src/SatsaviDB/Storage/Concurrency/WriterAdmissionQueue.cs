@@ -56,6 +56,41 @@ internal sealed class WriterAdmissionQueue
         }
     }
 
+    internal bool TryAcquireUnless<TState>(TState state, Func<TState, bool> satisfied,
+        int pollMilliseconds, out long ticket)
+    {
+        lock (_gate)
+        {
+            ticket = _nextTicket++;
+            if (ticket == _servingTicket)
+            {
+                _admissions++;
+                return true;
+            }
+
+            long waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            _waitingWriters++;
+            _peakWaitingWriters = Math.Max(_peakWaitingWriters, _waitingWriters);
+            while (ticket != _servingTicket)
+            {
+                if (satisfied(state))
+                {
+                    _waitingWriters--;
+                    _waitTicks += ElapsedTicks(waitStarted);
+                    Abandon(ticket);
+                    ticket = -1;
+                    return false;
+                }
+
+                Monitor.Wait(_gate, pollMilliseconds);
+            }
+            _waitingWriters--;
+            _admissions++;
+            _waitTicks += ElapsedTicks(waitStarted);
+            return true;
+        }
+    }
+
     internal void Release(long ticket)
     {
         lock (_gate)

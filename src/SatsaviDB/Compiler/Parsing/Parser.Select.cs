@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -30,7 +31,7 @@ internal sealed partial class Parser
                 _tok.Expect(TokenType.RParen);
                 ctes.Add(cte);
             } while (_tok.TryConsume(TokenType.Comma));
-            var sel2 = ParseSimpleSelect();
+            var sel2 = ParseCompoundSelect();
             sel2.Ctes = ctes;
             return sel2;
         }
@@ -52,17 +53,17 @@ internal sealed partial class Parser
                 pk.Type != TokenType.Intersect && pk.Type != TokenType.Except) break;
 
             CompoundOp op;
-            if (pk.Type == TokenType.Union || string.Equals(pk.Value, "UNION", StringComparison.OrdinalIgnoreCase))
+            if (pk.Type == TokenType.Union || SqlIdentifier.Equals(pk.Value, "UNION"))
             {
                 _tok.Next();
                 op = _tok.TryConsume(TokenType.All) ? CompoundOp.UnionAll : CompoundOp.Union;
             }
-            else if (pk.Type == TokenType.Intersect || string.Equals(pk.Value, "INTERSECT", StringComparison.OrdinalIgnoreCase))
+            else if (pk.Type == TokenType.Intersect || SqlIdentifier.Equals(pk.Value, "INTERSECT"))
             {
                 _tok.Next();
                 op = CompoundOp.Intersect;
             }
-            else if (pk.Type == TokenType.Except || string.Equals(pk.Value, "EXCEPT", StringComparison.OrdinalIgnoreCase))
+            else if (pk.Type == TokenType.Except || SqlIdentifier.Equals(pk.Value, "EXCEPT"))
             {
                 _tok.Next();
                 op = CompoundOp.Except;
@@ -125,6 +126,8 @@ internal sealed partial class Parser
         if (_tok.TryConsume(TokenType.Having))
             sel.Having = ParseExpr();
 
+        ParseWindowDefinitions(sel);
+
         if (_tok.Check(TokenType.Order))
         {
             _tok.Next();
@@ -135,11 +138,7 @@ internal sealed partial class Parser
 
         if (_tok.TryConsume(TokenType.Limit))
         {
-            sel.Limit = ParseExpr();
-            if (_tok.TryConsume(TokenType.Offset))
-                sel.Offset = ParseExpr();
-            else if (_tok.TryConsume(TokenType.Comma))
-                sel.Offset = ParseExpr();
+            (sel.Limit, sel.Offset) = ParseLimitAndOffset();
             if (_tok.TryConsume(TokenType.With))
             {
                 _tok.Expect(TokenType.Ties);
@@ -147,7 +146,7 @@ internal sealed partial class Parser
             }
         }
         else if (_tok.Peek().Type == TokenType.Id &&
-                 _tok.Peek().Value.Equals("fetch", StringComparison.OrdinalIgnoreCase))
+                 SqlIdentifier.Equals(_tok.Peek().Value, "fetch"))
         {
             _tok.Next();
             _tok.TryConsume(TokenType.First);
@@ -164,27 +163,42 @@ internal sealed partial class Parser
             {
                 var pk2 = _tok.Peek();
                 if (pk2.Type == TokenType.Id &&
-                    pk2.Value.Equals("only", StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(pk2.Value, "only"))
                     _tok.Next();
             }
         }
 
-        if (_tok.Check(TokenType.Window))
-        {
-            _tok.Next();
-            sel.WindowDefs = new List<(string Name, WindowSpec Spec)>(4);
-            do
-            {
-                string wname = ExpectName();
-                _tok.Expect(TokenType.As);
-                _tok.Expect(TokenType.LParen);
-                var wspec = ParseWindowSpecBody();
-                _tok.Expect(TokenType.RParen);
-                sel.WindowDefs.Add((wname, wspec));
-            } while (_tok.TryConsume(TokenType.Comma));
-        }
+        ParseWindowDefinitions(sel);
 
         return sel;
+    }
+
+    private (Expr Limit, Expr? Offset) ParseLimitAndOffset()
+    {
+        var first = ParseExpr();
+        if (_tok.TryConsume(TokenType.Offset))
+            return (first, ParseExpr());
+        if (_tok.TryConsume(TokenType.Comma))
+            return (ParseExpr(), first);
+        return (first, null);
+    }
+
+    private void ParseWindowDefinitions(Select sel)
+    {
+        if (!_tok.Check(TokenType.Window))
+            return;
+
+        _tok.Next();
+        sel.WindowDefs ??= new List<(string Name, WindowSpec Spec)>(4);
+        do
+        {
+            string wname = ExpectName();
+            _tok.Expect(TokenType.As);
+            _tok.Expect(TokenType.LParen);
+            var wspec = ParseWindowSpecBody();
+            _tok.Expect(TokenType.RParen);
+            sel.WindowDefs.Add((wname, wspec));
+        } while (_tok.TryConsume(TokenType.Comma));
     }
 
     private List<ResultColumn> ParseResultColumns()
@@ -210,12 +224,11 @@ internal sealed partial class Parser
 
         }
 
+        int start = _tok.Peek().Pos;
         var expr = ParseExpr();
-
-        if (expr.Kind == ExprKind.Column && _tok.Check(TokenType.Dot))
-        {
-
-        }
+        string? sourceName = expr.Kind is ExprKind.Column or ExprKind.Star && expr.Collation == null
+            ? null
+            : SourceTextUntilCurrentToken(start);
 
         string? alias = null;
         if (_tok.TryConsume(TokenType.As))
@@ -223,7 +236,7 @@ internal sealed partial class Parser
         else if (_tok.Check(TokenType.Id))
             alias = _tok.Next().Value;
 
-        return new ResultColumn { Expression = expr, Alias = alias };
+        return new ResultColumn { Expression = expr, Alias = alias, SourceName = sourceName };
     }
 
     private List<FromItem> ParseFrom()
@@ -261,9 +274,9 @@ internal sealed partial class Parser
     private static bool IsCompoundKeyword(TokenType t) =>
         t == TokenType.Union || t == TokenType.Intersect || t == TokenType.Except;
     private static bool IsCompoundKeyword(string value) =>
-        string.Equals(value, "UNION", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(value, "INTERSECT", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(value, "EXCEPT", StringComparison.OrdinalIgnoreCase);
+        SqlIdentifier.Equals(value, "UNION") ||
+        SqlIdentifier.Equals(value, "INTERSECT") ||
+        SqlIdentifier.Equals(value, "EXCEPT");
 
     private FromItem ParseFromItem(bool parseJoin = false)
     {
@@ -350,6 +363,8 @@ internal sealed partial class Parser
         else if (_tok.Check(TokenType.Id) && !IsCompoundKeyword(_tok.Peek().Type) && !IsCompoundKeyword(_tok.Peek().Value))
             item.Alias = _tok.Next().Value;
 
+        SkipIndexHint();
+
         if (_tok.TryConsume(TokenType.On))
             item.JoinOn = ParseExpr();
         else if (_tok.TryConsume(TokenType.Using))
@@ -363,6 +378,23 @@ internal sealed partial class Parser
         }
 
         return item;
+    }
+
+    private void SkipIndexHint()
+    {
+        if (_tok.TryConsume(TokenType.Indexed))
+        {
+            _tok.Expect(TokenType.By);
+            ExpectName();
+            return;
+        }
+
+        var next = _tok.LookAhead(1);
+        if (_tok.Check(TokenType.Not) && next.HasValue && next.Value.Type == TokenType.Indexed)
+        {
+            _tok.Next();
+            _tok.Next();
+        }
     }
 
     private JoinType ParseJoinType()
@@ -416,9 +448,9 @@ internal sealed partial class Parser
             !_tok.Check(TokenType.Groups) && !_tok.Check(TokenType.RParen))
         {
             var pk = _tok.Peek();
-            bool isPartition = string.Equals(pk.Value, "PARTITION", StringComparison.OrdinalIgnoreCase);
+            bool isPartition = SqlIdentifier.Equals(pk.Value, "PARTITION");
             bool isOrder = pk.Type == TokenType.Order;
-            bool isExclude = string.Equals(pk.Value, "EXCLUDE", StringComparison.OrdinalIgnoreCase);
+            bool isExclude = SqlIdentifier.Equals(pk.Value, "EXCLUDE");
             if (!isPartition && !isOrder && !isExclude)
                 spec.WindowName = _tok.Next().Value;
         }
@@ -477,7 +509,7 @@ internal sealed partial class Parser
         {
             _tok.Next();
             if (_tok.Check(TokenType.Row2) ||
-                (_tok.Check(TokenType.Id) && string.Equals(_tok.Peek().Value, "ROW", StringComparison.OrdinalIgnoreCase)))
+                (_tok.Check(TokenType.Id) && SqlIdentifier.Equals(_tok.Peek().Value, "ROW")))
                 _tok.Next();
             return (WindowFrameBound.CurrentRow, null);
         }

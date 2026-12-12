@@ -161,7 +161,7 @@ namespace SatsaviDB.Tests
         }
 
         [Fact]
-        public void ThreadSafe_ConcurrentRentReturn()
+        public async System.Threading.Tasks.Task ThreadSafe_ConcurrentRentReturn()
         {
             var tasks = new System.Threading.Tasks.Task[10];
 
@@ -181,7 +181,7 @@ namespace SatsaviDB.Tests
                 });
             }
 
-            System.Threading.Tasks.Task.WaitAll(tasks);
+            await System.Threading.Tasks.Task.WhenAll(tasks);
         }
 
         [Fact]

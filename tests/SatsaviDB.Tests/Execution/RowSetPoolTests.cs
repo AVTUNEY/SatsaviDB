@@ -190,7 +190,7 @@ public class RowSetMemIntegrationTests
 
         var mem = new SatsaviDB.Execution.Mem();
         mem.SetPooledRowSet(rs1);
-        Assert.Equal(2, mem.RowSet.Count);
+        Assert.Equal(2, mem.RowSet!.Count);
 
         mem.ReleaseRowSet();
 

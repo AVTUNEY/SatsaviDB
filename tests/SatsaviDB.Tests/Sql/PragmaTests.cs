@@ -129,8 +129,8 @@ public sealed class PragmaExtrasTests : IDisposable
     [Fact]
     public void CrossJoin_Cartesian()
     {
-        DbHelper.Exec(_conn, "CREATE TEMP TABLE cj_a(v INT)");
-        DbHelper.Exec(_conn, "CREATE TEMP TABLE cj_b(v INT)");
+        DbHelper.Exec(_conn, "CREATE TABLE cj_a(v INT)");
+        DbHelper.Exec(_conn, "CREATE TABLE cj_b(v INT)");
         DbHelper.Exec(_conn, "INSERT INTO cj_a VALUES(1),(2),(3)");
         DbHelper.Exec(_conn, "INSERT INTO cj_b VALUES(4),(5),(6)");
         var rows = DbHelper.Column(_conn,
@@ -191,7 +191,7 @@ public sealed class PragmaExtrasTests : IDisposable
     [Fact]
     public void OrderByCollateNocase()
     {
-        DbHelper.Exec(_conn, "CREATE TEMP TABLE coll_t(s TEXT)");
+        DbHelper.Exec(_conn, "CREATE TABLE coll_t(s TEXT)");
         DbHelper.Exec(_conn, "INSERT INTO coll_t VALUES('banana'),('Apple'),('cherry'),('Apricot')");
         var rows = DbHelper.Column(_conn, "SELECT s FROM coll_t ORDER BY s COLLATE NOCASE");
 

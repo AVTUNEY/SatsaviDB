@@ -52,6 +52,8 @@ internal sealed partial class BTree
         {
             rc = bt.Pager!.SharedLock();
             if (rc != ResultCode.OK) return rc;
+            if (bt.Pager.ConsumeSnapshotMovedDuringLock())
+                InvalidateSnapshotCache();
         }
 
         if (wrflag != 0 && bt.InTransaction != TransactionState.Write)
@@ -99,8 +101,6 @@ internal sealed partial class BTree
     public ResultCode RefreshReadSnapshot(bool forceCacheReload = false)
     {
         var bt = Bt!;
-        // An in-memory database has no external publication source to refresh
-        // from. Clearing its pager cache would discard the database itself.
         if (bt.Pager!.IsMemdb)
             return ResultCode.OK;
 
@@ -118,31 +118,41 @@ internal sealed partial class BTree
         }
         else
         {
-            // The WAL snapshot carries the committed database size. Keep the
-            // B-tree's range checks in step with the pager before returning
-            // from the incremental invalidation fast path; otherwise newly
-            // allocated root and overflow pages appear out of range.
             bt.Pager.PageCount(out int pageCount);
             bt.NPage = (uint)Math.Max(0, pageCount);
             TripAllCursors((int)ResultCode.Abort, writeOnly: false);
-            // A changed leaf can depend on a separator or sibling image from
-            // an earlier publication. Invalidating only the pages in the most
-            // recent WAL delta can retain a stale traversal path after
-            // sustained concurrent commits. A new published reader snapshot
-            // therefore discards the complete B-tree page cache. Same-writer
-            // transactions still use the cache-safe begin path.
         }
 
         TripAllCursors((int)ResultCode.Abort, writeOnly: false);
-        bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+        ReleasePage1(bt);
         bt.Page1 = null;
         bt.Pager.ClearCache();
         _snapshotCacheRefreshRequired = false;
         return ResultCode.OK;
     }
 
+    private void InvalidateSnapshotCache()
+    {
+        var bt = Bt!;
+        bt.Pager!.PageCount(out int pageCount);
+        bt.NPage = (uint)Math.Max(0, pageCount);
+        TripAllCursors((int)ResultCode.Abort, writeOnly: false);
+        ReleasePage1(bt);
+        bt.Page1 = null;
+        bt.Pager.ClearCache();
+    }
+
+    private static void ReleasePage1(BtShared bt)
+    {
+        if (bt.Page1?.DbPage is { } page1)
+            bt.Pager!.Unref(page1);
+    }
+
     internal void RequireSnapshotCacheRefresh()
         => _snapshotCacheRefreshRequired = true;
+
+    internal ResultCode PromotePendingWalCommits()
+        => Bt?.Pager?.PromotePendingWalCommits() ?? ResultCode.OK;
 
     public ResultCode RefreshWriterSnapshot()
     {
@@ -163,14 +173,14 @@ internal sealed partial class BTree
         {
             if (pageOneChanged)
             {
-                bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+                ReleasePage1(bt);
                 bt.Page1 = null;
                 bt.Pager.InvalidateCachedPage(1);
             }
             return ResultCode.OK;
         }
 
-        bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+        ReleasePage1(bt);
         bt.Page1 = null;
         bt.Pager.ClearCache();
         return ResultCode.OK;
@@ -179,14 +189,55 @@ internal sealed partial class BTree
     internal void PrepareWriterBegin(bool cacheSafe)
         => _writerCacheSafeForBegin = cacheSafe;
 
+    internal ResultCode RefreshWriterCacheBeforeBegin()
+    {
+        var bt = Bt!;
+        if (_writerCacheSafeForBegin || !bt.Pager!.UsesWal ||
+            bt.InTransaction != TransactionState.None)
+            return ResultCode.OK;
+        var rc = RefreshReadSnapshot(forceCacheReload: true);
+        if (rc == ResultCode.OK)
+            _writerCacheSafeForBegin = true;
+        return rc;
+    }
+
+    internal void EndWriterTurn()
+        => _writerCacheSafeForBegin = false;
+
     public ResultCode AcquireStatementSnapshot()
     {
         _statementSnapshotReady = false;
+        ReleaseIdleWalReader();
         var rc = RefreshReadSnapshot();
+        if (rc == ResultCode.OK)
+            rc = AcquireStatementReadLock();
         if (rc == ResultCode.OK)
             _statementSnapshotReady = true;
         return rc;
     }
+
+    private void ReleaseIdleWalReader()
+    {
+        var bt = Bt!;
+        if (bt.InTransaction == TransactionState.None && bt.Pager!.UsesWal)
+            bt.Pager.ReleaseIdleReadSnapshot();
+    }
+
+    private ResultCode AcquireStatementReadLock()
+    {
+        var bt = Bt!;
+        var pager = bt.Pager!;
+        if (pager.IsMemdb || bt.InTransaction != TransactionState.None)
+            return ResultCode.OK;
+        var rc = pager.SharedLock();
+        if (rc != ResultCode.OK) return rc;
+        if (pager.ConsumeSnapshotMovedDuringLock())
+            InvalidateSnapshotCache();
+        return ResultCode.OK;
+    }
+
+    internal bool UsesWal => Bt?.Pager?.UsesWal == true;
+    internal long ExternalChangeCount => Bt?.Pager?.ExternalChangeCount ?? 0;
 
     internal void ReleaseIdleReadSnapshot()
     {
@@ -204,6 +255,19 @@ internal sealed partial class BTree
             if (rc != ResultCode.OK) return rc;
         }
         GetMeta(BTreeConstants.SchemaVersion, out cookie);
+        return ResultCode.OK;
+    }
+
+    internal ResultCode ReadSchemaFormat(out uint schemaFormat)
+    {
+        schemaFormat = 0;
+        var bt = Bt!;
+        if (bt.Page1 == null)
+        {
+            var rc = LockBtree();
+            if (rc != ResultCode.OK) return rc;
+        }
+        GetMeta(BTreeConstants.FileFormat, out schemaFormat);
         return ResultCode.OK;
     }
 
@@ -240,12 +304,26 @@ internal sealed partial class BTree
         TripAllCursors(tripCode, writeOnly != 0);
         if (bt.Pager?.IsMemdb == true)
         {
-            bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+            ReleasePage1(bt);
             bt.Page1 = null;
             bt.Pager.PageCount(out int pageCount);
             bt.NPage = (uint)Math.Max(0, pageCount);
         }
+        else if (bt.Pager?.UsesWal == true)
+        {
+            DiscardRolledBackWalPages(bt);
+        }
         return rc;
+    }
+
+    private static void DiscardRolledBackWalPages(BtShared bt)
+    {
+        var pager = bt.Pager!;
+        ReleasePage1(bt);
+        bt.Page1 = null;
+        pager.ClearCache();
+        pager.PageCount(out int pageCount);
+        bt.NPage = (uint)Math.Max(0, pageCount);
     }
 
     public ResultCode BeginStmt(int iStatement) => Bt?.Pager?.OpenSavepoint(iStatement) ?? ResultCode.OK;
@@ -319,9 +397,6 @@ internal sealed partial class BTree
         actualMode = GetJournalMode();
         if (Bt?.Pager == null) return ResultCode.OK;
 
-        // Setting the current mode is observational. In particular, every
-        // process opening an existing WAL database reports WAL already; do
-        // not start a redundant write transaction merely to confirm it.
         if (mode == actualMode)
             return ResultCode.OK;
 
@@ -342,8 +417,22 @@ internal sealed partial class BTree
         }
         else if (actualMode == (int)JournalMode.Wal)
         {
-            var rc = Bt.Pager.CloseWal();
+            if (InTrans == TransactionState.Write ||
+                Db is SatsaviConnection { InExplicitTransaction: true })
+                return ResultCode.Error;
+            if (InTrans == TransactionState.Read)
+            {
+                var endReadRc = Commit();
+                if (endReadRc != ResultCode.OK) return endReadRc;
+            }
+            ReleaseIdleReadSnapshot();
+            TripAllCursors((int)ResultCode.Abort, writeOnly: false);
+            var rc = Bt.Pager.LeaveWal();
             if (rc != ResultCode.OK) return rc;
+            if (Bt.Page1?.DbPage != null)
+                Bt.Pager.Unref(Bt.Page1.DbPage);
+            Bt.Page1 = null;
+            Bt.Pager.ClearCache();
         }
 
         actualMode = Bt.Pager.SetJournalMode(mode);

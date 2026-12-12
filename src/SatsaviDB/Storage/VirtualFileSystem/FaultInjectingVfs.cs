@@ -38,6 +38,7 @@ internal enum FaultFileRole
     Wal,
     WalIndex,
     Temporary,
+    SuperJournal,
 }
 
 internal sealed record FaultIoRule(
@@ -66,10 +67,6 @@ internal readonly record struct FaultIoEvent(
     FaultIoEffect? Effect,
     ResultCode ResultCode);
 
-/// <summary>
-/// Deterministic VFS-boundary fault injector. A rule targets the Nth matching
-/// operation, while every operation is retained in a structured replay log.
-/// </summary>
 internal sealed class FaultInjectingVfs : IVirtualFileSystem
 {
     private readonly IVirtualFileSystem _inner;
@@ -222,6 +219,7 @@ internal sealed class FaultInjectingVfs : IVirtualFileSystem
     private static FaultFileRole Classify(string? path, OpenFlags flags)
     {
         if ((flags & OpenFlags.MainDb) != 0) return FaultFileRole.MainDatabase;
+        if ((flags & OpenFlags.SuperJournal) != 0) return FaultFileRole.SuperJournal;
         if ((flags & OpenFlags.MainJournal) != 0) return FaultFileRole.MainJournal;
         if ((flags & OpenFlags.Wal) != 0) return FaultFileRole.Wal;
         if ((flags & (OpenFlags.TempDb | OpenFlags.TempJournal | OpenFlags.TransientDb)) != 0)
@@ -232,6 +230,8 @@ internal sealed class FaultInjectingVfs : IVirtualFileSystem
             return FaultFileRole.WalIndex;
         if (path?.EndsWith("-journal", StringComparison.OrdinalIgnoreCase) == true)
             return FaultFileRole.MainJournal;
+        if (path != null && SatsaviDB.Storage.MultiDatabaseCommit.IsSuperJournalPath(path))
+            return FaultFileRole.SuperJournal;
         return FaultFileRole.Any;
     }
 

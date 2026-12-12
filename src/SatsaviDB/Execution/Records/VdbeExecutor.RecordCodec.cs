@@ -10,7 +10,7 @@ namespace SatsaviDB.Execution;
 
 internal sealed partial class VdbeExecutor
 {
-    private static string[] DecodeRecordStrings(ReadOnlySpan<byte> data)
+    internal static string[] DecodeRecordStrings(ReadOnlySpan<byte> data)
     {
         if (data.IsEmpty) return Array.Empty<string>();
         int pos = 0;
@@ -86,13 +86,13 @@ internal sealed partial class VdbeExecutor
         for (int i = 0; i < typeCount; i++)
         {
             ulong t = typesBuf[i];
-            if (t == 0) { /* null → 0.0 */ }
+            if (t == 0) { }
             else if (t == 7)
             {
                 result[i] = BinaryPrimitives.ReadDoubleBigEndian(data.Slice(pos, 8));
                 pos += 8;
             }
-            else if (t == 8) { /* literal 0 */ }
+            else if (t == 8) { }
             else if (t == 9) { result[i] = 1.0; }
             else if (t >= 1 && t <= 6)
             {
@@ -186,12 +186,7 @@ internal sealed partial class VdbeExecutor
     {
         cur.ARow = data;
 
-        if (cur.RowHeaderUsesPayloadCache)
-        {
-            cur.AType = null;
-            cur.AOffset = null;
-            cur.RowHeaderUsesPayloadCache = false;
-        }
+        cur.EnsureOwnedRowHeader();
 
         ReadOnlySpan<byte> span = data;
         if (!TryReadRecordVarInt(span, 0, span.Length, out uint hdrSize, out int pos) ||
@@ -1202,6 +1197,7 @@ internal sealed partial class VdbeExecutor
 
     private static bool TryCacheRecordHeader(VdbeCursor cur, ReadOnlySpan<byte> header, int headerEnd, int pos, uint cacheCtr)
     {
+        cur.EnsureOwnedRowHeader();
         var aType = cur.AType;
         var aOffset = cur.AOffset;
         if (aType == null || aType.Length < 8)
@@ -1473,9 +1469,17 @@ internal sealed partial class VdbeExecutor
         Dictionary<RowFingerprint, int> index,
         RowFingerprint fingerprint,
         byte[] candidate)
+        => FindSerializedRow(rows, fingerprints, index, fingerprint, candidate) >= 0;
+
+    private static int FindSerializedRow(
+        List<byte[]> rows,
+        List<RowFingerprint>? fingerprints,
+        Dictionary<RowFingerprint, int> index,
+        RowFingerprint fingerprint,
+        byte[] candidate)
     {
         if (!index.TryGetValue(fingerprint, out int firstIndex))
-            return false;
+            return -1;
 
         for (int i = firstIndex; i < rows.Count; i++)
         {
@@ -1483,10 +1487,32 @@ internal sealed partial class VdbeExecutor
                 ? fingerprints[i]
                 : MakeSerializedRowFingerprint(rows[i]);
             if (existing.Equals(fingerprint) && SerializedRowsEqual(rows[i], candidate))
-                return true;
+                return i;
         }
 
-        return false;
+        return -1;
+    }
+
+    private static int FindSerializedRow(
+        EphemeralRecordArena rows,
+        List<RowFingerprint> fingerprints,
+        Dictionary<RowFingerprint, int> index,
+        RowFingerprint fingerprint,
+        ReadOnlySpan<byte> candidate)
+    {
+        if (!index.TryGetValue(fingerprint, out int firstIndex))
+            return -1;
+
+        for (int i = firstIndex; i < rows.Count; i++)
+        {
+            RowFingerprint existing = i < fingerprints.Count
+                ? fingerprints[i]
+                : MakeSerializedRowFingerprint(rows.GetSpan(i));
+            if (existing.Equals(fingerprint) && SerializedRowsEqual(rows.GetSpan(i), candidate))
+                return i;
+        }
+
+        return -1;
     }
 
     private static bool ContainsExactSerializedRow(

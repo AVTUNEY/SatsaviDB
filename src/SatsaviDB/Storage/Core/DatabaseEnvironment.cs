@@ -7,9 +7,10 @@ namespace SatsaviDB.Storage;
 internal sealed class DatabaseEnvironment
 {
     private static readonly ConcurrentDictionary<string, DatabaseEnvironment> Environments =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(StringComparer.Ordinal);
     private static readonly object RegistryGate = new();
 
+    private const int PromotionPollMilliseconds = 1;
     private readonly object _gate = new();
     private readonly WriterAdmissionQueue _writerQueue = new();
     private readonly GroupCommitCoordinator _groupCommit = new();
@@ -26,18 +27,27 @@ internal sealed class DatabaseEnvironment
     private long _walBackpressureWaitMilliseconds;
     private long _walBackpressureTimeouts;
     private int _backgroundCheckpointWorker;
+    private int _groupCommitsInFlight;
 
-    private DatabaseEnvironment(string path) => Path = path;
+    private DatabaseEnvironment(string key, string path)
+    {
+        _key = key;
+        Path = path;
+    }
+
+    private readonly string _key;
 
     internal string Path { get; }
 
     internal static DatabaseEnvironment Acquire(string path)
     {
-        string key = System.IO.Path.GetFullPath(path);
+        string fullPath = System.IO.Path.GetFullPath(path);
+        string key = DatabasePathKey.For(fullPath);
         lock (RegistryGate)
         {
             var environment = Environments.GetOrAdd(key,
-                static normalized => new DatabaseEnvironment(normalized));
+                static (registryKey, databasePath) => new DatabaseEnvironment(registryKey, databasePath),
+                fullPath);
             lock (environment._gate)
             {
                 if (environment._references == 0)
@@ -60,7 +70,7 @@ internal sealed class DatabaseEnvironment
             {
                 if (_references > 0) _references--;
                 if (_references != 0 || !Environments.TryRemove(
-                    new KeyValuePair<string, DatabaseEnvironment>(Path, this)))
+                    new KeyValuePair<string, DatabaseEnvironment>(_key, this)))
                     return;
 
                 closeIndex = _writerIndex;
@@ -71,6 +81,14 @@ internal sealed class DatabaseEnvironment
             }
         }
         closeIndex?.Dispose();
+    }
+
+    internal bool HasOtherConnections
+    {
+        get
+        {
+            lock (_gate) return _references > 1;
+        }
     }
 
     internal long AcquireWriterTurn(int timeoutMilliseconds)
@@ -114,6 +132,43 @@ internal sealed class DatabaseEnvironment
         }
     }
 
+    internal IDisposable FreezeWritersUnlessPromoted(Wal wal, uint requiredFrame)
+    {
+        if (!_writerQueue.TryAcquireUnless((Wal: wal, RequiredFrame: requiredFrame),
+            static item => item.Wal.PublishedCovers(item.RequiredFrame),
+            PromotionPollMilliseconds, out long writerTicket))
+            return PromotedByAnotherWriter.Instance;
+
+        WalIndexFile index;
+        lock (_gate)
+            index = _writerIndex ??= new WalIndexFile(Path);
+        try
+        {
+            index.AcquirePersistentWriterLock(Timeout.Infinite, default);
+            return new FrozenWriterLease(this, writerTicket);
+        }
+        catch
+        {
+            _writerQueue.Release(writerTicket);
+            throw;
+        }
+    }
+
+    internal ResultCode SynchronizeAndPromoteBatch(Wal wal, IO.SyncFlags flags,
+        uint requiredFrame, IDisposable freeze)
+    {
+        if (freeze is not PromotedByAnotherWriter)
+            return wal.SynchronizeAndPromoteLatest(flags, requiredFrame);
+
+        if (!wal.TryGetPendingStagedFrame(out uint stagedFrame))
+            return wal.PublishedCovers(requiredFrame) ? ResultCode.OK : ResultCode.Busy;
+
+        using var remaining = FreezeWritersUnlessPromoted(wal, stagedFrame);
+        if (remaining is PromotedByAnotherWriter)
+            return wal.PublishedCovers(requiredFrame) ? ResultCode.OK : ResultCode.Busy;
+        return wal.SynchronizeAndPromoteLatest(flags, requiredFrame);
+    }
+
     internal ResultCode CoordinateGroupCommit(
         Func<IDisposable> freezeWriters,
         Func<ResultCode> synchronizeAndPromote,
@@ -124,13 +179,17 @@ internal sealed class DatabaseEnvironment
 
     internal ResultCode CoordinateGroupCommit<TState>(TState state,
         Func<TState, IDisposable> freezeWriters,
-        Func<TState, ResultCode> synchronizeAndPromote,
+        Func<TState, IDisposable, ResultCode> synchronizeAndPromote,
         int collectionWindowMilliseconds = 2,
         int maxBatchSize = 64,
         int adaptiveCollectionWindowMicroseconds = 0)
         => _groupCommit.Commit(state, freezeWriters, synchronizeAndPromote,
             collectionWindowMilliseconds, maxBatchSize,
             adaptiveCollectionWindowMicroseconds);
+
+    internal void EnterGroupCommit() => Interlocked.Increment(ref _groupCommitsInFlight);
+    internal void ExitGroupCommit() => Interlocked.Decrement(ref _groupCommitsInFlight);
+    internal bool HasGroupCommitInFlight => Volatile.Read(ref _groupCommitsInFlight) > 0;
 
     internal void RecordDirectWalCommit() => _groupCommit.RecordDirectCommit();
     internal int RecommendedGroupCommitDelayMicroseconds
@@ -196,8 +255,6 @@ internal sealed class DatabaseEnvironment
         {
             while (true)
             {
-                // A short window coalesces commit bursts without delaying the
-                // committing thread or holding the database writer role.
                 await Task.Delay(5).ConfigureAwait(false);
                 long currentRequests = Volatile.Read(ref _backgroundCheckpointRequests);
                 if (currentRequests != observedRequests)
@@ -232,8 +289,6 @@ internal sealed class DatabaseEnvironment
                 catch
                 {
                     Interlocked.Increment(ref _backgroundCheckpointFailures);
-                    // Checkpoint work is best-effort and must never turn an
-                    // already committed transaction into an application error.
                 }
 
                 if (checkpointBusy && busyRetriesRemaining-- > 0)
@@ -265,15 +320,17 @@ internal sealed class DatabaseEnvironment
         }
     }
 
-    internal bool Attach(BTree connectionTree)
+    internal bool Attach(BTree connectionTree, bool promotePendingCommits = false)
     {
+        if (promotePendingCommits)
+        {
+            var promoteRc = connectionTree.PromotePendingWalCommits();
+            if (promoteRc != ResultCode.OK)
+                throw new SatsaviException("cannot complete pending commits", promoteRc);
+        }
+
         lock (_gate)
         {
-            // Writer admission is already held here. A writer must build on
-            // the newest staged commit, not only the published reader head.
-            // Otherwise the next writer cannot append while a FULL-sync group
-            // is collecting and the group leader deadlocks behind that writer.
-            // Readers continue to acquire published snapshots only.
             bool externalWalAdvance = connectionTree.WalSnapshotSequence != 0 &&
                 connectionTree.WalPublishedSequence != connectionTree.WalSnapshotSequence;
             var refreshRc = connectionTree.RefreshWriterSnapshot();
@@ -287,6 +344,12 @@ internal sealed class DatabaseEnvironment
                 cacheSafe: !requiresLogicalRebase && _references == 1);
             return requiresLogicalRebase;
         }
+    }
+
+    private sealed class PromotedByAnotherWriter : IDisposable
+    {
+        internal static readonly PromotedByAnotherWriter Instance = new();
+        public void Dispose() { }
     }
 
     private sealed class FrozenWriterLease(DatabaseEnvironment environment,

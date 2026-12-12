@@ -203,7 +203,7 @@ public sealed class NamedWindowTests : IDisposable
         cmd.CommandText = "SELECT ROW_NUMBER() OVER w, RANK() OVER w FROM t WINDOW w AS (ORDER BY x) ORDER BY 1";
         using var rdr = cmd.ExecuteReader();
         var rn = new List<string>(); var rk = new List<string>();
-        while (rdr.Read()) { rn.Add(rdr.GetValue(0).ToString()!); rk.Add(rdr.GetValue(1).ToString()!); }
+        while (rdr.Read()) { rn.Add(rdr.GetValue(0)!.ToString()!); rk.Add(rdr.GetValue(1)!.ToString()!); }
         Assert.Equal(new[] { "1", "2", "3", "4", "5" }, rn);
         Assert.Equal(new[] { "1", "2", "3", "4", "5" }, rk);
     }
@@ -324,7 +324,7 @@ public sealed class WindowFrameTests : IDisposable
 
         var rows = DbHelper.Column(_conn,
             "SELECT AVG(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM t");
-        Assert.Equal(new[] { "15", "20", "30", "40", "45" }, rows);
+        Assert.Equal(new[] { "15.0", "20.0", "30.0", "40.0", "45.0" }, rows);
     }
 }
 

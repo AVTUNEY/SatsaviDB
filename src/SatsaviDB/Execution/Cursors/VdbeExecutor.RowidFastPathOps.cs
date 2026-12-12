@@ -138,6 +138,7 @@ internal sealed partial class VdbeExecutor
             }
 
             if (scanOp.P1 != cursor ||
+                scanOp.P4Type == P4Type.Mem ||
                 (scanOp.Opcode != Opcode.Rowid &&
                  scanOp.Opcode != Opcode.Column &&
                  scanOp.Opcode != Opcode.FastColumn))
@@ -151,6 +152,7 @@ internal sealed partial class VdbeExecutor
         if (resultPc < 0 || resultCount <= 0 || resultCount > 16)
             return false;
 
+        int written = 0;
         for (pc = firstPc; pc < resultPc; pc++)
         {
             var resultOp = opcodes[pc];
@@ -158,8 +160,9 @@ internal sealed partial class VdbeExecutor
             int outputIndex = targetRegister - resultBase;
             if ((uint)outputIndex >= (uint)resultCount)
                 return false;
+            written |= 1 << outputIndex;
         }
 
-        return true;
+        return written == (1 << resultCount) - 1;
     }
 }

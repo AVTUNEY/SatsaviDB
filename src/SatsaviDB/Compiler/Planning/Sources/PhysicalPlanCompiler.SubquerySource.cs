@@ -10,7 +10,7 @@ internal static partial class PhysicalPlanCompiler
         VdbeBuilder b,
         DatabaseSchema schema)
     {
-        if (!CanCompileSubquerySourceProjection(select, out var from, out var table, out var projectedColumns, out var executionSelect))
+        if (!CanCompileSubquerySourceProjection(select, schema, out var from, out var table, out var projectedColumns, out var executionSelect))
             return false;
 
         EmitProgramHeader(b);
@@ -56,6 +56,7 @@ internal static partial class PhysicalPlanCompiler
 
     private static bool CanCompileSubquerySourceProjection(
         Select select,
+        DatabaseSchema schema,
         out FromItem from,
         out TableInfo table,
         out List<ColumnInfo> projectedColumns,
@@ -89,12 +90,13 @@ internal static partial class PhysicalPlanCompiler
             from.FuncArgs != null ||
             from.Join != JoinType.None ||
             from.JoinOn != null ||
-            from.JoinUsing != null)
+            from.JoinUsing != null ||
+            HasStarColumn(GetSubqueryResultShape(from.SubSelect)))
         {
             return false;
         }
 
-        table = BuildSubquerySourceTableInfo(from);
+        table = BuildSubquerySourceTableInfo(from, schema);
 
         if (select.Where != null && !CanCompileSingleTableExpression(select.Where, from, table))
             return false;
@@ -115,7 +117,7 @@ internal static partial class PhysicalPlanCompiler
         return TryBuildProjectionColumns(select, from, table, out executionSelect, out projectedColumns);
     }
 
-    private static TableInfo BuildSubquerySourceTableInfo(FromItem from)
+    private static TableInfo BuildSubquerySourceTableInfo(FromItem from, DatabaseSchema schema)
     {
         var source = GetSubqueryResultShape(from.SubSelect!);
         var table = new TableInfo
@@ -130,6 +132,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 Name = GetSubquerySourceColumnName(source.Columns[i], i),
                 Index = i,
+                ResultAffinity = MetadataCompiler.ResultColumnAffinity(from.SubSelect!, i, schema),
             });
         }
 
@@ -145,6 +148,16 @@ internal static partial class PhysicalPlanCompiler
         if (column.Expression != null)
             return StatementSerializer.ExprToSql(column.Expression);
         return $"column{ordinal + 1}";
+    }
+
+    private static bool HasStarColumn(Select select)
+    {
+        foreach (var column in select.Columns)
+        {
+            if (column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star)
+                return true;
+        }
+        return false;
     }
 
     private static Select GetSubqueryResultShape(Select source)

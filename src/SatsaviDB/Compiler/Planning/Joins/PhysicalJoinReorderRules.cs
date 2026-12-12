@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -7,40 +8,45 @@ internal static class PhysicalJoinReorderRules
 {
     public static void Apply(Select select, DatabaseSchema schema)
     {
-        NormalizeRightJoins(select);
+        NormalizeRightJoins(select, schema);
         TryReorderSelectiveInnerJoinGraph(select, schema);
         TryReorderTwoTableSelectiveInnerJoin(select, schema);
         TryReorderTwoTableAggregateJoin(select, schema);
         TryReorderThreeTableAggregateJoin(select, schema);
     }
 
-    private static void NormalizeRightJoins(Select sel)
+    private static void NormalizeRightJoins(Select sel, DatabaseSchema schema)
     {
         if (sel.From.Count < 2) return;
         for (int i = 1; i < sel.From.Count; i++)
         {
             var fi = sel.From[i];
             if ((fi.Join & JoinType.Right) == 0) continue;
-
-            var prev = sel.From[i - 1];
-            sel.From[i - 1] = fi;
-            sel.From[i] = prev;
-
-            sel.From[i - 1] = new FromItem
+            if (i != 1)
             {
-                TableName = sel.From[i - 1].TableName,
-                Alias = sel.From[i - 1].Alias,
-                SubSelect = sel.From[i - 1].SubSelect,
-                JoinOn = sel.From[i - 1].JoinOn,
-                JoinUsing = sel.From[i - 1].JoinUsing,
-                ValuesList = sel.From[i - 1].ValuesList,
-                ValuesColumns = sel.From[i - 1].ValuesColumns,
-                SchemaName = sel.From[i - 1].SchemaName,
+                ExpandStarsInFromOrder(sel, schema);
+                if (!TryMoveJoinedItemsIntoDerivedTable(sel, i, schema))
+                    throw new SatsaviException("RIGHT JOIN is only supported between the first two FROM items");
+                i = 1;
+                continue;
+            }
+
+            ExpandStarsInFromOrder(sel, schema);
+            var prev = sel.From[0];
+            sel.From[0] = new FromItem
+            {
+                TableName = fi.TableName,
+                Alias = fi.Alias,
+                SubSelect = fi.SubSelect,
+                ValuesList = fi.ValuesList,
+                ValuesColumns = fi.ValuesColumns,
+                SchemaName = fi.SchemaName,
+                FuncName = fi.FuncName,
+                FuncArgs = fi.FuncArgs,
                 Join = JoinType.None,
             };
 
-            var newJoin = (fi.Join & ~JoinType.Right) | JoinType.Left;
-            sel.From[i] = new FromItem
+            sel.From[1] = new FromItem
             {
                 TableName = prev.TableName,
                 Alias = prev.Alias,
@@ -50,9 +56,174 @@ internal static class PhysicalJoinReorderRules
                 ValuesList = prev.ValuesList,
                 ValuesColumns = prev.ValuesColumns,
                 SchemaName = prev.SchemaName,
-                Join = newJoin,
+                FuncName = prev.FuncName,
+                FuncArgs = prev.FuncArgs,
+                Join = (fi.Join & ~JoinType.Right) | JoinType.Left,
             };
         }
+    }
+
+    private static bool TryMoveJoinedItemsIntoDerivedTable(Select sel, int rightIndex, DatabaseSchema schema)
+    {
+        if (HasStarProjection(sel.Columns))
+            return false;
+        for (int i = 0; i <= rightIndex; i++)
+        {
+            var item = sel.From[i];
+            if (item.JoinUsing != null || (item.Join & JoinType.Natural) != 0)
+                return false;
+        }
+
+        var lifted = new bool[sel.From.Count];
+        for (int i = 0; i < rightIndex; i++)
+            lifted[i] = true;
+        string derivedAlias = "__right_join" + rightIndex;
+        var lifter = new SourceColumnLifter(sel.From, schema, sel.Ctes, lifted, derivedAlias + "_c");
+        foreach (var column in sel.Columns)
+        {
+            if (!lifter.Collect(column.Expression, requireResolved: false))
+                return false;
+        }
+
+        var aliases = new HashSet<string>(SqlIdentifier.Comparer);
+        foreach (var column in sel.Columns)
+        {
+            if (column.Alias != null)
+                aliases.Add(column.Alias);
+        }
+
+        if (!lifter.Collect(sel.Where, false) || !lifter.Collect(sel.Having, false, aliases))
+            return false;
+        foreach (var expr in sel.GroupBy ?? [])
+        {
+            if (!lifter.Collect(expr, false, aliases))
+                return false;
+        }
+
+        foreach (var item in sel.OrderBy ?? [])
+        {
+            if (!lifter.Collect(item.Expr, false, aliases))
+                return false;
+        }
+
+        for (int i = rightIndex; i < sel.From.Count; i++)
+        {
+            if (!lifter.Collect(sel.From[i].JoinOn, false))
+                return false;
+        }
+
+        var inner = new Select();
+        for (int i = 0; i < rightIndex; i++)
+            inner.From.Add(sel.From[i]);
+        for (int i = 0; i < lifter.Count; i++)
+            inner.Columns.Add(new ResultColumn { Expression = lifter.Source(i), Alias = lifter.SlotName(i) });
+        if (lifter.Count == 0)
+            inner.Columns.Add(new ResultColumn { Expression = new Expr { Kind = ExprKind.Lit_Int, IntVal = 1 }, Alias = derivedAlias + "_c0" });
+
+        var right = sel.From[rightIndex];
+        var from = new List<FromItem>(sel.From.Count - rightIndex + 1)
+        {
+            new()
+            {
+                TableName = right.TableName,
+                Alias = right.Alias,
+                SubSelect = right.SubSelect,
+                ValuesList = right.ValuesList,
+                ValuesColumns = right.ValuesColumns,
+                SchemaName = right.SchemaName,
+                FuncName = right.FuncName,
+                FuncArgs = right.FuncArgs,
+                Join = JoinType.None,
+            },
+            new()
+            {
+                SubSelect = inner,
+                Alias = derivedAlias,
+                JoinOn = lifter.RewriteOptional(right.JoinOn),
+                Join = (right.Join & ~JoinType.Right) | JoinType.Left,
+            },
+        };
+        for (int i = rightIndex + 1; i < sel.From.Count; i++)
+        {
+            var item = sel.From[i];
+            item.JoinOn = lifter.RewriteOptional(item.JoinOn);
+            from.Add(item);
+        }
+
+        foreach (var column in sel.Columns)
+        {
+            if (column.Expression == null)
+                continue;
+            if (column.Alias == null && column.Expression.Kind == ExprKind.Column)
+                column.Alias = column.Expression.Name;
+            column.Expression = lifter.Rewrite(column.Expression);
+        }
+
+        sel.From = from;
+        sel.Where = lifter.RewriteOptional(sel.Where);
+        sel.Having = lifter.RewriteOptional(sel.Having);
+        if (sel.GroupBy != null)
+        {
+            for (int i = 0; i < sel.GroupBy.Count; i++)
+                sel.GroupBy[i] = lifter.Rewrite(sel.GroupBy[i]);
+        }
+
+        foreach (var item in sel.OrderBy ?? [])
+            item.Expr = lifter.Rewrite(item.Expr);
+        return true;
+    }
+
+    private static void ExpandStarsInFromOrder(Select sel, DatabaseSchema schema)
+    {
+        if (!HasStarProjection(sel.Columns))
+            return;
+
+        var expanded = new List<ResultColumn>(sel.Columns.Count);
+        foreach (var column in sel.Columns)
+        {
+            if (!IsStarColumn(column))
+            {
+                expanded.Add(column);
+                continue;
+            }
+
+            string? tableStar = column.TableStar ?? column.Expression?.TableName;
+            foreach (var item in sel.From)
+            {
+                string itemName = item.Alias ?? item.TableName ?? "";
+                if (tableStar != null &&
+                    !SqlIdentifier.Equals(tableStar, itemName))
+                {
+                    continue;
+                }
+
+                foreach (string columnName in FromItemColumnNames(item, itemName, schema))
+                {
+                    expanded.Add(new ResultColumn
+                    {
+                        Expression = new Expr { Kind = ExprKind.Column, Name = columnName, TableName = itemName },
+                        Alias = columnName,
+                    });
+                }
+            }
+        }
+
+        sel.Columns = expanded;
+    }
+
+    private static List<string> FromItemColumnNames(FromItem item, string itemName, DatabaseSchema schema)
+    {
+        TableInfo? table = null;
+        if (item.SubSelect == null && item.TableName != null && item.FuncName == null && item.ValuesList == null)
+            table = schema.FindTable(item.TableName, item.SchemaName ?? "main");
+
+        if (table == null || table.IsView || table.Columns.Count == 0)
+            throw new SatsaviException($"SELECT * with RIGHT JOIN is only supported over tables, not {itemName}");
+
+        var names = new List<string>(table.Columns.Count);
+        foreach (var column in table.Columns)
+            names.Add(column.Name);
+        return names;
     }
 
     private static void TryReorderTwoTableAggregateJoin(Select sel, DatabaseSchema schema)
@@ -94,7 +265,7 @@ internal static class PhysicalJoinReorderRules
         if (!TryGetDimensionFactJoin(fact.JoinOn, dimAlias, factAlias, dimTable, factTable,
                 out var factJoinColumn))
             return;
-        if (!HasUnfilteredIndexStartingWith(schema, factTable.Name, factJoinColumn))
+        if (!HasUnfilteredIndexStartingWith(schema, factTable, factJoinColumn))
             return;
 
         sel.From[0] = CloneFromItem(fact, JoinType.None, null);
@@ -123,9 +294,9 @@ internal static class PhysicalJoinReorderRules
         string dimAAlias = dimA.Alias ?? dimA.TableName!;
         string factAlias = fact.Alias ?? fact.TableName!;
         string dimBAlias = dimB.Alias ?? dimB.TableName!;
-        if (string.Equals(dimAAlias, factAlias, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(dimAAlias, dimBAlias, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(factAlias, dimBAlias, StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(dimAAlias, factAlias) ||
+            SqlIdentifier.Equals(dimAAlias, dimBAlias) ||
+            SqlIdentifier.Equals(factAlias, dimBAlias))
             return;
 
         if (!AllGroupByColumnsFromEitherAlias(sel.GroupBy, dimAAlias, dimBAlias))
@@ -199,7 +370,7 @@ internal static class PhysicalJoinReorderRules
 
             aliases[i] = item.Alias ?? item.TableName!;
             for (int j = 0; j < i; j++)
-                if (string.Equals(aliases[i], aliases[j], StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(aliases[i], aliases[j]))
                     return;
 
             tables[i] = schema.FindTable(item.TableName!, item.SchemaName ?? "main");
@@ -230,7 +401,7 @@ internal static class PhysicalJoinReorderRules
 
         var placed = new bool[count];
         var consumedPredicate = new bool[count];
-        var placedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { aliases[driver] };
+        var placedAliases = new HashSet<string>(SqlIdentifier.Comparer) { aliases[driver] };
         var reordered = new List<FromItem>(count)
         {
             CloneFromItem(sel.From[driver], JoinType.None, null)
@@ -306,7 +477,7 @@ internal static class PhysicalJoinReorderRules
 
         string leftAlias = left.Alias ?? left.TableName!;
         string rightAlias = right.Alias ?? right.TableName!;
-        if (string.Equals(leftAlias, rightAlias, StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(leftAlias, rightAlias))
             return;
 
         var leftTable = schema.FindTable(left.TableName!, left.SchemaName ?? "main");
@@ -399,7 +570,7 @@ internal static class PhysicalJoinReorderRules
 
     private static bool IsColumnFromAlias(Expr? expr, string alias)
         => expr?.Kind == ExprKind.Column &&
-           string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(expr.TableName, alias);
 
     private static bool HasLocalSelectiveWhereTerm(Expr? where, string alias)
     {
@@ -407,7 +578,7 @@ internal static class PhysicalJoinReorderRules
         for (int i = 0; i < terms.Count; i++)
         {
             var term = terms[i];
-            if (!string.Equals(term.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(term.TableAlias, alias))
                 continue;
             if (term.Op is "=" or "IN" or "IS NULL" or "LIKE_PREFIX" or ">" or ">=" or "<" or "<=")
                 return true;
@@ -422,7 +593,7 @@ internal static class PhysicalJoinReorderRules
         for (int i = 0; i < terms.Count; i++)
         {
             var term = terms[i];
-            if (!string.Equals(term.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(term.TableAlias, alias))
                 continue;
 
             score += term.Op switch
@@ -490,7 +661,7 @@ internal static class PhysicalJoinReorderRules
     private static void CollectAndConjuncts(Expr expr, List<Expr> result)
     {
         if (expr.Kind == ExprKind.Binary &&
-            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expr.Name, "AND") &&
             expr.Args != null && expr.Args.Count == 2)
         {
             CollectAndConjuncts(expr.Args[0], result);
@@ -514,7 +685,7 @@ internal static class PhysicalJoinReorderRules
             return false;
         if (QueryPlanningHelpers.IsIntegerPrimaryKey(col))
             return true;
-        return HasUnfilteredIndexStartingWith(schema, innerTable.Name, col.Name);
+        return HasUnfilteredIndexStartingWith(schema, innerTable, col.Name);
     }
 
     private static bool ExprRefsOtherAlias(Expr? expr, string alias)
@@ -523,7 +694,7 @@ internal static class PhysicalJoinReorderRules
             return false;
         if (expr.Kind == ExprKind.Column)
             return expr.TableName != null &&
-                   !string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase);
+                   !SqlIdentifier.Equals(expr.TableName, alias);
         if (expr.Args == null)
             return false;
         for (int i = 0; i < expr.Args.Count; i++)
@@ -560,7 +731,7 @@ internal static class PhysicalJoinReorderRules
                 return false;
             for (int i = 0; i < aliases.Length; i++)
             {
-                if (!string.Equals(expr.TableName, aliases[i], StringComparison.OrdinalIgnoreCase))
+                if (!SqlIdentifier.Equals(expr.TableName, aliases[i]))
                     continue;
                 return !placed[i] && i != allowedUnplaced;
             }
@@ -578,12 +749,14 @@ internal static class PhysicalJoinReorderRules
     {
         for (int i = 0; i < columns.Count; i++)
         {
-            var column = columns[i];
-            if (column.IsStar || column.TableStar != null)
+            if (IsStarColumn(columns[i]))
                 return true;
         }
         return false;
     }
+
+    private static bool IsStarColumn(ResultColumn column)
+        => column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star;
 
     private static bool HasAggregateProjection(List<ResultColumn> columns)
     {
@@ -643,13 +816,14 @@ internal static class PhysicalJoinReorderRules
         return false;
     }
 
-    private static bool HasUnfilteredIndexStartingWith(DatabaseSchema schema, string tableName, string columnName)
+    private static bool HasUnfilteredIndexStartingWith(DatabaseSchema schema, TableInfo table, string columnName)
     {
-        foreach (var index in schema.IndexesForTable(tableName))
+        foreach (var index in schema.IndexesForTable(table))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr == null &&
                 index.Columns.Count > 0 &&
-                string.Equals(index.Columns[0], columnName, StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(index.Columns[0], columnName))
                 return true;
         }
         return false;
@@ -662,7 +836,7 @@ internal static class PhysicalJoinReorderRules
         for (int i = 0; i < table.Columns.Count; i++)
         {
             var column = table.Columns[i];
-            if (string.Equals(column.Name, columnName, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(column.Name, columnName))
                 return column;
         }
         return null;

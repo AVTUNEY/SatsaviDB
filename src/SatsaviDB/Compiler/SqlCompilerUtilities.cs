@@ -1,9 +1,11 @@
+using SatsaviDB.Infrastructure.Common;
+
 namespace SatsaviDB.Compiler;
 
 internal static class SqlCompilerUtilities
 {
     public static readonly HashSet<string> AggNames =
-        new(StringComparer.OrdinalIgnoreCase)
+        new(SqlIdentifier.Comparer)
         { "count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg",
           "json_group_array", "json_group_object",
           "median", "percentile", "percentile_cont", "percentile_disc",

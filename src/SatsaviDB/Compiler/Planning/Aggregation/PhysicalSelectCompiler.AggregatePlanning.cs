@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private sealed class PhysicalAggregateStreamingPlan
@@ -34,9 +34,7 @@ internal static partial class PhysicalSelectCompiler
         public bool[] InnerIndexCoversJoinBody = [];
         public (Expr InnerKey, Expr OuterKey)?[] HashJoinKey = [];
         public int[] HashJoinHtId = [];
-        public int[] HashJoinMatchTop = [];
         public int[] HashJoinMatchReg = [];
-        public int[] HashJoinNoMatchLabel = [];
     }
 
     private sealed class PhysicalAggregateExecutionModes
@@ -72,9 +70,7 @@ internal static partial class PhysicalSelectCompiler
             InnerIndexCoversJoinBody = new bool[cursorMap.Count],
             HashJoinKey = new (Expr InnerKey, Expr OuterKey)?[cursorMap.Count],
             HashJoinHtId = new int[cursorMap.Count],
-            HashJoinMatchTop = new int[cursorMap.Count],
-            HashJoinMatchReg = new int[cursorMap.Count],
-            HashJoinNoMatchLabel = new int[cursorMap.Count]
+            HashJoinMatchReg = new int[cursorMap.Count]
         };
 
         for (int i = 0; i < cursorMap.Count; i++)
@@ -122,12 +118,6 @@ internal static partial class PhysicalSelectCompiler
             if (state.RowidProbeExpr[i] == null && plannedJoinKind == PhysicalPlanKind.IndexedJoin)
             {
                 state.IndexProbe[i] = TryGetIndexJoinProbe(state.JoinOnConds[i], innerCursor, innerTable, ctx, schema);
-                if (state.IndexProbe[i] != null &&
-                    IndexProbeRefsPriorIndexProbe(state.IndexProbe[i]!.Value, i, cursorMap, state.IndexProbe, ctx))
-                {
-                    state.IndexProbe[i] = null;
-                }
-
                 if (state.IndexProbe[i] != null && innerTable != null)
                 {
                     state.InnerIndexInfo[i] = schema.FindIndex(state.IndexProbe[i]!.Value.IndexName);
@@ -138,7 +128,7 @@ internal static partial class PhysicalSelectCompiler
 
         for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
         {
-            if (state.IndexProbe[i] == null || state.IndexProbe[i]!.Value.Residual != null)
+            if (state.IndexProbe[i] == null || state.IndexProbe[i]!.Value.Residual != null || state.MatchedRegs[i] >= 0)
                 continue;
 
             if (InnerCursorRefsRequireOnlyRowid(sel, resultExprs, aggInfoList, nonAggInfoList,
@@ -155,8 +145,7 @@ internal static partial class PhysicalSelectCompiler
             if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
 
             var hashJoinKey = TryGetHashJoinKey(state.JoinOnConds[i], cursorMap[i].cursor, ctx);
-            if (hashJoinKey != null && !ExprRefsPriorIndexProbe(hashJoinKey.Value.OuterKey, i, cursorMap,
-                    state.IndexProbe, ctx))
+            if (hashJoinKey != null)
             {
                 state.HashJoinKey[i] = hashJoinKey;
                 state.HashJoinHtId[i] = nextHashTableId++;
@@ -228,14 +217,17 @@ internal static partial class PhysicalSelectCompiler
             {
                 var gbCols = sel.GroupBy!.Select(g => g.Name!).ToList();
                 var (_, tInfo0, _) = ctx.Tables[0];
-                foreach (var idx in schema.IndexesForTable(tInfo0.Name))
+                foreach (var idx in schema.IndexesForTable(tInfo0))
                 {
-                    if (idx.Columns.Count >= gbCols.Count && idx.Descending.Count >= gbCols.Count)
+                    if (idx.HasCollatedKeyColumns) continue;
+                    if (idx.Columns.Count >= gbCols.Count && idx.Descending.Count >= gbCols.Count &&
+                        IndexUsability.IsFullColumnIndex(idx))
                     {
                         bool matches = true;
                         for (int i = 0; i < gbCols.Count; i++)
                         {
-                            if (!string.Equals(idx.Columns[i], gbCols[i], StringComparison.OrdinalIgnoreCase))
+                            if (!SqlIdentifier.Equals(idx.Columns[i], gbCols[i]) ||
+                                (requestedAggOrderBy && idx.Descending[i]))
                             {
                                 matches = false;
                                 break;
@@ -283,10 +275,11 @@ internal static partial class PhysicalSelectCompiler
                             bool matches = true;
                             for (int i = 0; i < nGroupBy; i++)
                             {
-                                if (!string.Equals(
-                                        idx.Columns[prefixCount + i],
-                                        sel.GroupBy![i].Name,
-                                        StringComparison.OrdinalIgnoreCase))
+                                if (!SqlIdentifier.Equals(idx.Columns[prefixCount + i],
+                                        sel.GroupBy![i].Name) ||
+                                    (requestedAggOrderBy &&
+                                     prefixCount + i < idx.Descending.Count &&
+                                     idx.Descending[prefixCount + i]))
                                 {
                                     matches = false;
                                     break;
@@ -352,7 +345,7 @@ internal static partial class PhysicalSelectCompiler
                     var tblQual = gbExpr.TableName;
                     string outerRefName = outerTblEntry.Alias ?? outerTblEntry.Table.Name;
                     if (tblQual != null
-                        && !string.Equals(tblQual, outerRefName, StringComparison.OrdinalIgnoreCase))
+                        && !SqlIdentifier.Equals(tblQual, outerRefName))
                     {
                         allGbOuter = false;
                         break;
@@ -363,14 +356,13 @@ internal static partial class PhysicalSelectCompiler
                         for (int ti2 = 1; ti2 < ctx.Tables.Count && allGbOuter; ti2++)
                         {
                             if (ctx.Tables[ti2].Table?.Columns.Any(c =>
-                                    string.Equals(c.Name, gbExpr.Name,
-                                        StringComparison.OrdinalIgnoreCase)) == true)
+                                    SqlIdentifier.Equals(c.Name, gbExpr.Name)) == true)
                                 allGbOuter = false;
                         }
                     }
 
                     var outerCol = outerTblEntry.Table.Columns.FirstOrDefault(c =>
-                        string.Equals(c.Name, gbExpr.Name, StringComparison.OrdinalIgnoreCase));
+                        SqlIdentifier.Equals(c.Name, gbExpr.Name));
                     if (outerCol != null && IsIntegerPrimaryKey(outerCol)) hasOuterPk = true;
                 }
 
@@ -404,7 +396,7 @@ internal static partial class PhysicalSelectCompiler
                     bool found = false;
                     for (int k = 0; k < nGroupBy; k++)
                     {
-                        if (string.Equals(sel.GroupBy![k].Name, e2c.Name, StringComparison.OrdinalIgnoreCase))
+                        if (SqlIdentifier.Equals(sel.GroupBy![k].Name, e2c.Name))
                         {
                             found = true;
                             break;
