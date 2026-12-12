@@ -257,7 +257,6 @@ All "observed" items were reproduced with the built library.
   numbers the rest without them; `table_xinfo` lists all with `hidden` 2 (VIRTUAL) or 3 (STORED); `pk` is the
   position in the PRIMARY KEY; the standard type names (ANY, BLOB, INT, INTEGER, REAL, TEXT) are shown in upper
   case. Type text after the first word, such as `(10)` in `varchar(10)`, is not kept (SQLite keeps it).
-- `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).
 - Foreign keys (`DmlCompiler.ForeignKeys.cs`, ADR-0014): off by default; `ForeignKeyEmitter` emits child

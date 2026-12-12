@@ -267,11 +267,16 @@ internal static partial class PhysicalSelectCompiler
         PhysicalAggregateShape shape,
         CompileContext ctx)
     {
-        if (sel.Having == null)
+        if (sel.Having == null && sel.OrderBy == null)
             return;
 
         var aggExprKeySet = BuildAggregateExpressionKeySet(resultExprs, shape.AggInfoList);
         var havingAggExprs = new List<Expr>();
+        if (sel.OrderBy != null)
+        {
+            foreach (var item in sel.OrderBy)
+                CollectAggCalls(item.Expr, havingAggExprs);
+        }
         CollectAggCalls(sel.Having, havingAggExprs);
         foreach (var aggExpr in havingAggExprs)
         {

@@ -32,6 +32,65 @@ internal static partial class DmlCompiler
     private static void SetupDmlCtes(List<CteDefinition> ctes, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema, int cteCursorBase = 200)
         => PhysicalSelectCompiler.SetupDmlCtes(ctes, ctx, b, schema, cteCursorBase);
 
+    private static List<ResultColumn>? ExpandReturning(List<ResultColumn>? returning, TableInfo table)
+    {
+        if (returning == null || returning.Count == 0)
+            return returning;
+        var expanded = new List<ResultColumn>(returning.Count + table.Columns.Count);
+        foreach (var column in returning)
+        {
+            bool tableStar = column.TableStar != null ||
+                             (column.Expression is { Kind: ExprKind.Star } star && star.TableName != null);
+            if (tableStar)
+                throw new SatsaviException("RETURNING may not use \"TABLE.*\" wildcards");
+            if (!column.IsStar && column.Expression?.Kind != ExprKind.Star)
+            {
+                expanded.Add(column);
+                continue;
+            }
+
+            foreach (var tableColumn in table.Columns)
+            {
+                expanded.Add(new ResultColumn
+                {
+                    Expression = new Expr { Kind = ExprKind.Column, Name = tableColumn.Name },
+                    Alias = tableColumn.Name,
+                });
+            }
+        }
+
+        return expanded;
+    }
+
+    private static void SetReturningColumnNames(VdbeBuilder b, List<ResultColumn>? returning, TableInfo? table)
+    {
+        int count = returning?.Count ?? 0;
+        b.SetNumCols(count);
+        for (int i = 0; i < count; i++)
+            b.SetColName(i, 0, ReturningColumnName(returning![i], table));
+    }
+
+    private static string ReturningColumnName(ResultColumn column, TableInfo? table)
+    {
+        if (column.Alias != null)
+            return column.Alias;
+        var expr = column.Expression;
+        if (expr == null)
+            return "";
+        bool rowidReference = expr.Kind == ExprKind.Rowid ||
+                              (expr.Kind == ExprKind.Column && expr.Name != null && IsRowidName(expr.Name) &&
+                               table?.ColumnIndex(expr.Name) < 0);
+        if (rowidReference && table != null)
+        {
+            int alias = RowidAliasColumn(table);
+            return alias >= 0 ? table.Columns[alias].Name : expr.Name ?? "rowid";
+        }
+
+        if (expr.Kind == ExprKind.Column && table != null && table.ColumnIndex(expr.Name ?? "") is int index && index >= 0)
+            return table.Columns[index].Name;
+        return column.SourceName ?? StatementSerializer.ExprToSql(expr);
+    }
+
     private static void EmitReturningFromRegs(List<ResultColumn> returning, int baseReg, int nCols, int rowidReg, TableInfo? table, CompileContext ctx, VdbeBuilder b)
         => PhysicalSelectCompiler.EmitReturningFromRegs(returning, baseReg, nCols, rowidReg, table, ctx, b);
 

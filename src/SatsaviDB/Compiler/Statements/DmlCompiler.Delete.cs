@@ -62,6 +62,7 @@ internal static partial class DmlCompiler
         if (table.IsView)
             throw new SatsaviException($"cannot modify {del.Table} because it is a view");
         EnsureTableMayBeModified(table, schema);
+        del.Returning = ExpandReturning(del.Returning, table);
         if (!table.IsFts5 && !table.IsRTree && table.RootPage <= 0)
             throw new SatsaviException($"table {del.Table} may not be modified");
 
@@ -396,7 +397,7 @@ internal static partial class DmlCompiler
         }
 
         b.AddOp0(Opcode.Halt);
-        b.SetNumCols(del.Returning != null ? del.Returning.Count : 0);
+        SetReturningColumnNames(b, del.Returning, table);
     }
 
     private static bool CanUseRowidDeleteFastPath(DeleteStmt del, TableInfo table, DatabaseSchema schema, IReadOnlyList<IndexInfo> indexes)

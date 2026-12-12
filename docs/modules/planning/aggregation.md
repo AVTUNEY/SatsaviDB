@@ -55,7 +55,10 @@ The earlier tier-2 fast-path chain also handles `TryCompileSimpleCountStar`, `Tr
 - Bare columns (result expressions that are neither aggregates nor group keys) and projected group keys follow
   SQLite's accumulator rule: they are loaded from the first row of the group, and afterwards from every row on
   which the last distinct `min`/`max` aggregate (in SQLite's order: result columns, ORDER BY, HAVING;
-  `LastMinMaxAggregateKey`) did not skip. The aggregate reports that through
+  `LastMinMaxAggregateKey`) did not skip. Aggregates that appear only in ORDER BY or HAVING are computed as
+  hidden aggregates (`DetectHiddenHavingAggregates`); ORDER BY-only aggregates used to be compiled as scalar
+  calls on the exhausted cursor. In a SELECT that is not an aggregate (no GROUP BY, no aggregate in the result
+  or HAVING) an aggregate in ORDER BY fails with "misuse of aggregate: f()" (`NameResolver.CheckOrderByAggregates`). The aggregate reports that through
   `SatsaviAggContext.SkipBareColumnLoad` (set like SQLite's `sqlite3SkipAccumulatorLoad`: not a new best, or
   NULL once a best exists), and `Opcode.AggSkipsBareColumns` jumps over the load. The sorter drain
   (`EmitGroupedSorterBareColumnLoad`, deep `Copy`, because the source registers are reused) and the no-group

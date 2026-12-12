@@ -93,6 +93,7 @@ internal partial class CompileContext
     public string CtePrefix = "";
     public List<CteDefinition>? VisibleCtes;
     public int RowBaseReg = -1;
+    public int RowRowidReg = -1;
     public TableInfo? RowTable;
     public string? RowTableName;
     public bool RowRequiresQualifier;
@@ -131,6 +132,7 @@ internal partial class CompileContext
         CtePrefix = parent.CtePrefix;
         VisibleCtes = parent.VisibleCtes;
         RowBaseReg = parent.RowBaseReg;
+        RowRowidReg = parent.RowRowidReg;
         RowTable = parent.RowTable;
         RowTableName = parent.RowTableName;
         RowRequiresQualifier = parent.RowRequiresQualifier;
@@ -307,6 +309,11 @@ internal static partial class ExprCompiler
                                 b.AddOp2(Opcode.SCopy, ctx.RowBaseReg + colIdx2, targetReg);
                                 break;
                             }
+                            if (ctx.RowRowidReg >= 0 && CompileContext.IsRowidName(expr.Name))
+                            {
+                                b.AddOp2(Opcode.SCopy, ctx.RowRowidReg, targetReg);
+                                break;
+                            }
                         }
                     }
                     var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
@@ -335,6 +342,12 @@ internal static partial class ExprCompiler
 
             case ExprKind.Rowid:
                 {
+                    if (ctx.RowRowidReg >= 0 &&
+                        (expr.TableName == null || string.Equals(expr.TableName, ctx.RowTableName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        b.AddOp2(Opcode.SCopy, ctx.RowRowidReg, targetReg);
+                        break;
+                    }
                     ctx.TryResolveRowidCursor(expr.TableName, out int cursor);
                     b.AddOp2(Opcode.Rowid, cursor, targetReg);
                     break;

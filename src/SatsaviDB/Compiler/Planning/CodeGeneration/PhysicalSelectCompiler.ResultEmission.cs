@@ -248,32 +248,35 @@ internal static partial class PhysicalSelectCompiler
     {
         int nRet = returning.Count;
         int retBase = ctx.AllocTemp(nRet);
+        var rowContext = table == null
+            ? ctx
+            : new CompileContext(ctx)
+            {
+                RowBaseReg = baseReg,
+                RowRowidReg = rowidReg,
+                RowTable = table,
+                RowTableName = ctx.Tables.Count > 0 ? ctx.Tables[0].Alias ?? table.Name : table.Name,
+            };
         for (int ri = 0; ri < nRet; ri++)
         {
             var rc = returning[ri];
-            if (rc.IsStar)
+            if (rc.Expression == null)
             {
-
-                for (int ci = 0; ci < nCols && ri + ci < nRet; ci++)
-                    b.AddOp2(Opcode.SCopy, baseReg + ci, retBase + ri + ci);
-                break;
+                b.AddOp2(Opcode.Null, 0, retBase + ri);
+                continue;
             }
-            else if (rc.Expression != null)
-            {
 
-                bool placed = false;
-                if (rc.Expression.Kind == ExprKind.Column && table != null)
+            if (rc.Expression.Kind == ExprKind.Column && table != null)
+            {
+                int colIdx = table.ColumnIndex(rc.Expression.Name ?? "");
+                if (colIdx >= 0 && colIdx < nCols)
                 {
-                    int colIdx = table.ColumnIndex(rc.Expression.Name ?? "");
-                    if (colIdx >= 0 && colIdx < nCols)
-                    {
-                        b.AddOp2(Opcode.SCopy, baseReg + colIdx, retBase + ri);
-                        placed = true;
-                    }
+                    b.AddOp2(Opcode.SCopy, baseReg + colIdx, retBase + ri);
+                    continue;
                 }
-                if (!placed)
-                    ExprCompiler.Compile(rc.Expression, retBase + ri, ctx);
             }
+
+            ExprCompiler.Compile(rc.Expression, retBase + ri, rowContext);
         }
         b.AddOp3(Opcode.ResultRow, retBase, nRet, 0);
     }

@@ -131,6 +131,27 @@ internal sealed partial class NameResolver
             foreach ((string _, WindowSpec spec) in select.WindowDefs)
                 ResolveWindow(spec, scope);
         }
+
+        if (_reportErrors)
+            CheckOrderByAggregates(select, resolveOrderBy);
+    }
+
+    private static void CheckOrderByAggregates(Select select, bool resolveOrderBy)
+    {
+        if (!resolveOrderBy || select.OrderBy == null || select.GroupBy is { Count: > 0 } ||
+            SqlCompilerUtilities.ContainsAggCall(select.Having))
+            return;
+        foreach (ResultColumn column in select.Columns)
+        {
+            if (SqlCompilerUtilities.ContainsAggCall(column.Expression))
+                return;
+        }
+
+        var calls = new List<Expr>();
+        foreach (OrderByItem item in select.OrderBy)
+            SqlCompilerUtilities.CollectAggCalls(item.Expr, calls);
+        if (calls.Count > 0)
+            throw new SatsaviException($"misuse of aggregate: {calls[0].Name!.ToLowerInvariant()}()");
     }
 
     private Source BuildFromSource(FromItem item, Scope scope, Scope parent)
@@ -297,7 +318,7 @@ internal sealed partial class NameResolver
     private List<string>? CteColumns(CteDefinition cte, Scope scope)
     {
         if (cte.ColumnNames is { Count: > 0 })
-            return cte.ColumnNames;
+            return DerivedTableColumns.UniqueNames(cte.ColumnNames);
         Select first = cte.Body;
         while (first.Prior != null)
             first = first.Prior;
@@ -335,7 +356,7 @@ internal sealed partial class NameResolver
 
             return null;
         }
-        return names;
+        return DerivedTableColumns.UniqueNames(names);
     }
 
     private bool TryExpandStar(Select select, string? qualifier, Scope scope, CteDefinition? self, List<string> names)

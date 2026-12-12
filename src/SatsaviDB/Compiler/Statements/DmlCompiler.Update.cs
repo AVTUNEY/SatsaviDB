@@ -79,6 +79,7 @@ internal static partial class DmlCompiler
         if (table.IsView)
             throw new SatsaviException($"cannot modify {upd.Table} because it is a view");
         EnsureTableMayBeModified(table, schema);
+        upd.Returning = ExpandReturning(upd.Returning, table);
         if (table.IsFts5 || table.IsRTree)
         {
             CompileVirtualTableUpdate(upd, table, b, schema);
@@ -499,7 +500,7 @@ internal static partial class DmlCompiler
             }
         }
         b.AddOp0(Opcode.Halt);
-        b.SetNumCols(upd.Returning != null ? upd.Returning.Count : 0);
+        SetReturningColumnNames(b, upd.Returning, table);
     }
 
     private static void EmitHeldFromMatch(UpdateRowCompilation row, int scratchValues, int heldValues, int matchedReg,

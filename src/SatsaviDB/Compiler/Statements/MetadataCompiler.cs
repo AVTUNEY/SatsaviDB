@@ -184,16 +184,19 @@ internal static class MetadataCompiler
             return ti;
         }
 
-        int idx = 0;
-        foreach (var col in branch.Columns)
+        var names = new List<string>(branch.Columns.Count);
+        for (int idx = 0; idx < branch.Columns.Count; idx++)
         {
-            string colName = (columnNames != null && idx < columnNames.Count)
+            var col = branch.Columns[idx];
+            names.Add((columnNames != null && idx < columnNames.Count)
                 ? columnNames[idx]
                 : col.Alias ?? (col.Expression?.Kind == ExprKind.Column ? col.Expression.Name : null)
-                    ?? col.SourceName ?? $"col{idx}";
-            ti.Columns.Add(new ColumnInfo { Name = colName, Index = idx, ResultAffinity = ResultColumnAffinity(subSel, idx, schema) });
-            idx++;
+                    ?? col.SourceName ?? $"col{idx}");
         }
+
+        names = DerivedTableColumns.UniqueNames(names);
+        for (int idx = 0; idx < names.Count; idx++)
+            ti.Columns.Add(new ColumnInfo { Name = names[idx], Index = idx, ResultAffinity = ResultColumnAffinity(subSel, idx, schema) });
         return ti;
     }
 

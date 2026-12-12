@@ -19,6 +19,7 @@ internal static partial class DmlCompiler
         var table = schema.FindTable(ins.Table, ins.Schema ?? "main")
             ?? throw new SatsaviException($"no such table: {QualifiedTableName(ins.Schema, ins.Table)}");
         EnsureTableMayBeModified(table, schema);
+        ins.Returning = ExpandReturning(ins.Returning, table);
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
         b.JumpHere(initAddr);
@@ -70,7 +71,7 @@ internal static partial class DmlCompiler
         insert.EmitSequenceStore();
         b.Vdbe.SkipsStatementJournal = CanSkipInsertStatementJournal(ins, table, insert.Indexes, schema);
         b.AddOp0(Opcode.Halt);
-        b.SetNumCols(ins.Returning?.Count ?? 0);
+        SetReturningColumnNames(b, ins.Returning, table);
     }
 
     private static void CompileInsertIntoView(InsertStmt ins, TableInfo table, VdbeBuilder b, DatabaseSchema schema)
