@@ -224,6 +224,7 @@ public sealed partial class SatsaviConnection
 
     private void RollbackIndexChanges()
     {
+        _nextRowidCache.Clear();
         _transactionContext?.RollbackIndexChanges();
         MarkFtsIndexesStale();
     }

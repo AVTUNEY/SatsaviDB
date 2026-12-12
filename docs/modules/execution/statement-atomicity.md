@@ -34,6 +34,8 @@ explicit transaction is kept. Decision record: `docs/adr/0018-statement-level-ro
   `EndFailedStatementScope`): `Fail` keeps the statement's earlier changes (releases the savepoint; in
   autocommit commits them), `Rollback` rolls back the whole transaction (`RollbackTransactionDirect` inside an
   explicit transaction), `Abort` (default, and every exception) undoes the statement as above.
+- Every storage rollback clears the connection's next-rowid cache (`ReloadIndexesAfterStorageRollback`,
+  `RollbackIndexChanges`), so a rolled-back insert does not leave a rowid gap.
 - A `PagerCrashInjectionException` (simulated crash) leaves `Step` without any rollback, so the crash leaves
   the same hot journal or WAL state a real crash would.
 - `ResetExecution` and `CleanupForReuse` release an open scope (keep the statement's changes), matching a

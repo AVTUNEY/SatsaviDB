@@ -121,4 +121,26 @@ public sealed class StatementAtomicityDifferentialTests
             DbHelper.DeleteDirectoryRecursive(directory);
         }
     }
+
+    [Fact]
+    public void RolledBackInserts_DoNotLeaveRowidGaps()
+    {
+        SqliteScriptDifferential.AssertSameTranscript(
+            "CREATE TABLE t(v)",
+            "INSERT INTO t VALUES('a')",
+            "BEGIN",
+            "INSERT INTO t VALUES('b')",
+            "ROLLBACK",
+            "INSERT INTO t VALUES('c')",
+            "CREATE UNIQUE INDEX tu ON t(v)",
+            "INSERT INTO t VALUES('d'), ('a')",
+            "INSERT INTO t VALUES('e')",
+            "BEGIN",
+            "SAVEPOINT s",
+            "INSERT INTO t VALUES('f')",
+            "ROLLBACK TO s",
+            "INSERT INTO t VALUES('g')",
+            "COMMIT",
+            "SELECT rowid, v FROM t ORDER BY rowid");
+    }
 }
