@@ -502,6 +502,14 @@ internal sealed partial class NameResolver
             case ExprKind.Column:
                 ResolveColumn(expr, scope, allowAliases);
                 return;
+            case ExprKind.Rowid:
+                if (expr.TableName == null && HasRealRowidColumn(scope))
+                {
+                    expr.Kind = ExprKind.Column;
+                    expr.Name = "rowid";
+                    ResolveColumn(expr, scope, allowAliases);
+                }
+                return;
             case ExprKind.Subquery:
             case ExprKind.Exists:
                 ResolveSelect(expr.SubSelect!, scope);
@@ -557,6 +565,20 @@ internal sealed partial class NameResolver
 
     private static bool IsProbabilityLiteral(Expr argument)
         => argument.Kind == ExprKind.Lit_Float && !double.IsNegative(argument.FloatVal) && argument.FloatVal <= 1.0;
+
+    private static bool HasRealRowidColumn(Scope scope)
+    {
+        for (Scope? current = scope; current != null; current = current.Parent)
+        {
+            foreach (Source source in current.Sources)
+            {
+                if (!source.QualifiedOnly && source.Columns != null && source.HasColumn("rowid"))
+                    return true;
+            }
+        }
+
+        return false;
+    }
 
     private void ResolveColumn(Expr expr, Scope scope, bool allowAliases)
     {

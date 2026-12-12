@@ -262,14 +262,21 @@ Per-connection (not static): the last parsed `JsonDocument`
   arity in `BuiltinFunctions.RegisterAll` (the second replaces the first).
 - Functions that SQLite does not have (`first`, `last`, `char_length`,
   `soundex`, `charindex`, `lpad`, ...) are accepted as extensions.
-- **JSON input.** Text that `System.Text.Json` cannot parse fails with
-  `malformed JSON` in every function that reads JSON (`TryParseJsonOrFail`,
-  `IsWellFormedJson` before the reader fast paths, `json_each`/`json_tree` in
-  `OpenJsonTableCursor`); `json_valid`, `json_error_position` and `json_quote`
-  do not fail. JSON text results are minified outside strings (`MinifyJson`),
-  as SQLite returns them. SQLite also accepts JSON5 input, which is still
-  rejected here. `json_each`/`json_tree` over a scalar return no rows (SQLite
-  returns one row).
+- **JSON input.** Text that `System.Text.Json` cannot parse is converted from JSON5 to RFC 8259 text by
+  `Json5Text.TryConvert` (comments, unquoted and single-quoted keys/strings, trailing commas, hex, `+`, leading
+  or trailing `.`, Infinity/NaN, JSON5 escapes, written the way SQLite normalizes them: `\v` becomes `\u0009`
+  like SQLite); input that is neither fails with `malformed JSON` (`TryParseJson`, `ParseJsonInput`,
+  `TryGetStrictJson` before the reader fast paths, `SatsaviConnection.TryGetCachedJsonDocument`,
+  `OpenJsonTableCursor`). Strict JSON is still parsed directly, so the conversion costs nothing for it. JSON
+  text results are minified outside strings (`MinifyJson`), as SQLite returns them.
+- `json_valid(X, FLAGS)` follows SQLite: NULL gives NULL, FLAGS must be 1..15, 0x01 accepts RFC 8259 text,
+  0x02 JSON5 text, 0x04/0x08 check a BLOB superficially/strictly as JSONB (`JsonbValidity`, a port of
+  SQLite's `jsonFuncArgMightBeBinary`/`jsonbValidityCheck`); a BLOB that is not JSONB is read as text.
+- `json_each`/`json_tree`: a scalar root (or a path to a scalar) gives one row (key NULL, fullkey and path the
+  root path); `json_tree` always starts with the root row, whose key/path follow SQLite's
+  `jsonEachPathLength` (the last path step only when the root is the first child of its parent, otherwise
+  everything after `$`). `id` numbers rows in visit order (SQLite uses JSONB byte offsets) and container
+  values keep the input's whitespace.
 - Window SUM/TOTAL/AVG use `SumAccumulator` like the plain aggregates
   (planning/windows.md); the streaming window fast paths still add naively.
 - `round` clamps digits to 0..30 (as SQLite does).

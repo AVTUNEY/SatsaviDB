@@ -821,8 +821,14 @@ public sealed partial class SatsaviConnection : IDisposable
         catch (System.Text.Json.JsonException)
         {
             document = null;
-            return false;
         }
+
+        if (!SatsaviDB.Functions.Json5Text.TryConvert(text, out string converted))
+            return false;
+        document = System.Text.Json.JsonDocument.Parse(converted);
+        _lastJsonText = text;
+        _lastJsonDocument = document;
+        return true;
     }
 
     internal bool TryGetCachedJsonDocument(
@@ -860,8 +866,17 @@ public sealed partial class SatsaviConnection : IDisposable
         catch (System.Text.Json.JsonException)
         {
             document = null;
+        }
+
+        if (!SatsaviDB.Functions.Json5Text.TryConvert(utf8, out byte[] converted))
+        {
+            _lastJsonUtf8Length = 0;
             return false;
         }
+
+        document = System.Text.Json.JsonDocument.Parse(converted);
+        _lastJsonDocument = document;
+        return true;
     }
 
     internal int EnterOperation()

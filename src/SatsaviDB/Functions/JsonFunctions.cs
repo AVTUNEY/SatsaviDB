@@ -122,17 +122,41 @@ internal static class JsonFunctions
 
     private const string MalformedJson = "malformed JSON";
 
-    private static bool TryParseJson(string? text, out JsonDocument? doc)
+    private static bool TryParseJson(ref string? text, out JsonDocument? doc)
     {
         doc = null;
         if (text == null) return false;
         try { doc = JsonDocument.Parse(text); return true; }
-        catch (JsonException) { return false; }
+        catch (JsonException) { }
+        if (!Json5Text.TryConvert(text, out string converted))
+            return false;
+        text = converted;
+        doc = JsonDocument.Parse(converted);
+        return true;
     }
 
-    private static bool TryParseJsonOrFail(SatsaviContext ctx, string? text, out JsonDocument? doc)
+    private static JsonDocument ParseJsonInput(ref string text)
     {
-        if (TryParseJson(text, out doc))
+        string? input = text;
+        if (!TryParseJson(ref input, out var doc))
+            throw new JsonException(MalformedJson);
+        text = input!;
+        return doc!;
+    }
+
+    private static bool TryGetStrictJson(ref ReadOnlySpan<byte> json)
+    {
+        if (IsWellFormedJson(json))
+            return true;
+        if (!Json5Text.TryConvert(json, out byte[] converted))
+            return false;
+        json = converted;
+        return true;
+    }
+
+    private static bool TryParseJsonOrFail(SatsaviContext ctx, ref string? text, out JsonDocument? doc)
+    {
+        if (TryParseJson(ref text, out doc))
             return true;
         if (text == null)
             ctx.SetNull();
@@ -441,7 +465,7 @@ internal static class JsonFunctions
         ReadOnlySpan<byte> json,
         (bool isIndex, string? key, int index)[] path)
     {
-        if (!IsWellFormedJson(json))
+        if (!TryGetStrictJson(ref json))
         {
             ctx.SetError(MalformedJson);
             return true;
@@ -619,18 +643,63 @@ internal static class JsonFunctions
     {
         if ((args[0].Flags & MemFlags.Null) != 0) { ctx.SetNull(); return; }
         string? text = MemStr(args[0]);
-        if (!TryParseJsonOrFail(ctx, text, out var doc)) return;
+        if (!TryParseJsonOrFail(ctx, ref text, out var doc)) return;
         doc!.Dispose();
         ctx.SetText(MinifyJson(text!));
     }
 
     private static void JsonValid(SatsaviContext ctx, Mem[] args)
     {
-        if ((args[0].Flags & MemFlags.Null) != 0) { ctx.SetInt64(0); return; }
-        string? text = MemStr(args[0]);
-        if (!TryParseJson(text, out var doc)) { ctx.SetInt64(0); return; }
-        doc!.Dispose();
-        ctx.SetInt64(1);
+        if ((args[0].Flags & MemFlags.Null) != 0) { ctx.SetNull(); return; }
+        long flags = 1;
+        if (ctx.ArgCount > 1)
+        {
+            if ((args[1].Flags & MemFlags.Null) != 0) { ctx.SetNull(); return; }
+            flags = SqlNumericText.ValueInt64(in args[1]);
+        }
+
+        if (flags < 1 || flags > 15)
+        {
+            ctx.SetError("FLAGS parameter to json_valid() must be between 1 and 15");
+            return;
+        }
+
+        bool valid = false;
+        if ((args[0].Flags & MemFlags.Blob) != 0 && args[0].Z != null)
+        {
+            ReadOnlySpan<byte> blob = args[0].Z.AsSpan(0, args[0].N);
+            if (JsonbValidity.MightBeJsonb(blob))
+            {
+                if ((flags & 0x04) != 0)
+                {
+                    valid = true;
+                }
+                else if ((flags & 0x08) != 0)
+                {
+                    ctx.SetInt64(JsonbValidity.IsStrictlyValid(blob) ? 1 : 0);
+                    return;
+                }
+            }
+        }
+
+        if (!valid && (flags & 0x03) != 0)
+        {
+            string? text = MemStr(args[0]);
+            if (text != null)
+            {
+                try
+                {
+                    using var strict = JsonDocument.Parse(text);
+                    valid = true;
+                }
+                catch (JsonException)
+                {
+                    valid = (flags & 0x02) != 0 && Json5Text.TryConvert(text, out _);
+                }
+            }
+        }
+
+        ctx.SetInt64(valid ? 1 : 0);
     }
 
     private static void JsonQuote(SatsaviContext ctx, Mem[] args)
@@ -652,7 +721,7 @@ internal static class JsonFunctions
                 return;
             }
         }
-        if (!TryParseJsonOrFail(ctx, text, out var doc)) return;
+        if (!TryParseJsonOrFail(ctx, ref text, out var doc)) return;
         using (doc)
         {
             var nav = NavigateParts(doc!.RootElement, parts);
@@ -731,7 +800,7 @@ internal static class JsonFunctions
         else
         {
             string? text = MemStr(args[0]);
-            if (!TryParseJsonOrFail(ctx, text, out ownedDocument))
+            if (!TryParseJsonOrFail(ctx, ref text, out ownedDocument))
                 return;
             doc = ownedDocument;
         }
@@ -814,9 +883,10 @@ internal static class JsonFunctions
 
         if ((args[0].Flags & MemFlags.Str) != 0 && args[0].Z != null && !HasIndexFromEnd(parts))
         {
-            if (!IsWellFormedJson(args[0].Z.AsSpan(0, args[0].N)))
+            ReadOnlySpan<byte> input = args[0].Z.AsSpan(0, args[0].N);
+            if (!TryGetStrictJson(ref input))
                 ctx.SetError(MalformedJson);
-            else if (TryGetArrayLengthWithReader(args[0].Z.AsSpan(0, args[0].N), parts, out int directLength))
+            else if (TryGetArrayLengthWithReader(input, parts, out int directLength))
                 ctx.SetInt64(directLength);
             else
                 ctx.SetNull();
@@ -838,7 +908,7 @@ internal static class JsonFunctions
         else
         {
             string? text = MemStr(args[0]);
-            if (!TryParseJsonOrFail(ctx, text, out ownedDocument))
+            if (!TryParseJsonOrFail(ctx, ref text, out ownedDocument))
                 return;
             doc = ownedDocument;
         }
@@ -858,7 +928,7 @@ internal static class JsonFunctions
     private static void JsonKeys(SatsaviContext ctx, Mem[] args)
     {
         string? text = MemStr(args[0]);
-        if (!TryParseJsonOrFail(ctx, text, out var doc)) return;
+        if (!TryParseJsonOrFail(ctx, ref text, out var doc)) return;
         using (doc)
         {
             JsonElement el = doc!.RootElement;
@@ -892,7 +962,7 @@ internal static class JsonFunctions
         if (text == null) { ctx.SetNull(); return; }
         try
         {
-            using var doc = JsonDocument.Parse(text);
+            using var doc = ParseJsonInput(ref text);
 
             var node = CloneElement(doc.RootElement);
             for (int i = 1; i < ctx.ArgCount; i++)
@@ -921,7 +991,7 @@ internal static class JsonFunctions
         if (text == null) { ctx.SetNull(); return; }
         try
         {
-            using var doc = JsonDocument.Parse(text);
+            using var doc = ParseJsonInput(ref text);
             var node = CloneElement(doc.RootElement);
             for (int i = 1; i + 1 < ctx.ArgCount; i += 2)
             {
@@ -954,8 +1024,8 @@ internal static class JsonFunctions
         if (base_ == null || patch == null) { ctx.SetNull(); return; }
         try
         {
-            using var baseDoc = JsonDocument.Parse(base_);
-            using var patchDoc = JsonDocument.Parse(patch);
+            using var baseDoc = ParseJsonInput(ref base_);
+            using var patchDoc = ParseJsonInput(ref patch);
             var node = CloneElement(baseDoc.RootElement);
             node = MergePatch(node, patchDoc.RootElement);
             ctx.SetText(SerializeNode(node));
@@ -1123,7 +1193,7 @@ internal static class JsonFunctions
     {
         if (ctx.ArgCount < 2) { ctx.SetNull(); return; }
         string? text = MemStr(args[0]);
-        if (!TryParseJsonOrFail(ctx, text, out var doc)) return;
+        if (!TryParseJsonOrFail(ctx, ref text, out var doc)) return;
         using (doc)
         {
             if (ctx.ArgCount == 2)
@@ -1155,7 +1225,7 @@ internal static class JsonFunctions
     {
         string? text = MemStr(args[0]);
         if (text == null) { ctx.SetNull(); return; }
-        if (!TryParseJsonOrFail(ctx, text, out var doc)) return;
+        if (!TryParseJsonOrFail(ctx, ref text, out var doc)) return;
         using (doc)
         {
             string indent = ctx.ArgCount > 1 ? (MemStr(args[1]) ?? "    ") : "    ";
@@ -1235,7 +1305,9 @@ internal static class JsonFunctions
         }
         catch (JsonException ex)
         {
-            ctx.SetInt64(ex.BytePositionInLine.HasValue ? ex.BytePositionInLine.Value + 1 : 1);
+            ctx.SetInt64(Json5Text.TryConvert(text, out _)
+                ? 0
+                : ex.BytePositionInLine.HasValue ? ex.BytePositionInLine.Value + 1 : 1);
         }
     }
 
@@ -1246,7 +1318,7 @@ internal static class JsonFunctions
         if (text == null) { ctx.SetNull(); return; }
         try
         {
-            using var doc = JsonDocument.Parse(text);
+            using var doc = ParseJsonInput(ref text);
             var node = CloneElement(doc.RootElement);
             for (int i = 1; i + 1 < ctx.ArgCount; i += 2)
             {

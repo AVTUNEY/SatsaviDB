@@ -345,7 +345,11 @@ public class JsonFunctionTests : IDisposable
 
     [Fact]
     public void JsonValid_TwoArgs()
-        => Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT json_valid('{\"a\":1}', 0)"));
+    {
+        Assert.Equal("1", DbHelper.Scalar(_conn, "SELECT json_valid('{\"a\":1}', 1)"));
+        var error = Assert.Throws<SatsaviException>(() => DbHelper.Scalar(_conn, "SELECT json_valid('{\"a\":1}', 0)"));
+        Assert.Equal("FLAGS parameter to json_valid() must be between 1 and 15", error.Message);
+    }
 }
 
 public class Base64FunctionTests : IDisposable

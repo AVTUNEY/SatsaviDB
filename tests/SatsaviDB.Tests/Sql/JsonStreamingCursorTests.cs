@@ -60,17 +60,21 @@ public sealed class JsonStreamingCursorTests
     }
 
     [Theory]
-    [InlineData("42")]
-    [InlineData("null")]
-    public void ScalarInput_ProducesNoRows(string json)
+    [InlineData("42", "42")]
+    [InlineData("null", null)]
+    public void ScalarInput_ProducesOneRow(string json, string? expected)
     {
         using var connection = new SatsaviConnection(":memory:");
         connection.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT value FROM json_each(?1)";
+        command.CommandText = "SELECT value, key, fullkey FROM json_each(?1)";
         command.Parameters.AddWithValue("?1", json);
 
         using var reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+        Assert.Equal(expected, reader.IsDBNull(0) ? null : reader.GetValue(0).ToString());
+        Assert.True(reader.IsDBNull(1));
+        Assert.Equal("$", reader.GetString(2));
         Assert.False(reader.Read());
     }
 
