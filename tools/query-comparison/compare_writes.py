@@ -134,6 +134,11 @@ class Generator:
             self.undefined |= other is table and (timing == "BEFORE" or table.name == "w")
             self.undefined |= self.changes_depend_on_order(other, target) or table.name == "w"
             body.append(f"UPDATE {other.name} SET {target} = {target} + 1 WHERE {self.pick(*other.columns)} = {row}.{self.pick(*table.columns)};")
+        if self.chance(.25):
+            other = self.pick(*self.tables)
+            self.undefined |= table.name == "w"
+            body.append(f"INSERT INTO log SELECT '{table.name} sees ' || count(*) FROM {other.name} WHERE {self.pick(*other.columns)} {self.pick('=', '<', 'IS NOT')} {row}.{self.pick(*table.columns)}"
+                        f"{self.pick('', f' OR {row}.{self.pick(*table.columns)} IN (1, 2, {self.value()})')};")
         if self.chance(.15):
             other = self.pick(*self.tables)
             self.undefined |= other is table and (timing == "BEFORE" or table.name == "w")

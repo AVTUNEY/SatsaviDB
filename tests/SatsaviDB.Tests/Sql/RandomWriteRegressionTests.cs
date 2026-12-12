@@ -193,6 +193,7 @@ public sealed class RandomWriteRegressionTests
         => Same(
             "CREATE TABLE p(id INTEGER PRIMARY KEY, s TEXT COLLATE NOCASE)", "CREATE TABLE log(e)",
             "CREATE TRIGGER pi AFTER INSERT ON p WHEN new.s IS NOT 'B' BEGIN INSERT INTO log VALUES (new.s = 'A'); INSERT INTO log SELECT new.s = 'A' COLLATE BINARY; " +
-            "INSERT INTO log SELECT id FROM p WHERE 'A' = new.s AND new.s IN ('A') AND new.s BETWEEN 'A' AND 'A' AND s = new.s; END",
+            "INSERT INTO log SELECT id FROM p WHERE 'A' = new.s AND new.s IN ('A') AND new.s BETWEEN 'A' AND 'A' AND s = new.s; " +
+            "INSERT INTO log SELECT count(*) FROM p WHERE s = new.s; INSERT INTO log SELECT x.id FROM p x JOIN p y ON y.id = x.id WHERE x.s <> new.s; END",
             "INSERT INTO p VALUES (1, 'a'), (2, 'b'), (3, 'c')", "SELECT * FROM log");
 }

@@ -473,7 +473,7 @@ internal static partial class ExprCompiler
         CompileContext ctx,
         Dictionary<(int Cursor, int Column), int>? columnRegs)
     {
-        if (expr.Kind != ExprKind.Column)
+        if (expr.Kind != ExprKind.Column || TriggerRowColumn(expr, ctx) != null)
         {
             CompileReadingCachedColumns(expr, targetReg, ctx, columnRegs);
             return;
