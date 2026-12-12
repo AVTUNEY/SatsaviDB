@@ -126,6 +126,12 @@ internal static partial class PhysicalPlanCompiler
             return false;
         }
 
+        if (PhysicalSelectCompiler.HasCollatedAggregate(planningSelect, schema))
+        {
+            rejectionReason = "aggregate over a collated argument requires the general aggregate path";
+            return false;
+        }
+
         if (AggregatePlanner.TryMatchGroupedAggregate(planningSelect, physical, out var groupedAggregateAccessNode) &&
             TryResolveSingleTable(planningSelect, schema, groupedAggregateAccessNode, out var groupedAggregateTable) &&
             AggregatePlanner.TryBuildGroupAggSpec(

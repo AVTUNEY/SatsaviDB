@@ -95,7 +95,7 @@ None.
 
 ## Known issues and risks
 
-- **Collation.** Comparisons, IN lists and DISTINCT follow column and explicit collations ([expressions.md](../compiler/expressions.md)). GROUP BY, `count(DISTINCT)`, `min`/`max` and `IN (SELECT)` still compare BINARY. Persistent index order is BINARY (`PersistentIndexStore.CompareRecords`), so NOCASE/RTRIM indexes are never used for seeks or order, and a UNIQUE index on a NOCASE/RTRIM column enforces BINARY uniqueness; fixing either needs a collation-aware index order (index format change, needs an ADR).
+- **Collation.** Comparisons, IN lists, IN (SELECT), DISTINCT, GROUP BY and collated aggregates follow column and explicit collations ([expressions.md](../compiler/expressions.md), [aggregation.md](aggregation.md)). Persistent index order is BINARY (`PersistentIndexStore.CompareRecords`), so NOCASE/RTRIM indexes are never used for seeks or order, and a UNIQUE index on a NOCASE/RTRIM column enforces BINARY uniqueness; fixing either needs a collation-aware index order (index format change, needs an ADR).
 
 All reproduced with the Release build unless marked.
 

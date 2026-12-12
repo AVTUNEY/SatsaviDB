@@ -49,8 +49,39 @@ internal static partial class ExprCompiler
         return CombineComparisonAffinity(left, right);
     }
 
-    internal static int InSubqueryMode(Affinity comparisonAffinity)
-        => 4 | (ConvertsOperands(comparisonAffinity) ? (int)comparisonAffinity << 8 : 0);
+    internal static int InSubqueryMode(Affinity comparisonAffinity, int collationCode)
+        => 4 | (ConvertsOperands(comparisonAffinity) ? (int)comparisonAffinity << 8 : 0) | (collationCode << 16);
+
+    internal static string? InSelectCollation(Expr inExpr, CompileContext ctx)
+    {
+        var lhs = inExpr.Args![0];
+        Expr? rhs = inExpr.SubSelect is { } sub && sub.Columns.Count > 0 ? sub.Columns[0].Expression : null;
+        string? collation = lhs.Collation ?? rhs?.Collation ?? ColumnCollation(lhs, ctx);
+        if (collation == null && rhs is { Kind: ExprKind.Column } && inExpr.SubSelect != null)
+            collation = SelectColumnCollation(inExpr.SubSelect, rhs, ctx);
+        return IndexInfo.IsBinaryCollation(collation) ? null : collation!.ToUpperInvariant();
+    }
+
+    private static string? SelectColumnCollation(Select select, Expr column, CompileContext outer)
+    {
+        var scope = BuildSelectScope(select, outer);
+        var info = ResolveAffinityColumn(column, scope) ?? ResolveAffinityColumn(column, outer);
+        return info?.Collation;
+    }
+
+    internal static CompileContext BuildSelectScope(Select select, CompileContext outer)
+    {
+        var scope = new CompileContext { Builder = outer.Builder, Schema = outer.Schema };
+        foreach (var item in select.From)
+        {
+            if (item.TableName == null || item.SubSelect != null || item.ValuesList != null || item.FuncName != null)
+                continue;
+            var table = outer.Schema.FindTable(item.TableName, item.SchemaName ?? "main");
+            if (table != null && !table.IsView)
+                scope.Tables.Add((item.Alias ?? item.TableName, table, -1));
+        }
+        return scope;
+    }
 
     internal static bool ProbeKeyNeedsNoConversion(ColumnInfo innerColumn, Expr outerKey, CompileContext ctx)
     {
@@ -114,15 +145,7 @@ internal static partial class ExprCompiler
         if (column >= select.Columns.Count || select.Columns[column].Expression is not { } result)
             return Affinity.None;
 
-        var scope = new CompileContext { Builder = outer.Builder, Schema = outer.Schema };
-        foreach (var item in select.From)
-        {
-            if (item.TableName == null || item.SubSelect != null || item.ValuesList != null || item.FuncName != null)
-                continue;
-            var table = outer.Schema.FindTable(item.TableName, item.SchemaName ?? "main");
-            if (table != null && !table.IsView)
-                scope.Tables.Add((item.Alias ?? item.TableName, table, -1));
-        }
+        var scope = BuildSelectScope(select, outer);
 
         if (result.Kind == ExprKind.Column && ResolveAffinityColumn(result, scope) == null)
             return ExpressionAffinity(result, outer);

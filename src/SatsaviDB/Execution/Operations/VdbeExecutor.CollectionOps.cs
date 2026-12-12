@@ -9,7 +9,27 @@ internal sealed partial class VdbeExecutor
         ref Mem setRegister = ref registers[op.P1];
         setRegister.Obj ??= EphemeralSetPool.Rent();
         var set = (HashSet<string>)setRegister.Obj;
-        return set.Contains(MemToString(registers[op.P3]));
+        return set.Contains(op.P5 == VdbeOpFlags.DistinctKeyBinary
+            ? MemToString(registers[op.P3])
+            : CollatedSetKey(in registers[op.P3], op.P5));
+    }
+
+    private string CollatedSetKey(in Mem value, int collationCode)
+    {
+        if (collationCode == VdbeOpFlags.DistinctKeyBinary || (value.Flags & MemFlags.Str) == 0 || value.Z == null)
+            return MemToString(value);
+        string text = System.Text.Encoding.UTF8.GetString(value.Z, 0, value.N);
+        if (collationCode == VdbeOpFlags.DistinctKeyRtrim)
+            return "S" + text.TrimEnd(' ');
+        return string.Create(text.Length + 1, text, static (key, source) =>
+        {
+            key[0] = 'S';
+            for (int i = 0; i < source.Length; i++)
+            {
+                char c = source[i];
+                key[i + 1] = c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+            }
+        });
     }
 
     private void ExecuteEphemeralSetAdd(in VdbeOp op, Mem[] registers)

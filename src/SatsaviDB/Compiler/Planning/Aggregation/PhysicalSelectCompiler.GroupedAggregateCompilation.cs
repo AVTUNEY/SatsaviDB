@@ -26,6 +26,7 @@ internal static partial class PhysicalSelectCompiler
         ref int cursorCount)
     {
         var groupedExecution = SetupGroupedAggregateExecutionState(
+            sel.GroupBy is { Count: > 0 } ? GroupKeyCollations(sel.GroupBy, ctx) : null,
             executionModes.CanUseHashGroupByJoinFastPath,
             streamingPlan.IsOuterKeyStreamingGroupBy,
             nGroupBy,

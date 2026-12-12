@@ -4,7 +4,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void BuildGroupedHavingResultMaps(
@@ -194,6 +193,15 @@ internal static partial class PhysicalSelectCompiler
         });
     }
 
+    private static void EmitGroupKeyChangeJump(VdbeBuilder b, int current, int changedLabel, int previous, string?[]? collations, int key)
+    {
+        string? collation = collations != null && key < collations.Length ? collations[key] : null;
+        if (collation == null)
+            b.AddOp3(Opcode.NeNull, current, changedLabel, previous);
+        else
+            b.AddOp4(Opcode.NeNull, current, changedLabel, previous, new P4Union { Z = collation }, P4Type.Static);
+    }
+
     private static void EmitGroupedSorterFinalResult(GroupedSorterDrainContext drain)
     {
         var b = drain.Builder;
@@ -255,9 +263,6 @@ internal static partial class PhysicalSelectCompiler
         foreach (var (ci, slot) in drain.GroupedStoredNonAggInfoList)
             b.AddOp2(Opcode.SCopy, drain.DataRegBase + drain.TotalAggSlots + slot, drain.ResultBase + ci);
 
-        foreach (var (ci, groupKeySlot) in drain.GroupedNonAggGroupKeyMap)
-            b.AddOp2(Opcode.SCopy, drain.CurKeyBase + groupKeySlot, drain.ResultBase + ci);
-
         foreach (var (fn, register) in drain.HiddenHavingAggs)
             b.AddOp4Str(Opcode.AggStep, 0, 0, register, fn);
 
@@ -302,11 +307,13 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp3(Opcode.SorterKeys, drain.GroupSorterCur, drain.CurKeyBase, drain.NGroupBy);
 
         int grpAccLabel = b.MakeLabel();
-        b.AddOp2(Opcode.If, drain.FirstRowFlagReg, grpAccLabel);
+        int grpNewLabel = b.MakeLabel();
+        b.AddOp2(Opcode.If, drain.FirstRowFlagReg, grpNewLabel);
 
         int grpChangedLabel = b.MakeLabel();
+        var keyCollations = drain.Sel.GroupBy is { Count: > 0 } ? GroupKeyCollations(drain.Sel.GroupBy, drain.CompileCtx) : null;
         for (int k = 0; k < drain.NGroupBy; k++)
-            b.AddOp3(Opcode.NeNull, drain.CurKeyBase + k, grpChangedLabel, drain.PrevKeyBase + k);
+            EmitGroupKeyChangeJump(b, drain.CurKeyBase + k, grpChangedLabel, drain.PrevKeyBase + k, keyCollations, k);
         b.AddOp2(Opcode.Goto, 0, grpAccLabel);
 
         b.ResolveLabel(grpChangedLabel);
@@ -315,10 +322,14 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < drain.NCols; i++)
             b.AddOp2(Opcode.Null, 0, drain.ResultBase + i);
 
-        b.ResolveLabel(grpAccLabel);
+        b.ResolveLabel(grpNewLabel);
         b.AddOp2(Opcode.Integer, 0, drain.FirstRowFlagReg);
         for (int k = 0; k < drain.NGroupBy; k++)
             b.AddOp2(Opcode.SCopy, drain.CurKeyBase + k, drain.PrevKeyBase + k);
+        foreach (var (ci, groupKeySlot) in drain.GroupedNonAggGroupKeyMap)
+            b.AddOp2(Opcode.SCopy, drain.PrevKeyBase + groupKeySlot, drain.ResultBase + ci);
+
+        b.ResolveLabel(grpAccLabel);
 
         if (drain.TotalDataCols > 0)
             b.AddOp3(Opcode.SorterData, drain.GroupSorterCur, drain.DataRegBase, drain.TotalDataCols);

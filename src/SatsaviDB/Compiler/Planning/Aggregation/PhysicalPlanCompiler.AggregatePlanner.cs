@@ -158,9 +158,27 @@ internal static partial class PhysicalPlanCompiler
 
             if (child.Kind != PhysicalPlanKind.TableScan || child.Table == null)
                 return false;
+            if (HasCollatedExpression(select.GroupBy, child.Table))
+                return false;
 
             accessNode = child;
             return true;
+        }
+
+        internal static bool HasCollatedExpression(IEnumerable<Expr> expressions, TableInfo table)
+        {
+            foreach (var expr in expressions)
+                if (!IndexInfo.IsBinaryCollation(expr.Collation ?? ColumnCollationOf(expr, table)))
+                    return true;
+            return false;
+        }
+
+        private static string? ColumnCollationOf(Expr expr, TableInfo table)
+        {
+            if (expr.Kind != ExprKind.Column)
+                return null;
+            int index = table.ColumnIndex(expr.Name ?? "");
+            return index >= 0 ? table.Columns[index].Collation : null;
         }
 
         public static bool CanCompileProjection(Select select, TableInfo table)

@@ -193,10 +193,15 @@ from SQLite.
   (`CompileContext.TryResolveRowidCursor`).
 - `TryCompileScalarLookupInline` ignores LIMIT/OFFSET/ORDER BY/DISTINCT of
   the subquery (observed `LIMIT 0` still returns a value).
-- `x IN (SELECT ...)`, GROUP BY, `count(DISTINCT x)`, `min`/`max` and hash
-  join keys do not apply collation; hash and index join probes are declined
-  when the equality's collation is not BINARY (`TryGetHashJoinKey`,
+- Hash join keys do not apply collation; hash and index join probes are
+  declined when the equality's collation is not BINARY (`TryGetHashJoinKey`,
   `TryGetIndexJoinProbe`), so those joins stay correct.
+- `x IN (SELECT ...)` uses SQLite's collation: an explicit COLLATE on either
+  side, else the left column's, else the subquery column's
+  (`InSelectCollation`). The code travels in `SubQueryEval` P2 bits 16-17 and
+  `EphHas` P5; set keys fold text the same way (`VdbeExecutor.CollatedSetKey`).
+  SQLite itself ignores that collation when it probes a BINARY index on the
+  left column; this engine does not use indexes for IN (SELECT).
 - `MATCH` on a non-FTS operand compiles to constant 1 (observed
   `'a' MATCH 'b'` -> 1). Unknown binary operators (e.g. `^`) and unknown
   `ExprKind`s compile to NULL.

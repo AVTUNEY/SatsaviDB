@@ -178,7 +178,8 @@ internal sealed partial class VdbeExecutor
             if (!(_v.Db is global::SatsaviDB.SatsaviConnection sqConn)) break;
 
             int mode = op.P2 & 0xFF;
-            var inAffinity = (Affinity)(op.P2 >> 8);
+            var inAffinity = (Affinity)((op.P2 >> 8) & 0xFF);
+            int inCollation = (op.P2 >> 16) & 0x3;
             bool keepFirstPerBranch = mode != 4 && (op.P2 & CompoundKeepsFirstPerBranch) != 0;
             var cacheKey = sqSql;
             bool correlated = op.P5 > 0;
@@ -202,7 +203,7 @@ internal sealed partial class VdbeExecutor
                 {
                     var inRow = inSub.Vdbe.PResultRow;
                     if (inRow != null && inSub.Vdbe.NResColumn > 0)
-                        inSet.Add(InSubqueryKey(inRow[0], inAffinity));
+                        inSet.Add(InSubqueryKey(inRow[0], inAffinity, inCollation));
                 }
 
                 SetInSubqueryRegister(ref aMem[op.P1], inSet);
@@ -728,14 +729,14 @@ internal sealed partial class VdbeExecutor
     private static bool ShouldReplaceCompoundRow(int existing, int replaceBelow, HashSet<int>? replacedInBranch)
         => existing < replaceBelow && (replacedInBranch == null || replacedInBranch.Add(existing));
 
-    private string InSubqueryKey(in Mem value, Affinity affinity)
+    private string InSubqueryKey(in Mem value, Affinity affinity, int collation)
     {
         if (affinity == Affinity.None || (value.Flags & MemFlags.Null) != 0)
-            return MemToString(value);
+            return CollatedSetKey(in value, collation);
         var converted = new Mem();
         ShallowCopy(value, ref converted);
         VdbeMem.ApplyAffinity(ref converted, affinity, TextEncoding.Utf8);
-        string key = MemToString(converted);
+        string key = CollatedSetKey(in converted, collation);
         converted.Release();
         return key;
     }

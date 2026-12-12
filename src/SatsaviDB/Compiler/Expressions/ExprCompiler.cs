@@ -505,7 +505,8 @@ internal static partial class ExprCompiler
                     int setReg = ctx.AllocTemp();
                     b.AddOp2(Opcode.Null, 0, setReg);
                     Affinity inAffinity = InSelectAffinity(expr, ctx);
-                    EmitSubqueryEval(expr.SubSelect!, setReg, InSubqueryMode(inAffinity), ctx);
+                    int inCollation = DistinctKeyEmission.CollationCode(InSelectCollation(expr, ctx));
+                    EmitSubqueryEval(expr.SubSelect!, setReg, InSubqueryMode(inAffinity, inCollation), ctx);
 
                     int lhsReg = ctx.AllocTemp();
                     Compile(expr.Args![0], lhsReg, ctx);
@@ -523,7 +524,8 @@ internal static partial class ExprCompiler
                     int emptyLabel = b.MakeLabel();
                     int endLabel = b.MakeLabel();
                     b.AddOp2(Opcode.IsNull, lhsReg, lhsNullLabel);
-                    b.AddOp3(Opcode.EphHas, setReg, foundLabel, lhsReg);
+                    int hasAddr = b.AddOp3(Opcode.EphHas, setReg, foundLabel, lhsReg);
+                    b.Vdbe.AOp[hasAddr].P5 = (ushort)inCollation;
 
                     b.AddOp3(Opcode.BitAnd, setReg, twoReg, stateReg);
                     b.AddOp2(Opcode.IfNot, stateReg, noNullLabel);
