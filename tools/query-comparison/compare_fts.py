@@ -4,6 +4,9 @@ Usage: compare_fts.py FIRST_SEED LAST_SEED
 Environment: SATSAVI (console binary), RESULTS (output file), JOBS (processes), STATEMENTS (per seed), SHOW, TIMEOUT.
 Every seed creates one FTS5 table, then mixes inserts, updates, deletes, transactions and queries. Queries use terms,
 phrases, prefixes, NEAR, boolean operators, column filters and the bm25, highlight and snippet functions.
+Queries with NOT, and OR with phrases, NEAR or column filters, are compared without ranking and highlighting: SQLite also
+counts phrases of a side that did not match when its scan stands on the same row. Filters that exclude every column are
+avoided, because SQLite then ignores other matches of the same row.
 Half of the seeds use a file that is closed and reopened. Exit code 1 means at least one difference.
 """
 import json, os, random, shutil, sys, tempfile
@@ -49,7 +52,7 @@ class Generator:
         if kind < .7:
             names = self.random.sample(self.columns, self.pick(1, min(2, len(self.columns))))
             column = names[0] if len(names) == 1 and self.chance(.6) else "{" + " ".join(names) + "}"
-            return f"{self.pick('', '', '- ')}{column} : {self.term()}"
+            return f"{self.pick('', '', '- ') if len(names) < len(self.columns) else ''}{column} : {self.term()}"
         return self.term()
 
     def query(self):
@@ -57,8 +60,10 @@ class Generator:
         shown = self.pick("rowid", "rowid", "rowid, *", "rowid, bm25(f)", "rowid, rank", f"rowid, bm25(f, {self.pick('2.0', '0.5, 3.0', '1')})",
                           f"rowid, highlight(f, {self.random.randrange(len(self.columns))}, '[', ']')",
                           f"rowid, snippet(f, {self.pick(-1, 0)}, '[', ']', '...', {self.pick(1, 4, 10)})", "count(*)")
-        where = self.pick(f"f MATCH '{match}'", f"f MATCH '{match}'", f"{self.columns[0]} MATCH '{match}'", f"f = '{match}'", f"f MATCH '{match}' AND rowid > 3")
-        order = "" if shown == "count(*)" else self.pick("", " ORDER BY rowid DESC", " ORDER BY rank, rowid", " ORDER BY rank, rowid LIMIT 3")
+        ranks = "NOT" not in match and not ("OR" in match and any(text in match for text in ("NEAR", '"', "+", ":")))
+        if not ranks: shown = self.pick("rowid", "rowid, *", "count(*)")
+        where = self.pick(f"f MATCH '{match}'", f"f MATCH '{match}'", f"{self.columns[0] if ':' not in match else 'f'} MATCH '{match}'", f"f = '{match}'", f"f MATCH '{match}' AND rowid > 3")
+        order = "" if shown == "count(*)" else self.pick("", " ORDER BY rowid DESC", *([] if not ranks else [" ORDER BY rank, rowid", " ORDER BY rank, rowid LIMIT 3"]))
         return f"SELECT {shown} FROM f WHERE {where}{order}"
 
     def statement(self):

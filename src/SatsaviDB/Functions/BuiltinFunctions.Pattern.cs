@@ -16,7 +16,6 @@ namespace SatsaviDB.Functions;
 
 internal static partial class BuiltinFunctions
 {
-    [ThreadStatic] private static StringBuilder? _ftsSnippetSb;
 
     private static bool IsBlobValue(in Mem value)
         => (value.Flags & (MemFlags.Blob | MemFlags.Null)) == MemFlags.Blob;
@@ -475,137 +474,6 @@ internal static partial class BuiltinFunctions
         ctx.SetInt64(matched ? 1 : 0);
     }
 
-    private static void FtsHighlight(SatsaviContext ctx, Mem[] args)
-    {
-        if (ctx.ArgCount < 4) { ctx.SetNull(); return; }
-        string? tableName = StrVal(args[0]);
-        int colNum = args[1].I > 0 ? (int)args[1].I : 0;
-        string open = StrVal(args[2]) ?? "<b>";
-        string close = StrVal(args[3]) ?? "</b>";
-
-        if (tableName == null) { ctx.SetNull(); return; }
-        if (ctx.Db is not SatsaviConnection conn) { ctx.SetNull(); return; }
-
-        var query = conn.LastFtsQuery;
-        var ti = conn.FindFtsTable(tableName);
-        if (ti?.FtsIndex == null || query == null) { ctx.SetNull(); return; }
-
-        long? rowid = conn.LastFtsRowid;
-        if (rowid == null) { ctx.SetNull(); return; }
-        if (!ti.FtsIndex.Docs.TryGetValue(rowid.Value, out var vals) || colNum >= vals.Length)
-        { ctx.SetNull(); return; }
-
-        var text = vals[colNum] ?? "";
-        var terms = ti.FtsIndex.ParseQueryTerms(query);
-        var allPos1 = ti.FtsIndex.FindMatchPositions(rowid.Value, terms);
-        var positions = new List<(int col, int start, int end)>(allPos1.Count);
-        foreach (var p in allPos1)
-            if (p.col == colNum) positions.Add(p);
-        positions.Sort(static (a, b) => a.start.CompareTo(b.start));
-        var sb = new System.Text.StringBuilder();
-        int pos = 0;
-        foreach (var (_, start, end) in positions)
-        {
-            if (start < pos) continue;
-            sb.Append(text[pos..start]);
-            sb.Append(open);
-            sb.Append(text[start..end]);
-            sb.Append(close);
-            pos = end;
-        }
-        sb.Append(text[pos..]);
-        ctx.SetText(sb.ToString());
-    }
-
-    private static void FtsSnippet(SatsaviContext ctx, Mem[] args)
-    {
-        if (ctx.ArgCount < 6) { ctx.SetNull(); return; }
-        string? tableName = StrVal(args[0]);
-        int colNum = args[1].I >= 0 ? (int)args[1].I : 0;
-        string open = StrVal(args[2]) ?? "<b>";
-        string close = StrVal(args[3]) ?? "</b>";
-        string ellipsis = StrVal(args[4]) ?? "...";
-        int tokenCount = args[5].I > 0 ? (int)args[5].I : 64;
-
-        if (tableName == null) { ctx.SetNull(); return; }
-        if (ctx.Db is not global::SatsaviDB.SatsaviConnection conn) { ctx.SetNull(); return; }
-
-        var query = conn.LastFtsQuery;
-        var ti = conn.FindFtsTable(tableName);
-        long? rowid = conn.LastFtsRowid;
-        if (ti?.FtsIndex == null || query == null || rowid == null) { ctx.SetNull(); return; }
-
-        if (!ti.FtsIndex.Docs.TryGetValue(rowid.Value, out var vals) || colNum >= vals.Length)
-        { ctx.SetNull(); return; }
-
-        var text = vals[colNum] ?? "";
-        var terms = ti.FtsIndex.ParseQueryTerms(query);
-        var allPos2 = ti.FtsIndex.FindMatchPositions(rowid.Value, terms);
-        var positions = new List<(int col, int start, int end)>(allPos2.Count);
-        foreach (var p in allPos2)
-            if (p.col == colNum) positions.Add(p);
-        positions.Sort(static (a, b) => a.start.CompareTo(b.start));
-
-        if (positions.Count == 0)
-        {
-            int spaceCount = 0, cutPos = -1;
-            for (int si = 0; si < text.Length; si++)
-            {
-                if (text[si] == ' ' && ++spaceCount == tokenCount) { cutPos = si; break; }
-            }
-            string excerpt = cutPos < 0 ? text
-                : string.Concat(text.AsSpan(0, cutPos), (ReadOnlySpan<char>)ellipsis);
-            ctx.SetText(excerpt);
-            return;
-        }
-
-        int matchStart = positions[0].start;
-        int matchEnd = positions[^1].end;
-
-        int contextChars = tokenCount * 5;
-        int snipStart = Math.Max(0, matchStart - contextChars / 2);
-        int snipEnd = Math.Min(text.Length, matchEnd + contextChars / 2);
-
-        while (snipStart > 0 && text[snipStart] != ' ') snipStart--;
-        while (snipEnd < text.Length && text[snipEnd] != ' ') snipEnd++;
-
-        var sb = _ftsSnippetSb ??= new StringBuilder(256);
-        sb.Clear();
-        if (snipStart > 0) sb.Append(ellipsis);
-
-        int pos = snipStart;
-        foreach (var (_, start, end) in positions)
-        {
-            if (start < snipStart || end > snipEnd) continue;
-            if (start < pos) continue;
-            sb.Append(text[pos..start]);
-            sb.Append(open);
-            sb.Append(text[start..end]);
-            sb.Append(close);
-            pos = end;
-        }
-        sb.Append(text[pos..snipEnd]);
-        if (snipEnd < text.Length) sb.Append(ellipsis);
-        ctx.SetText(sb.ToString());
-    }
-
-    private static void FtsBm25(SatsaviContext ctx, Mem[] args)
-    {
-        if (ctx.ArgCount < 1) { ctx.SetDouble(0.0); return; }
-        string? tableName = StrVal(args[0]);
-        if (tableName == null) { ctx.SetDouble(0.0); return; }
-        if (ctx.Db is not global::SatsaviDB.SatsaviConnection conn) { ctx.SetDouble(0.0); return; }
-
-        var query = conn.LastFtsQuery;
-        var ti = conn.FindFtsTable(tableName);
-        long? rowid = conn.LastFtsRowid;
-        if (ti?.FtsIndex == null || query == null || rowid == null) { ctx.SetDouble(0.0); return; }
-
-        var terms = ti.FtsIndex.ParseQueryTerms(query);
-        double score = ti.FtsIndex.Bm25Score(rowid.Value, terms);
-        ctx.SetDouble(score);
-    }
-
     private static void Fts5Tokenize(SatsaviContext ctx, Mem[] args)
     {
         if (ctx.ArgCount < 1 || (args[0].Flags & MemFlags.Null) != 0)
@@ -613,8 +481,6 @@ internal static partial class BuiltinFunctions
         var text = args[0].Z != null
             ? System.Text.Encoding.UTF8.GetString(args[0].Z!, 0, args[0].N)
             : "";
-        var tokens = FtsIndex.Tokenize(text)
-            .Select(t => FtsIndex.PorterStem(t));
-        ctx.SetText(string.Join(" ", tokens));
+        ctx.SetText(string.Join(" ", FtsTokenizer.Porter.Tokenize(text).Select(static token => token.Text)));
     }
 }

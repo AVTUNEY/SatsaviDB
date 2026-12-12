@@ -115,26 +115,51 @@ internal static partial class BuiltinFunctions
         }
     }
 
+    private static void FtsFunctionWithoutTable(SatsaviContext ctx, Mem[] args) => ctx.SetNull();
+
+    private static void FtsRankWithoutTable(SatsaviContext ctx, Mem[] args) => ctx.SetDouble(0.0);
+
     private static bool TryReadFtsDocument(SatsaviContext ctx, Mem[] args, out FtsIndex index, out long rowid,
-        out string query, out string?[] values)
+        out string? query, out string?[] values)
     {
         index = null!;
         rowid = 0;
-        query = "";
+        query = null;
         values = [];
         if (ctx.Db is not SatsaviConnection connection || (args[1].Flags & MemFlags.Int) == 0)
             return false;
         string? tableName = StrVal(args[0]);
-        var table = tableName == null ? null : connection.FindFtsTable(tableName);
-        if (table?.FtsIndex == null || connection.LastFtsQuery is not { } lastQuery)
+        if ((tableName == null ? null : connection.FindFtsTable(tableName))?.FtsIndex is not { } found)
             return false;
         rowid = args[1].I;
-        if (!table.FtsIndex.Docs.TryGetValue(rowid, out var document))
+        if (!found.Docs.TryGetValue(rowid, out string?[]? document))
             return false;
-        index = table.FtsIndex;
-        query = lastQuery;
+        index = found;
+        query = (args[2].Flags & MemFlags.Null) != 0 ? null : StrVal(args[2]);
         values = document;
         return true;
+    }
+
+    private static void FtsRankRow(SatsaviContext ctx, Mem[] args)
+    {
+        if (TryReadFtsDocument(ctx, args, out var index, out long rowid, out string? query, out _) && query != null)
+            ctx.SetDouble(index.Rank(rowid, query, []));
+        else
+            ctx.SetNull();
+    }
+
+    private static void FtsBm25Row(SatsaviContext ctx, Mem[] args)
+    {
+        if (!TryReadFtsDocument(ctx, args, out var index, out long rowid, out string? query, out _))
+        {
+            ctx.SetNull();
+            return;
+        }
+
+        var weights = new double[ctx.ArgCount - 3];
+        for (int i = 0; i < weights.Length; i++)
+            weights[i] = Dbl(args[i + 3]);
+        ctx.SetDouble(index.Rank(rowid, query, weights));
     }
 
     private static int FtsIntArgument(in Mem value)
@@ -168,35 +193,37 @@ internal static partial class BuiltinFunctions
 
     private static void FtsHighlightRow(SatsaviContext ctx, Mem[] args)
     {
-        if (!TryReadFtsDocument(ctx, args, out var index, out long rowid, out string query, out var values))
+        if (!TryReadFtsDocument(ctx, args, out var index, out long rowid, out string? query, out var values))
         {
             ctx.SetNull();
             return;
         }
 
-        int column = FtsIntArgument(args[2]) + 1;
-        if (column < 1 || column >= values.Length || values[column] is not { } text)
+        int column = FtsIntArgument(args[3]) + 1;
+        string? text = column >= 1 && column < values.Length ? values[column] : "";
+        if (text == null)
         {
             ctx.SetNull();
             return;
         }
+
 
         var ranges = CoalescedRanges(index.FindPhraseInstances(rowid, query), column);
-        var highlighter = new FtsHighlighter(text, FtsIndex.TokenizeWithOffsets(text), ranges,
-            StrVal(args[3]) ?? "", StrVal(args[4]) ?? "");
+        var highlighter = new FtsHighlighter(text, index.Tokenizer.Tokenize(text), ranges,
+            StrVal(args[4]) ?? "", StrVal(args[5]) ?? "");
         ctx.SetText(highlighter.Highlight());
     }
 
     private static void FtsSnippetRow(SatsaviContext ctx, Mem[] args)
     {
-        if (!TryReadFtsDocument(ctx, args, out var index, out long rowid, out string query, out var values))
+        if (!TryReadFtsDocument(ctx, args, out var index, out long rowid, out string? query, out var values))
         {
             ctx.SetNull();
             return;
         }
 
-        int requestedColumn = FtsIntArgument(args[2]);
-        int tokenCount = FtsIntArgument(args[6]);
+        int requestedColumn = FtsIntArgument(args[3]);
+        int tokenCount = FtsIntArgument(args[7]);
         var instances = index.FindPhraseInstances(rowid, query);
         int bestScore = 0;
         int bestColumn = requestedColumn >= 0 ? requestedColumn + 1 : 1;
@@ -205,7 +232,7 @@ internal static partial class BuiltinFunctions
         {
             if (requestedColumn >= 0 && column != requestedColumn + 1)
                 continue;
-            var tokens = FtsIndex.TokenizeWithOffsets(values[column]);
+            var tokens = index.Tokenizer.Tokenize(values[column]);
             var sentenceStarts = SentenceStarts(values[column], tokens);
             foreach (var instance in instances)
             {
@@ -237,16 +264,17 @@ internal static partial class BuiltinFunctions
             }
         }
 
-        if (bestColumn >= values.Length || values[bestColumn] is not { } text)
+        string? text = bestColumn < values.Length ? values[bestColumn] : "";
+        if (text == null)
         {
             ctx.SetNull();
             return;
         }
 
-        var bestTokens = FtsIndex.TokenizeWithOffsets(text);
+        var bestTokens = index.Tokenizer.Tokenize(text);
         var highlighter = new FtsHighlighter(text, bestTokens, CoalescedRanges(instances, bestColumn),
-            StrVal(args[3]) ?? "", StrVal(args[4]) ?? "");
-        ctx.SetText(highlighter.Snippet(bestStart, bestStart + tokenCount - 1, bestTokens.Count, StrVal(args[5]) ?? ""));
+            StrVal(args[4]) ?? "", StrVal(args[5]) ?? "");
+        ctx.SetText(highlighter.Snippet(bestStart, bestStart + tokenCount - 1, bestTokens.Count, StrVal(args[6]) ?? ""));
     }
 
     private static int SnippetScore(List<FtsPhraseInstance> instances, int column, int start, int tokenCount,

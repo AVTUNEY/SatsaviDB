@@ -94,6 +94,7 @@ internal sealed partial class NameResolver
     private void ResolveSimpleSelect(Select select, Scope parent, bool resolveOrderBy)
     {
         FtsMatchTarget.RewriteTableFunctionCalls(select, _schema);
+        FtsAuxiliaryFunctions.Bind(select, _schema);
         var scope = new Scope(parent);
         NameUnnamedSubqueries(select.From);
         foreach (FromItem item in select.From)

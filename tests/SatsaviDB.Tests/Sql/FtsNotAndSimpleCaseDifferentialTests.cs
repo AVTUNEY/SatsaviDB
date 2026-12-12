@@ -44,11 +44,11 @@ public sealed class FtsNotAndSimpleCaseDifferentialTests : IDisposable
     }
 
     [Fact]
-    public void FtsMinusPrefix_ExcludesTerm()
+    public void FtsMinusPrefix_IsAColumnFilterAsInSqlite()
     {
-        Assert.Equal(
-            new[] { "3", "4" },
-            DbHelper.Column(_db.Satsavi, "SELECT rowid FROM docs WHERE docs MATCH 'other -world' ORDER BY rowid"));
+        SatsaviException error = Assert.Throws<SatsaviException>(
+            () => DbHelper.Column(_db.Satsavi, "SELECT rowid FROM docs WHERE docs MATCH 'other -world' ORDER BY rowid"));
+        Assert.Contains("no such column: world", error.Message, StringComparison.Ordinal);
     }
 
     [Theory]

@@ -85,12 +85,7 @@ internal sealed partial class VdbeExecutor
         }
         else if (cur?.FtsTable != null)
         {
-            exists = cur.FtsTable.Docs.ContainsKey(rowid);
-            if (exists)
-            {
-                cur.FtsCurrentRowid = rowid;
-                cur.NullRow = false;
-            }
+            exists = SeekFtsRow(cur, rowid);
         }
         else if (cur?.IsEphemeral == true && cur.EphRows != null)
         {
@@ -185,6 +180,10 @@ internal sealed partial class VdbeExecutor
         {
             exists = SeekRTreeRow(cur, rowid);
         }
+        else if (cur?.FtsTable != null)
+        {
+            exists = SeekFtsRow(cur, rowid);
+        }
         else if (cur?.PBtCursor != null)
         {
             var rc = cur.PBtCursor.TableMoveto(rowid, 0, out int result);
@@ -195,6 +194,15 @@ internal sealed partial class VdbeExecutor
         }
 
         return exists;
+    }
+
+    private static bool SeekFtsRow(VdbeCursor cursor, long rowid)
+    {
+        if (!cursor.FtsTable!.Docs.ContainsKey(rowid))
+            return false;
+        cursor.FtsCurrentRowid = rowid;
+        cursor.NullRow = false;
+        return true;
     }
 
     private static bool SeekRTreeRow(VdbeCursor cursor, long rowid)

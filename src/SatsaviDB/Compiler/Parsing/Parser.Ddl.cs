@@ -61,20 +61,20 @@ internal sealed partial class Parser
         {
             while (_tok.Peek().Type != TokenType.RParen && _tok.Peek().Type != TokenType.Eof)
             {
-                var arg = new System.Text.StringBuilder();
+                int start = _tok.Peek().Pos;
+                int end = start;
                 var depth = 0;
                 while (_tok.Peek().Type != TokenType.Eof)
                 {
                     var t2 = _tok.Peek();
+                    end = t2.Pos;
                     if (t2.Type == TokenType.RParen && depth == 0) break;
                     if (t2.Type == TokenType.Comma && depth == 0) { _tok.Next(); break; }
                     if (t2.Type == TokenType.LParen) depth++;
                     if (t2.Type == TokenType.RParen) depth--;
-                    arg.Append(t2.Value ?? t2.Type.ToString().ToLower());
-                    arg.Append(' ');
                     _tok.Next();
                 }
-                var argStr = arg.ToString().Trim();
+                string argStr = _sql[start..end].Trim();
                 if (argStr.Length > 0) stmt.ModuleArgs.Add(argStr);
             }
             _tok.TryConsume(TokenType.RParen);

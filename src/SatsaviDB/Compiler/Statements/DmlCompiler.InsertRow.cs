@@ -330,7 +330,7 @@ internal static partial class DmlCompiler
 
         private void EmitPrimaryKeyConflict(int rowDone, int upsertLabel)
         {
-            if (!RowidComesFromValue || _table.IsFts5)
+            if (!RowidComesFromValue)
                 return;
 
             string keyName = _rowidAlias >= 0 ? _table.Columns[_rowidAlias].Name : "rowid";
@@ -359,7 +359,8 @@ internal static partial class DmlCompiler
             }
             else
             {
-                _b.AddOp4Str(Opcode.Halt, RowidConflictCode(_table), HaltAction(), 0, $"UNIQUE constraint failed: {_table.Name}.{keyName}");
+                _b.AddOp4Str(Opcode.Halt, RowidConflictCode(_table), HaltAction(), 0,
+                    _table.IsFts5 ? "constraint failed" : $"UNIQUE constraint failed: {_table.Name}.{keyName}");
             }
             _b.ResolveLabel(noConflict);
         }

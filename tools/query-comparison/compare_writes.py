@@ -255,7 +255,7 @@ def show(value):
 
 
 def normalize(line):
-    return re.sub(r"-?\d+\.\d+([eE][+-]?\d+)?", lambda m: "%.10g" % (float(m.group(0)) or 0.0), re.sub(r"(?<![\w.])-0(?![\w.])", "0", line))
+    return re.sub(r"-?\d+(\.\d+([eE][+-]?\d+)?|[eE]-\d+)", lambda m: "%.10g" % (float(m.group(0)) or 0.0), re.sub(r"(?<![\w.])-0(?![\w.])", "0", line))
 
 
 def run_sqlite(sessions, path):

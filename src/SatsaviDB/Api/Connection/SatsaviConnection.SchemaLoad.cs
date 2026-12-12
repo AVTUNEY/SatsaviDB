@@ -343,10 +343,12 @@ public sealed partial class SatsaviConnection
             var index = new FtsIndex
             {
                 ContentColumns = table.FtsIndex!.ContentColumns,
+                UnindexedColumns = table.FtsIndex.UnindexedColumns,
+                Tokenizer = table.FtsIndex.Tokenizer,
                 ContentTable = table.ContentTable,
             };
             ReadVirtualTableContent(contentRoot, table.Name,
-                (rowid, record) => index.Index(rowid, VdbeExecutor.DecodeRecordStrings(record)));
+                (rowid, record) => index.Index(rowid, VdbeExecutor.DecodeRecordStrings(record), record.ToArray()));
             table.FtsIndex = index;
             InvalidateFtsCaches();
         }

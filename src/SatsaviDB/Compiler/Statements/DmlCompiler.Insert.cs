@@ -275,7 +275,7 @@ internal static partial class DmlCompiler
 
     private static int RowidConflictCode(TableInfo table)
     {
-        if (table.IsRTree)
+        if (table.IsRTree || table.IsFts5)
             return (int)ResultCode.Constraint;
         return RowidAliasColumn(table) >= 0 ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintRowId;
     }

@@ -10,65 +10,52 @@ namespace SatsaviDB.Execution;
 
 internal sealed partial class VdbeExecutor
 {
-    internal static string[] DecodeRecordStrings(ReadOnlySpan<byte> data)
+    internal static string?[] DecodeRecordStrings(ReadOnlySpan<byte> data)
     {
-        if (data.IsEmpty) return Array.Empty<string>();
-        int pos = 0;
-        var hdrLen = (int)ReadVarint(data, ref pos);
-        Span<ulong> typesBuf = stackalloc ulong[64];
-        int typeCount = 0;
-        var hdrEnd = hdrLen;
-        while (pos < hdrEnd && typeCount < 64)
-            typesBuf[typeCount++] = ReadVarint(data, ref pos);
-        var results = new string[typeCount];
-        Span<char> numBuf = stackalloc char[32];
-        for (int i = 0; i < typeCount; i++)
+        if (data.IsEmpty)
+            return [];
+        var values = new List<string?>();
+        int position = 0;
+        int headerLength = (int)ReadVarint(data, ref position);
+        int dataPosition = headerLength;
+        var value = new Mem();
+        while (position < headerLength)
         {
-            var t = typesBuf[i];
-            if (t == 0)
-            {
-                results[i] = "";
-                continue;
-            }
-
-            if (t >= 13 && (t & 1) == 1)
-            {
-                var len = (int)((t - 13) / 2);
-                results[i] = Encoding.UTF8.GetString(data.Slice(pos, len));
-                pos += len;
-            }
-            else if (t >= 12 && (t & 1) == 0)
-            {
-                var len = (int)((t - 12) / 2);
-                pos += len;
-                results[i] = "";
-            }
-            else if (t == 8)
-                results[i] = "0";
-            else if (t == 9)
-                results[i] = "1";
-            else
-            {
-                var sz = t switch { 1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 6, 6 => 8, 7 => 8, _ => 0 };
-                if (t == 7 && sz == 8)
-                {
-                    var v = BinaryPrimitives.ReadDoubleBigEndian(data.Slice(pos, 8));
-                    v.TryFormat(numBuf, out int numLen, "G", System.Globalization.CultureInfo.InvariantCulture);
-                    results[i] = new string(numBuf[..numLen]);
-                }
-                else
-                {
-                    long iv = 0;
-                    for (int b = 0; b < sz; b++) iv = (iv << 8) | data[pos + b];
-                    iv.TryFormat(numBuf, out int numLen);
-                    results[i] = new string(numBuf[..numLen]);
-                }
-
-                pos += (int)sz;
-            }
+            uint serialType = (uint)ReadVarint(data, ref position);
+            dataPosition += VdbeMem.SerialGet(data[dataPosition..], serialType, ref value);
+            values.Add(TextOf(in value));
         }
+        value.Release();
+        return values.ToArray();
+    }
 
-        return results;
+    private static string? TextOf(in Mem value)
+    {
+        if ((value.Flags & MemFlags.Null) != 0)
+            return null;
+        if ((value.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
+            return value.Z == null ? "" : Encoding.UTF8.GetString(value.Z, 0, value.N);
+        return (value.Flags & MemFlags.Real) != 0
+            ? VdbeMem.FormatDouble(value.R)
+            : value.I.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static void ReadRecordColumn(ReadOnlySpan<byte> record, int column, ref Mem destination)
+    {
+        int position = 0;
+        int headerLength = (int)ReadVarint(record, ref position);
+        int dataPosition = headerLength;
+        for (int i = 0; position < headerLength; i++)
+        {
+            uint serialType = (uint)ReadVarint(record, ref position);
+            if (i == column)
+            {
+                VdbeMem.SerialGet(record[dataPosition..], serialType, ref destination);
+                return;
+            }
+            dataPosition += VdbeMem.SerialTypeLen(serialType);
+        }
+        destination.SetNull();
     }
 
     internal static double[] DecodeRecordDoubles(ReadOnlySpan<byte> data)

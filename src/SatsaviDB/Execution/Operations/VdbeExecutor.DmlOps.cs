@@ -30,11 +30,12 @@ internal sealed partial class VdbeExecutor
 
             if (cur.FtsTable != null)
             {
+                var vals = DecodeRecordStrings(recDataBuf.AsSpan(0, recDataLen));
+                if (vals.Length > 0 && vals[0] is { } command)
+                    return AcceptsFtsCommand(command);
                 if (!WriteVirtualTableContent(cur.FtsTable.ContentTable, rowid, recDataBuf, recDataLen))
                     return false;
-                var vals = DecodeRecordStrings(recDataBuf.AsSpan(0, recDataLen));
-                cur.FtsTable.Remove(rowid);
-                cur.FtsTable.Index(rowid, vals);
+                cur.FtsTable.Index(rowid, vals, recDataBuf.AsSpan(0, recDataLen).ToArray());
                 if (_v.Db is SatsaviConnection connFts)
                     connFts.InvalidateFtsCaches();
                 NoteRowInserted(in op, rowid);
@@ -122,6 +123,15 @@ internal sealed partial class VdbeExecutor
 
         } while (false);
         return true;
+    }
+
+    private bool AcceptsFtsCommand(string command)
+    {
+        if (command.ToLowerInvariant() is "optimize" or "rebuild" or "integrity-check" or "merge")
+            return true;
+        _v.Rc = (int)ResultCode.Error;
+        _v.ZErrMsg = "SQL logic error";
+        return false;
     }
 
     private long _lastInsertRowidBeforeRow;

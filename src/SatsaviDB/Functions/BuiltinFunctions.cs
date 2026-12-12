@@ -130,11 +130,13 @@ internal static partial class BuiltinFunctions
         R("unistr_quote", 1, UnistrQuote);
 
         R("fts_match", 3, FtsMatch);
-        R("highlight", 4, FtsHighlight);
-        R("snippet", 6, FtsSnippet);
-        R("fts_highlight", 5, FtsHighlightRow);
-        R("fts_snippet", 7, FtsSnippetRow);
-        R("bm25", -1, FtsBm25);
+        R("highlight", 4, FtsFunctionWithoutTable);
+        R("snippet", 6, FtsFunctionWithoutTable);
+        R("bm25", -1, FtsRankWithoutTable);
+        R("fts_highlight", -1, FtsHighlightRow);
+        R("fts_snippet", -1, FtsSnippetRow);
+        R("fts_bm25", -1, FtsBm25Row);
+        R("fts_rank", -1, FtsRankRow);
         R("fts5_tokenize", 1, Fts5Tokenize);
         R("base64", 1, Base64Func);
         R("unbase64", 1, Unbase64Func);

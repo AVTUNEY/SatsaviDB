@@ -56,17 +56,17 @@ public class LinqAlternativeBenchmarks
 
     [BenchmarkCategory("fts-tokenize"), Benchmark(Baseline = true)]
     public string FtsTokenizeLinq() => string.Join(" ",
-        FtsIndex.Tokenize(_ftsText).Select(static token => FtsIndex.PorterStem(token)));
+        FtsTokenizer.Porter.Tokenize(_ftsText).Select(static token => token.Text));
 
     [BenchmarkCategory("fts-tokenize"), Benchmark]
     public string FtsTokenizeLoop()
     {
         var builder = new StringBuilder(_ftsText.Length);
         bool first = true;
-        foreach (string token in FtsIndex.Tokenize(_ftsText))
+        foreach (FtsToken token in FtsTokenizer.Porter.Tokenize(_ftsText))
         {
             if (!first) builder.Append(' ');
-            builder.Append(FtsIndex.PorterStem(token));
+            builder.Append(token.Text);
             first = false;
         }
         return builder.ToString();

@@ -17,7 +17,6 @@ Populated from the module docs' "Known issues and risks" sections; triage into `
 | ID | Behavior | Current state | Evidence |
 |---|---|---|---|
 | G19 | `VACUUM INTO` | Rejected with an explicit error | front-end review |
-| G20 | FTS `-term` | Excludes the term (FTS3/4 style); FTS5 reads `-` as a column filter | front-end review |
 | G21 | `INDEXED BY name` | Accepted; the index name is not checked | front-end review |
 | G23 | Outer joins whose columns cannot be traced (ambiguous names); window specs that cannot be split (`SplitWindowSpecs`) | Rejected with an explicit error | PLAN W1d.7, W1d.8 |
 | G24 | Large-number and collated index order in format 4–6 files | Old (double/BINARY) order until the file is upgraded to format 7 | ADR-0023 |
