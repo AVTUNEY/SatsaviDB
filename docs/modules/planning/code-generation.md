@@ -40,7 +40,7 @@ ORDER BY ordinals over `*`/`t.*` are replaced by the expanded column (`SelectNor
 
 ### Generic non-aggregate loop (`EmitSelect`, `!isAgg` branch)
 1. Compile LIMIT and OFFSET into registers; `IfNot limit -> limitZeroLabel` exits immediately for LIMIT 0.
-2. Single-table shortcuts (DISTINCT index, only for BINARY columns because index order is binary; ordered index, rowid equality/range, index access, multi-point, LIKE prefix). Each emits a full program and returns.
+2. Single-table shortcuts (DISTINCT index, only when each column's collation equals the index key collation; ordered index, rowid equality/range, index access, multi-point, LIKE prefix). Each emits a full program and returns.
 3. `AnalyzePhysicalJoins` ([joins.md](joins.md)); split WHERE into `earlyWhere` (only outer cursor) and `lateWhere` (`SplitWhereForCursor`); extract an FTS5 `MATCH` into an `FtsScan`.
 4. `PlanPhysicalOuterAccess` picks how the outer table is read (index, IN-value ephemeral, rowid range, or full scan).
 5. `EmitInnerJoinLoopHeads` emits one nested loop per inner cursor (rowid probe, index probe, hash probe or `Rewind`), each followed by its ON check ([joins.md](joins.md)).

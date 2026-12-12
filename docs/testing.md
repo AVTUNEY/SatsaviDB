@@ -151,7 +151,8 @@ assert `PagerCrashInjectionException`, then in `finally` call
 `PagerCrashInjection.Clear()`. Recovery assertions live in
 `PagerCrashRecoveryTests`, `WalCrashRecoveryTests`, `StorageRecoveryTests`,
 `RollbackJournalDurabilityTests`, `JournalPlaybackDurabilityTests` and
-`MultiDatabaseCommitRecoveryTests` (two-file commits through ATTACH).
+`MultiDatabaseCommitRecoveryTests` (two-file commits through ATTACH) and
+`IndexKeyOrderUpgradeCrashTests` (format-7 index rebuild, crash at the Nth hit of a point).
 
 ### Fault-injecting VFS
 
