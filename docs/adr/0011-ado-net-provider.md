@@ -1,6 +1,6 @@
 # ADR-0011. ADO.NET provider
 
-Status: proposed (owner decision required)
+Status: accepted (option 3, deferred until after 1.0.0-preview.1)
 Date: 2026-12-12
 
 ## Context
@@ -32,4 +32,6 @@ It reaches Dapper users without touching the qualified engine API. EF Core suppo
 much larger step (query translation, migrations, type mapping) and needs its own ADR.
 
 ## Decision
-Pending owner decision. Until then, PLAN W4.3 stays open and no adapter code is written.
+Option 3: a separate `SatsaviDB.Data` adapter package wrapping the core types, started after
+`1.0.0-preview.1` ships. The core API and its allocation gates stay unchanged. No adapter code is written
+before then; EF Core support needs its own ADR.

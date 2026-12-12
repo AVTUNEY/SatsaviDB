@@ -214,7 +214,7 @@ only by the features that need them (ADR-0016, 0022, 0023); `recursive_triggers`
 |---|---|---|---|
 | W4.1 | `COUNT(DISTINCT …)` is now differential-tested (`9b42b06`) but still excluded from benchmark rankings (`benchmarks/SatsaviDB.Benchmarks/Harness/Program.cs`, README) | done (wave 1) | Scenario restored with matching SQLite checksum |
 | W4.2 | OPT-05 deeper B-tree traversal / indexed-write I/O amplification (`docs/perf/scale-optimization/`) | deferred (needs approval) | Design reviewed first |
-| W4.3 | Decide whether an ADO.NET provider (`DbConnection`) belongs in v1 (Dapper / EF Core reach) | not started | ADR accepted or rejected |
+| W4.3 | Decide whether an ADO.NET provider (`DbConnection`) belongs in v1 (Dapper / EF Core reach) | decided (ADR-0011: separate adapter package after the preview) | ADR accepted or rejected |
 | W4.4 | Items from module docs' "Known issues and risks" sections | not started | Triaged into this plan |
 
 ## Approval-required work (do not start without a reviewed design)

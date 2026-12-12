@@ -33,7 +33,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0005](0005-catalog-rows-for-triggers-views-and-virtual-tables.md) | Catalog rows for triggers, views, ALTER TABLE and FTS tables | accepted |
 | [0009](0009-execution-buffer-ownership-and-reuse-validity.md) | Execution buffer ownership and reuse validity | accepted |
 | [0010](0010-public-api-cleanup.md) | Public API cleanup before 1.0.0-preview.1 | accepted |
-| [0011](0011-ado-net-provider.md) | ADO.NET provider | proposed (owner decision) |
+| [0011](0011-ado-net-provider.md) | ADO.NET provider | accepted: separate adapter package after the preview (not started) |
 | [0012](0012-rollback-mode-change-detection.md) | Rollback-mode change detection through the header change counter | accepted |
 | [0013](0013-writer-role-release-and-journal-durability.md) | Writer role release per statement; rollback-journal durability fixes | accepted |
 | [0014](0014-foreign-keys.md) | Foreign key enforcement follows SQLite (off by default, actions, deferred keys) | accepted |
@@ -43,8 +43,8 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0019](0019-autoincrement-sequence-table.md) | AUTOINCREMENT keeps its high-water mark in `satsavi_sequence` | accepted |
 | [0020](0020-attached-database-transactions-and-super-journal.md) | Attached databases join the transaction; super-journal for multi-file commits | accepted |
 | [0021](0021-schema-namespaces-name-search-order-and-temp.md) | Schema namespaces, name search order and the TEMP database | accepted |
-| [0022](0022-int-primary-key-rowid-alias.md) | SQLite's rowid-alias rule for new tables, gated by schema format 7 | accepted |
-| [0023](0023-collated-and-exact-index-key-order.md) | Collated and exact index key order (schema format 7) | proposed |
+| [0022](0022-int-primary-key-rowid-alias.md) | SQLite's rowid-alias rule for new tables, gated by schema format 6 | accepted |
+| [0023](0023-collated-and-exact-index-key-order.md) | Collated and exact index key order (schema format 7) | accepted |
 | [0025](0025-wal-writer-cache-refresh-at-gate.md) | Refresh the WAL writer cache once at the writer gate | accepted |
 | [0026](0026-wal-open-reconciliation-under-writer-lock.md) | Reconcile `-shm` on WAL open only under the writer lock | accepted |
 | [0028](0028-persisted-autoindexes.md) | Autoindexes for UNIQUE and PRIMARY KEY stay in memory until a format gate exists | proposed |
