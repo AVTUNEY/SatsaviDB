@@ -107,6 +107,7 @@ internal partial class CompileContext
     public Dictionary<string, int>? HavingResultMap;
     public Dictionary<Expr, int>? HavingResultExprMap;
     public Dictionary<Expr, string>? ExprSqlKeyCache;
+    public Dictionary<(int Cursor, int Column), int>? CachedColumns;
 
     public int AllocCursorNum() => NextCursor++;
 
@@ -128,6 +129,7 @@ internal partial class CompileContext
         HavingResultMap = parent.HavingResultMap;
         HavingResultExprMap = parent.HavingResultExprMap;
         ExprSqlKeyCache = parent.ExprSqlKeyCache;
+        CachedColumns = parent.CachedColumns;
         ColumnReadOverrides = parent.ColumnReadOverrides;
     }
     public CompileContext() { }
@@ -293,6 +295,11 @@ internal static partial class ExprCompiler
                         ctx.TryResolveRowidCursor(expr.TableName, out int rowidCursor))
                     {
                         b.AddOp2(Opcode.Rowid, rowidCursor, targetReg);
+                    }
+                    else if (ctx.CachedColumns != null &&
+                             ctx.CachedColumns.TryGetValue((cursor, col), out int cachedReg))
+                    {
+                        b.AddOp2(Opcode.SCopy, cachedReg, targetReg);
                     }
                     else if (TryCompileColumnReadOverride(ctx, cursor, col, targetReg))
                     {

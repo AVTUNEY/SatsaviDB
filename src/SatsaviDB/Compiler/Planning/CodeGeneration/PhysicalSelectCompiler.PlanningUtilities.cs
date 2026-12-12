@@ -134,16 +134,31 @@ internal static partial class PhysicalSelectCompiler
                type.StartsWith("DEC", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static bool HasUntrackedConjunct(Expr expression)
+    {
+        if (expression.Kind == ExprKind.Binary && SqlIdentifier.Equals(expression.Name, "AND"))
+            return HasUntrackedConjunct(expression.Args![0]) || HasUntrackedConjunct(expression.Args[1]);
+        return QueryPlanningHelpers.CollectWhereTerms(expression).Count == 0;
+    }
+
     internal static void MarkUntrackedResidualIfNeeded(Expr? where, QueryPlan plan)
     {
         var residualWhere = RemovePlannedAccessTerms(where, plan);
-        if (residualWhere == null || plan.RemainingTerms.Count > 0)
-            return;
+        if (residualWhere != null && (plan.RemainingTerms.Count == 0 || HasUntrackedConjunct(residualWhere)))
+            AddResidualMarker(residualWhere, plan);
+    }
 
-        plan.RemainingTerms.Add(new WhereTerm
+    internal static void MarkUntrackedConjuncts(Expr? where, QueryPlan plan)
+    {
+        var residualWhere = RemovePlannedAccessTerms(where, plan);
+        if (residualWhere != null && HasUntrackedConjunct(residualWhere))
+            AddResidualMarker(residualWhere, plan);
+    }
+
+    private static void AddResidualMarker(Expr residualWhere, QueryPlan plan)
+        => plan.RemainingTerms.Add(new WhereTerm
         {
             ExprSql = StatementSerializer.ExprToSql(residualWhere),
             ValueExpr = residualWhere,
         });
-    }
 }

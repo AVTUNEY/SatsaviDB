@@ -76,7 +76,28 @@ internal sealed partial class Parser
             negated = !negated;
         }
 
-        return Comparison(negated ? "IS NOT" : "IS", left, ParseBinaryExpr(precedence + 1), position);
+        var truthValue = _tok.Peek().Type;
+        var right = ParseBinaryExpr(precedence + 1);
+        return truthValue is TokenType.True2 or TokenType.False2 && right.Kind == ExprKind.Lit_Int
+            ? TruthTest(RequireScalar(left, position), truthValue == TokenType.True2, negated)
+            : Comparison(negated ? "IS NOT" : "IS", left, right, position);
+    }
+
+    private static Expr TruthTest(Expr operand, bool truthValue, bool negated)
+    {
+        var condition = truthValue
+            ? operand
+            : new Expr { Kind = ExprKind.Unary, Name = "NOT", Args = new List<Expr> { operand } };
+        return new Expr
+        {
+            Kind = ExprKind.Case,
+            Args = new List<Expr>
+            {
+                condition,
+                new() { Kind = ExprKind.Lit_Int, IntVal = negated ? 0 : 1 },
+                new() { Kind = ExprKind.Lit_Int, IntVal = negated ? 1 : 0 },
+            },
+        };
     }
 
     private static Expr Binary(string op, Expr left, Expr right)

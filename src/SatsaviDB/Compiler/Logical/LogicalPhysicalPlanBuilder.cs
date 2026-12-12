@@ -1102,6 +1102,7 @@ internal static class LogicalPhysicalPlanBuilder
         plan.RemainingTerms.AddRange(QueryPlanningHelpers.CollectWhereTerms(predicate));
         foreach (var term in plan.UsedTerms)
             RemoveMatchingTerm(plan.RemainingTerms, term);
+        PhysicalSelectCompiler.MarkUntrackedConjuncts(predicate, plan);
     }
 
     private static void RemoveMatchingTerm(List<WhereTerm> terms, WhereTerm usedTerm)

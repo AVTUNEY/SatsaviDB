@@ -417,6 +417,24 @@ internal static partial class ExprCompiler
         return IndexInfo.IsBinaryCollation(collation) ? null : collation!.ToUpperInvariant();
     }
 
+    private static void CompileReadingCachedColumns(
+        Expr expr,
+        int targetReg,
+        CompileContext ctx,
+        Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        var outerCache = ctx.CachedColumns;
+        ctx.CachedColumns = columnRegs ?? outerCache;
+        try
+        {
+            Compile(expr, targetReg, ctx);
+        }
+        finally
+        {
+            ctx.CachedColumns = outerCache;
+        }
+    }
+
     private static void CompileForPredicate(
         Expr expr,
         int targetReg,
@@ -425,7 +443,7 @@ internal static partial class ExprCompiler
     {
         if (expr.Kind != ExprKind.Column)
         {
-            Compile(expr, targetReg, ctx);
+            CompileReadingCachedColumns(expr, targetReg, ctx, columnRegs);
             return;
         }
 
@@ -488,7 +506,7 @@ internal static partial class ExprCompiler
 
         if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2)
         {
-            Compile(expr, targetReg, ctx);
+            CompileReadingCachedColumns(expr, targetReg, ctx, columnRegs);
             return;
         }
 
@@ -498,7 +516,7 @@ internal static partial class ExprCompiler
         var rhs = expr.Args[1];
         if (!CanCompileBinaryWithColumnCache(op))
         {
-            Compile(expr, targetReg, ctx);
+            CompileReadingCachedColumns(expr, targetReg, ctx, columnRegs);
             return;
         }
 

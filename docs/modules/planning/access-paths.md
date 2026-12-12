@@ -83,6 +83,13 @@ Tier 1 does not use `AccessPathPlanner`; its access path comes from `LogicalPhys
 - IN-list values are normalised once at plan time by `QueryPlanningHelpers.TryBuildDistinctInValues` (both planners): NULL literals are dropped, literals equal as index keys (`12`, `12.0`) are kept once, and a list with a bound parameter is only used when it has a single value (parameters cannot be de-duplicated at compile time). Every multi-point emitter loops over the values once, so duplicates returned rows twice. Tier 1 also sorts literal values (`LiteralExprComparer`), which is what lets it report index order for a multi-point scan.
 - Equality seeks on a bound parameter rely on the emitter skipping a NULL key: tier-2 equality seeks, both multi-point projection emitters and `FilteredAggregateEmitter.TryEmitIndexedCountStar` emit `IsNull key -> exit` before seeking.
 - `IsIntegerPrimaryKey` is the rowid-alias test everywhere in planning; it does not check `WithoutRowid` (only `ChooseJoinKind` and `TryGetRowidJoinProbe` do).
+- Every conjunct of WHERE is either used by the access path or evaluated per row. `CollectWhereTerms` only understands
+  comparisons, IN, IS NULL and LIKE, so any other conjunct (`v`, `NOT v`, a function, EXISTS) is recorded as a marker in
+  `QueryPlan.RemainingTerms` (`MarkUntrackedConjuncts`, `MarkUntrackedResidualIfNeeded`). A path that treats an empty
+  `RemainingTerms` as "no filter left" depends on it (`Sql/ConditionTruthDifferentialTests.cs`).
+- `TryCompilePhysicalRowidRange` emits rows directly and is only used without a pending ORDER BY.
+- When columns come from a covering index the table cursor is not positioned: expressions must be compiled through
+  `CompileWithColumnCache`, which publishes the cached registers in `CompileContext.CachedColumns` for nested nodes.
 
 ## Process-wide state
 

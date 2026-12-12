@@ -276,7 +276,7 @@ internal sealed partial class VdbeExecutor
                     {
                         ref var src = ref aMem[op.P1];
                         if ((src.Flags & MemFlags.Null) != 0) aMem[op.P2].SetNull();
-                        else aMem[op.P2].SetInt64(IntVal(src) == 0 ? 1 : 0);
+                        else aMem[op.P2].SetInt64(IsTrue(src) ? 0 : 1);
                         break;
                     }
 
@@ -383,7 +383,7 @@ internal sealed partial class VdbeExecutor
                     {
                         ref var m = ref aMem[op.P1];
                         if ((m.Flags & MemFlags.Null) != 0) break;
-                        if (IntVal(m) != 0)
+                        if (IsTrue(m))
                         {
                             pc = op.P2;
                             continue;
@@ -404,7 +404,7 @@ internal sealed partial class VdbeExecutor
                             }
                             break;
                         }
-                        if (IntVal(m) == 0)
+                        if (!IsTrue(m))
                         {
                             pc = op.P2;
                             continue;
@@ -1666,7 +1666,7 @@ internal sealed partial class VdbeExecutor
                         if ((m.Flags & MemFlags.Null) != 0)
                             result = op.P3 != 0;
                         else
-                            result = IntVal(m) != 0;
+                            result = IsTrue(m);
                         if (op.P4.I != 0) result = !result;
                         aMem[op.P2].SetInt64(result ? 1 : 0);
                         break;
