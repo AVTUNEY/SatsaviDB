@@ -70,6 +70,6 @@ None in this folder. Hash tables are rented at runtime from `HashTablePool` (Exe
 
 All reproduced with the Release build unless marked.
 - **RIGHT JOIN USING** returns the cross product (`USING` is not bound, see W1b.2).
-- **Hash join keys.** `HashJoinTable.HashMem` hashes an integral REAL like the equal integer, so `1` and `1.0` meet. Values equal only after affinity conversion (`'1'` vs `1`) or under a non-BINARY collation still hash apart and are missed (not fixed).
+- **Hash join keys.** `HashJoinTable.HashMem` hashes an integral REAL like the equal integer, so `1` and `1.0` meet. Values equal only after affinity conversion (`'1'` vs `1`) still hash apart and are missed (not fixed). Equalities whose comparison collation is not BINARY are never used as hash keys or index probes.
 - **Plan label vs execution.** `IndexedJoin` labelled for a partial index runs as a nested loop ([core-models.md](core-models.md)).
 - **Unqualified columns in `JoinOrderPlanner`.** `TryGetInnerColumn` requires `expr.TableName == innerAlias`, so ON clauses with unqualified columns are never probe-able and block reordering (performance only).

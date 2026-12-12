@@ -363,21 +363,8 @@ internal static partial class ExprCompiler
                     Compile(lo, loReg, ctx);
                     Compile(hi, hiReg, ctx);
 
-                    string? xColl = GetCollation(x, ctx);
-                    string? loColl = GetCollation(lo, ctx);
-                    string? hiColl = GetCollation(hi, ctx);
-                    bool isNocase = string.Equals(xColl, "NOCASE", StringComparison.OrdinalIgnoreCase)
-                                 || string.Equals(loColl, "NOCASE", StringComparison.OrdinalIgnoreCase)
-                                 || string.Equals(hiColl, "NOCASE", StringComparison.OrdinalIgnoreCase);
-                    if (isNocase)
-                    {
-                        b.AddOp4Str(Opcode.Function, 1, xReg, xReg, "lower");
-                        b.AddOp4Str(Opcode.Function, 1, loReg, loReg, "lower");
-                        b.AddOp4Str(Opcode.Function, 1, hiReg, hiReg, "lower");
-                    }
-
-                    EmitComparison(Opcode.Ge, xReg, loReg, geReg, ctx);
-                    EmitComparison(Opcode.Le, xReg, hiReg, leReg, ctx);
+                    EmitComparison(Opcode.Ge, xReg, loReg, geReg, ctx, ComparisonCollation(x, lo, ctx));
+                    EmitComparison(Opcode.Le, xReg, hiReg, leReg, ctx, ComparisonCollation(x, hi, ctx));
                     b.AddOp3(Opcode.And, geReg, leReg, targetReg);
                     if (expr.Negated)
                         b.AddOp2(Opcode.Not, targetReg, targetReg);
@@ -388,7 +375,7 @@ internal static partial class ExprCompiler
                 {
 
                     int nVals = expr.Args!.Count - 1;
-                    bool allConst = nVals >= 4;
+                    bool allConst = nVals >= 4 && !InListNeedsCollation(expr, ctx);
                     if (allConst)
                     {
                         for (int i = 1; i <= nVals; i++)
@@ -464,7 +451,7 @@ internal static partial class ExprCompiler
                         b.AddOp2(Opcode.Integer, 1, hasNullReg2);
                         b.AddOp2(Opcode.Goto, 0, valueDone);
                         b.ResolveLabel(nonNullValue);
-                        b.AddOp3(Opcode.Eq, lhsReg2, foundLabel2, valReg);
+                        EmitCompareJump(b, Opcode.Eq, lhsReg2, foundLabel2, valReg, InListCollation(expr, i, ctx));
                         b.ResolveLabel(valueDone);
                     }
 

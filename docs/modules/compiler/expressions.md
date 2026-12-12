@@ -34,10 +34,16 @@ every statement compiler and by Planning's SELECT emitters.
   of `Eq` jumps.
 - `BETWEEN` evaluates x once and returns `(x >= lo) AND (x <= hi)`, negated
   for NOT BETWEEN.
-- `NOCASE` is emulated: if either operand of a binary op, or any BETWEEN
-  operand, has NOCASE collation (explicit `COLLATE` or column collation via
-  `GetCollation`), both sides are passed through `lower()`. Other collations
-  are ignored.
+- Comparison collation follows SQLite (`ComparisonCollation`): explicit
+  `COLLATE` on the left, then on the right, then the left column's
+  collation (BINARY when it declares none), then the right column's. A
+  non-BINARY result is attached to the compare opcode as a `P4Type.Static`
+  string and used by `VdbeMem.Compare` for text only (NOCASE: ASCII case
+  folding; RTRIM: trailing spaces ignored). `=`, `<>`, `<`..`>=`, `IS`,
+  BETWEEN (per bound), `CASE x WHEN` and the jump forms use it. `x IN (y)`
+  is `x = y`; a longer list uses the left operand's collation only
+  (`InListCollation`) and falls back from the constant set to an `Eq` chain
+  when that collation is not BINARY.
 - CAST maps the type name with SQLite's substring rules (`TypeNameToAffinity`
   -> `DeclaredTypeAffinity`) and `Opcode.Cast` applies CAST semantics
   (`VdbeExecutor.CastValue`), not column affinity: INTEGER takes the integer
@@ -161,11 +167,10 @@ from SQLite.
 - `TryCompileScalarLookupInline` ignores LIMIT/OFFSET/ORDER BY/DISTINCT of
   the subquery (observed `LIMIT 0` still returns a value).
 - No comparison affinity: observed `TEXT` column '5' `= 5` -> 0 (SQLite 1).
-- NOCASE via `lower()` applies to arithmetic and numeric comparisons:
-  observed for `n INTEGER COLLATE NOCASE` = 9, `n < 10` -> 0 and `n + 1`
-  -> 0.0. `GetCollation` ignores the column's table qualifier (first table
-  with that column name wins). RTRIM is ignored (observed
-  `'abc ' = 'abc' COLLATE RTRIM` -> 0).
+- `x IN (SELECT ...)`, GROUP BY, `count(DISTINCT x)`, `min`/`max` and hash
+  join keys do not apply collation; hash and index join probes are declined
+  when the equality's collation is not BINARY (`TryGetHashJoinKey`,
+  `TryGetIndexJoinProbe`), so those joins stay correct.
 - `MATCH` on a non-FTS operand compiles to constant 1 (observed
   `'a' MATCH 'b'` -> 1). Unknown binary operators (e.g. `^`) and unknown
   `ExprKind`s compile to NULL.
