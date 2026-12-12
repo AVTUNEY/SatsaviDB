@@ -70,6 +70,50 @@ internal class DatabaseSchema
         throw new SatsaviException($"unknown database {schemaName}", ResultCode.Error);
     }
 
+    public IEnumerable<string> SearchOrder()
+    {
+        if (HasSchema(TempSchemaName))
+            yield return TempSchemaName;
+        yield return "main";
+        foreach (string name in _attachedSchemaNames)
+        {
+            if (!string.Equals(name, TempSchemaName, StringComparison.OrdinalIgnoreCase))
+                yield return name;
+        }
+    }
+
+    public const string TempSchemaName = "temp";
+
+    public string? SearchSchemaOf(string tableName)
+    {
+        foreach (string schemaName in SearchOrder())
+        {
+            if (FindTable(tableName, schemaName) != null)
+                return schemaName;
+        }
+        return null;
+    }
+
+    public string? SearchSchemaOfIndex(string indexName)
+    {
+        foreach (string schemaName in SearchOrder())
+        {
+            if (FindIndex(indexName, schemaName) != null)
+                return schemaName;
+        }
+        return null;
+    }
+
+    public string? SearchSchemaOfTrigger(string triggerName)
+    {
+        foreach (string schemaName in SearchOrder())
+        {
+            if (FindTrigger(triggerName, schemaName) != null)
+                return schemaName;
+        }
+        return null;
+    }
+
     public TableInfo? FindTableByKey(string key)
         => _tables.TryGetValue(key, out var table) ? table : null;
 

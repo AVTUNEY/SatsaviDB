@@ -1,89 +1,180 @@
 namespace SatsaviDB.Compiler;
 
-internal static class SchemaQualifier
+internal sealed class SchemaQualifier
 {
-    internal static void Qualify(Statement statement, string schema)
+    private readonly Func<string, string?> _schemaOf;
+    private readonly bool _bindQualifiedColumns;
+    private readonly List<string> _ctes = new();
+    private readonly List<List<FromItem>> _scopes = new();
+
+    private SchemaQualifier(Func<string, string?> schemaOf, bool bindQualifiedColumns)
     {
-        var ctes = new List<string>();
+        _schemaOf = schemaOf;
+        _bindQualifiedColumns = bindQualifiedColumns;
+    }
+
+    internal static void Qualify(Statement statement, string schema)
+        => new SchemaQualifier(_ => schema, bindQualifiedColumns: false).Visit(statement);
+
+    internal static void QualifyExpression(Expr? expression, string schema)
+        => new SchemaQualifier(_ => schema, bindQualifiedColumns: false).VisitExpr(expression);
+
+    internal static void ResolveSearchOrder(Statement statement, DatabaseSchema schema)
+    {
+        if (schema.AttachedSchemaNames.Count == 0 && !statement.HasSchemaQualifiedColumns)
+            return;
+        var qualifier = new SchemaQualifier(name => schema.SearchSchemaOf(name), bindQualifiedColumns: true);
+        switch (statement)
+        {
+            case CreateTableStmt { IsView: false, AsSelect: { } select }:
+                qualifier.VisitSelect(select);
+                break;
+            case CreateTableStmt:
+            case CreateTriggerStmt:
+            case CreateIndexStmt:
+                break;
+            case ExplainStmt explain:
+                ResolveSearchOrder(explain.Inner, schema);
+                break;
+            case DropTableStmt drop:
+                drop.Schema ??= NonMain(schema.SearchSchemaOf(drop.Table));
+                break;
+            case DropIndexStmt drop:
+                drop.Schema ??= NonMain(schema.SearchSchemaOfIndex(drop.Index));
+                break;
+            case DropTriggerStmt drop:
+                drop.Schema ??= NonMain(schema.SearchSchemaOfTrigger(drop.Name));
+                break;
+            case AlterTableStmt alter:
+                alter.Schema ??= NonMain(schema.SearchSchemaOf(alter.Table));
+                break;
+            case ReindexStmt reindex when reindex.Target != null:
+                reindex.Schema ??= NonMain(schema.SearchSchemaOf(reindex.Target) ??
+                    schema.SearchSchemaOfIndex(reindex.Target));
+                break;
+            case PragmaStmt pragma:
+                ResolvePragmaTarget(pragma, schema);
+                break;
+            default:
+                qualifier.Visit(statement);
+                break;
+        }
+    }
+
+    private static string? NonMain(string? schemaName)
+        => DatabaseSchema.IsMainSchema(schemaName) ? null : schemaName;
+
+    private static void ResolvePragmaTarget(PragmaStmt pragma, DatabaseSchema schema)
+    {
+        if (pragma.Schema != null || pragma.Value is not { Kind: ExprKind.Lit_String or ExprKind.Column } value)
+            return;
+        string? target = value.Kind == ExprKind.Lit_String ? value.StrVal : value.Name;
+        if (target == null)
+            return;
+        pragma.Schema = pragma.Name.ToLowerInvariant() switch
+        {
+            "table_info" or "table_xinfo" or "index_list" or "foreign_key_list" => NonMain(schema.SearchSchemaOf(target)),
+            "index_info" or "index_xinfo" => NonMain(schema.SearchSchemaOfIndex(target)),
+            _ => null,
+        };
+    }
+
+    private void Visit(Statement statement)
+    {
         switch (statement)
         {
             case Select select:
-                QualifySelect(select, schema, ctes);
+                VisitSelect(select);
                 break;
             case InsertStmt insert:
-                QualifyInsert(insert, schema, ctes);
+                VisitInsert(insert);
                 break;
             case UpdateStmt update:
-                QualifyUpdate(update, schema, ctes);
+                VisitUpdate(update);
                 break;
             case DeleteStmt delete:
-                QualifyDelete(delete, schema, ctes);
+                VisitDelete(delete);
                 break;
         }
     }
 
-    internal static void QualifyExpression(Expr? expression, string schema)
-        => QualifyExpr(expression, schema, new List<string>());
-
-    private static void QualifyInsert(InsertStmt insert, string schema, List<string> ctes)
+    private string? TargetSchema(string? current, string table)
     {
-        int mark = AddCtes(insert.Ctes, schema, ctes);
-        insert.Schema ??= schema;
-        QualifySelect(insert.SelectSource, schema, ctes);
+        if (current != null)
+            return current;
+        string? resolved = _schemaOf(table);
+        return _bindQualifiedColumns && DatabaseSchema.IsMainSchema(resolved) ? null : resolved;
+    }
+
+    private void VisitInsert(InsertStmt insert)
+    {
+        int mark = AddCtes(insert.Ctes);
+        insert.Schema = TargetSchema(insert.Schema, insert.Table);
+        VisitSelect(insert.SelectSource);
+        PushScope(TargetItem(insert.Table, insert.Schema, null), null);
         if (insert.Values != null)
         {
             foreach (var row in insert.Values)
-                QualifyExprs(row, schema, ctes);
+                VisitExprs(row);
         }
-        QualifyExpr(insert.UpsertConflictWhere, schema, ctes);
-        QualifyExpr(insert.UpsertDoUpdateWhere, schema, ctes);
+        VisitExpr(insert.UpsertConflictWhere);
+        VisitExpr(insert.UpsertDoUpdateWhere);
         if (insert.UpsertSetClauses != null)
         {
             foreach (var (_, value) in insert.UpsertSetClauses)
-                QualifyExpr(value, schema, ctes);
+                VisitExpr(value);
         }
-        QualifyResultColumns(insert.Returning, schema, ctes);
-        ctes.RemoveRange(mark, ctes.Count - mark);
+        VisitResultColumns(insert.Returning);
+        PopScope();
+        _ctes.RemoveRange(mark, _ctes.Count - mark);
     }
 
-    private static void QualifyUpdate(UpdateStmt update, string schema, List<string> ctes)
+    private void VisitUpdate(UpdateStmt update)
     {
-        int mark = AddCtes(update.Ctes, schema, ctes);
-        update.Schema ??= schema;
+        int mark = AddCtes(update.Ctes);
+        update.Schema = TargetSchema(update.Schema, update.Table);
+        QualifyFromItems(update.From);
+        PushScope(TargetItem(update.Table, update.Schema, update.Alias), update.From);
+        VisitFromExpressions(update.From);
         foreach (var (_, value) in update.Sets)
-            QualifyExpr(value, schema, ctes);
-        QualifyFromItems(update.From, schema, ctes);
-        QualifyExpr(update.Where, schema, ctes);
-        QualifyOrderBy(update.OrderBy, schema, ctes);
-        QualifyExpr(update.Limit, schema, ctes);
-        QualifyExpr(update.Offset, schema, ctes);
-        QualifyResultColumns(update.Returning, schema, ctes);
-        ctes.RemoveRange(mark, ctes.Count - mark);
+            VisitExpr(value);
+        VisitExpr(update.Where);
+        VisitOrderBy(update.OrderBy);
+        VisitExpr(update.Limit);
+        VisitExpr(update.Offset);
+        VisitResultColumns(update.Returning);
+        PopScope();
+        _ctes.RemoveRange(mark, _ctes.Count - mark);
     }
 
-    private static void QualifyDelete(DeleteStmt delete, string schema, List<string> ctes)
+    private void VisitDelete(DeleteStmt delete)
     {
-        int mark = AddCtes(delete.Ctes, schema, ctes);
-        delete.Schema ??= schema;
-        QualifyExpr(delete.Where, schema, ctes);
-        QualifyOrderBy(delete.OrderBy, schema, ctes);
-        QualifyExpr(delete.Limit, schema, ctes);
-        QualifyExpr(delete.Offset, schema, ctes);
-        QualifyResultColumns(delete.Returning, schema, ctes);
-        ctes.RemoveRange(mark, ctes.Count - mark);
+        int mark = AddCtes(delete.Ctes);
+        delete.Schema = TargetSchema(delete.Schema, delete.Table);
+        PushScope(TargetItem(delete.Table, delete.Schema, null), null);
+        VisitExpr(delete.Where);
+        VisitOrderBy(delete.OrderBy);
+        VisitExpr(delete.Limit);
+        VisitExpr(delete.Offset);
+        VisitResultColumns(delete.Returning);
+        PopScope();
+        _ctes.RemoveRange(mark, _ctes.Count - mark);
     }
 
-    private static void QualifySelect(Select? select, string schema, List<string> ctes)
+    private static FromItem TargetItem(string table, string? schema, string? alias)
+        => new() { TableName = table, SchemaName = schema, Alias = alias };
+
+    private void VisitSelect(Select? select)
     {
         if (select == null)
             return;
-        int mark = ctes.Count;
+        int mark = _ctes.Count;
         for (var current = select; current != null; current = current.Prior)
         {
             if (current.Ctes != null)
             {
                 foreach (var cte in current.Ctes)
-                    ctes.Add(cte.Name);
+                    _ctes.Add(cte.Name);
             }
         }
         for (var current = select; current != null; current = current.Prior)
@@ -91,60 +182,106 @@ internal static class SchemaQualifier
             if (current.Ctes != null)
             {
                 foreach (var cte in current.Ctes)
-                    QualifySelect(cte.Body, schema, ctes);
+                    VisitSelect(cte.Body);
             }
-            QualifyResultColumns(current.Columns, schema, ctes);
-            QualifyFromItems(current.From, schema, ctes);
-            QualifyExpr(current.Where, schema, ctes);
-            QualifyExprs(current.GroupBy, schema, ctes);
-            QualifyExpr(current.Having, schema, ctes);
-            QualifyOrderBy(current.OrderBy, schema, ctes);
-            QualifyExpr(current.Limit, schema, ctes);
-            QualifyExpr(current.Offset, schema, ctes);
+            QualifyFromItems(current.From);
+            DisambiguateSameNamedTables(current.From);
+            PushScope(null, current.From);
+            VisitFromExpressions(current.From);
+            VisitResultColumns(current.Columns);
+            VisitExpr(current.Where);
+            VisitExprs(current.GroupBy);
+            VisitExpr(current.Having);
+            VisitOrderBy(current.OrderBy);
+            VisitExpr(current.Limit);
+            VisitExpr(current.Offset);
             if (current.WindowDefs != null)
             {
                 foreach (var (_, spec) in current.WindowDefs)
-                    QualifyWindow(spec, schema, ctes);
+                    VisitWindow(spec);
             }
+            PopScope();
         }
-        ctes.RemoveRange(mark, ctes.Count - mark);
+        _ctes.RemoveRange(mark, _ctes.Count - mark);
     }
 
-    private static int AddCtes(List<CteDefinition>? definitions, string schema, List<string> ctes)
+    private int AddCtes(List<CteDefinition>? definitions)
     {
-        int mark = ctes.Count;
+        int mark = _ctes.Count;
         if (definitions == null)
             return mark;
         foreach (var cte in definitions)
-            ctes.Add(cte.Name);
+            _ctes.Add(cte.Name);
         foreach (var cte in definitions)
-            QualifySelect(cte.Body, schema, ctes);
+            VisitSelect(cte.Body);
         return mark;
     }
 
-    private static void QualifyFromItems(List<FromItem>? items, string schema, List<string> ctes)
+    private void QualifyFromItems(List<FromItem>? items)
     {
         if (items == null)
             return;
         foreach (var item in items)
         {
             if (item.TableName != null && item.SchemaName == null && item.SubSelect == null &&
-                item.FuncName == null && item.ValuesList == null && !IsCte(item.TableName, ctes))
-                item.SchemaName = schema;
-            QualifySelect(item.SubSelect, schema, ctes);
-            QualifyExpr(item.JoinOn, schema, ctes);
-            QualifyExprs(item.FuncArgs, schema, ctes);
+                item.FuncName == null && item.ValuesList == null && !IsCte(item.TableName))
+                item.SchemaName = TargetSchema(null, item.TableName);
+            VisitSelect(item.SubSelect);
+        }
+    }
+
+    private void VisitFromExpressions(List<FromItem>? items)
+    {
+        if (items == null)
+            return;
+        foreach (var item in items)
+        {
+            VisitExpr(item.JoinOn);
+            VisitExprs(item.FuncArgs);
             if (item.ValuesList != null)
             {
                 foreach (var row in item.ValuesList)
-                    QualifyExprs(row, schema, ctes);
+                    VisitExprs(row);
             }
         }
     }
 
-    private static bool IsCte(string name, List<string> ctes)
+    private void DisambiguateSameNamedTables(List<FromItem>? items)
     {
-        foreach (string cte in ctes)
+        if (!_bindQualifiedColumns || items == null || items.Count < 2)
+            return;
+        for (int i = 0; i < items.Count; i++)
+        {
+            FromItem item = items[i];
+            if (!IsPlainTable(item))
+                continue;
+            for (int j = i + 1; j < items.Count; j++)
+            {
+                FromItem other = items[j];
+                if (!IsPlainTable(other) ||
+                    !string.Equals(item.TableName, other.TableName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(EffectiveSchema(item), EffectiveSchema(other), StringComparison.OrdinalIgnoreCase))
+                    continue;
+                item.Alias ??= SyntheticAlias(item);
+                other.Alias ??= SyntheticAlias(other);
+            }
+        }
+    }
+
+    private static bool IsPlainTable(FromItem item)
+        => item.TableName != null && item.SubSelect == null && item.FuncName == null && item.ValuesList == null &&
+           (item.Alias == null || IsSyntheticAlias(item));
+
+    private static string EffectiveSchema(FromItem item) => item.SchemaName ?? "main";
+
+    private static string SyntheticAlias(FromItem item) => EffectiveSchema(item) + "." + item.TableName;
+
+    private static bool IsSyntheticAlias(FromItem item)
+        => string.Equals(item.Alias, SyntheticAlias(item), StringComparison.Ordinal);
+
+    private bool IsCte(string name)
+    {
+        foreach (string cte in _ctes)
         {
             if (string.Equals(cte, name, StringComparison.OrdinalIgnoreCase))
                 return true;
@@ -152,48 +289,92 @@ internal static class SchemaQualifier
         return false;
     }
 
-    private static void QualifyResultColumns(List<ResultColumn>? columns, string schema, List<string> ctes)
+    private void PushScope(FromItem? target, List<FromItem>? items)
+    {
+        if (!_bindQualifiedColumns)
+            return;
+        var scope = new List<FromItem>();
+        if (target != null)
+            scope.Add(target);
+        if (items != null)
+            scope.AddRange(items);
+        _scopes.Add(scope);
+    }
+
+    private void PopScope()
+    {
+        if (_bindQualifiedColumns)
+            _scopes.RemoveAt(_scopes.Count - 1);
+    }
+
+    private void BindQualifiedColumn(Expr expression)
+    {
+        string schemaName = expression.SchemaName!;
+        string table = expression.TableName!;
+        for (int s = _scopes.Count - 1; s >= 0; s--)
+        {
+            foreach (FromItem item in _scopes[s])
+            {
+                if (item.TableName == null || item.SubSelect != null ||
+                    !string.Equals(item.TableName, table, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(EffectiveSchema(item), DatabaseSchema.IsMainSchema(schemaName) ? "main" : schemaName,
+                        StringComparison.OrdinalIgnoreCase) ||
+                    (item.Alias != null && !IsSyntheticAlias(item) &&
+                     !string.Equals(item.Alias, item.TableName, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                expression.TableName = item.Alias ?? item.TableName;
+                expression.SchemaName = null;
+                return;
+            }
+        }
+        throw new SatsaviException($"no such column: {schemaName}.{table}.{expression.Name}", ResultCode.Error);
+    }
+
+    private void VisitResultColumns(List<ResultColumn>? columns)
     {
         if (columns == null)
             return;
         foreach (var column in columns)
-            QualifyExpr(column.Expression, schema, ctes);
+            VisitExpr(column.Expression);
     }
 
-    private static void QualifyOrderBy(List<OrderByItem>? items, string schema, List<string> ctes)
+    private void VisitOrderBy(List<OrderByItem>? items)
     {
         if (items == null)
             return;
         foreach (var item in items)
-            QualifyExpr(item.Expr, schema, ctes);
+            VisitExpr(item.Expr);
     }
 
-    private static void QualifyWindow(WindowSpec? spec, string schema, List<string> ctes)
+    private void VisitWindow(WindowSpec? spec)
     {
         if (spec == null)
             return;
-        QualifyExprs(spec.PartitionBy, schema, ctes);
-        QualifyOrderBy(spec.OrderBy, schema, ctes);
-        QualifyExpr(spec.FrameStartOffset, schema, ctes);
-        QualifyExpr(spec.FrameEndOffset, schema, ctes);
+        VisitExprs(spec.PartitionBy);
+        VisitOrderBy(spec.OrderBy);
+        VisitExpr(spec.FrameStartOffset);
+        VisitExpr(spec.FrameEndOffset);
     }
 
-    private static void QualifyExprs(List<Expr>? expressions, string schema, List<string> ctes)
+    private void VisitExprs(List<Expr>? expressions)
     {
         if (expressions == null)
             return;
         foreach (var expression in expressions)
-            QualifyExpr(expression, schema, ctes);
+            VisitExpr(expression);
     }
 
-    private static void QualifyExpr(Expr? expression, string schema, List<string> ctes)
+    private void VisitExpr(Expr? expression)
     {
         if (expression == null)
             return;
-        QualifySelect(expression.SubSelect, schema, ctes);
-        QualifyExprs(expression.Args, schema, ctes);
-        QualifyExpr(expression.LeftExpr, schema, ctes);
-        QualifyExpr(expression.Filter, schema, ctes);
-        QualifyWindow(expression.Over, schema, ctes);
+        if (_bindQualifiedColumns && expression.SchemaName != null && expression.TableName != null &&
+            expression.Kind == ExprKind.Column)
+            BindQualifiedColumn(expression);
+        VisitSelect(expression.SubSelect);
+        VisitExprs(expression.Args);
+        VisitExpr(expression.LeftExpr);
+        VisitExpr(expression.Filter);
+        VisitWindow(expression.Over);
     }
 }

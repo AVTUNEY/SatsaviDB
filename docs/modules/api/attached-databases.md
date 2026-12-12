@@ -39,6 +39,10 @@ and the load repeats until they agree. Virtual tables in attached files are reje
   and used only for main cursors.
 - Integrity check, ANALYZE statistics and `satsavi_stat1` cover the main database only.
 
+Name lookup: unqualified names search main, then attached databases in attach order; views and
+triggers are fixed to their own schema ([../compiler/schema.md](../compiler/schema.md)).
+`pragma_table_info(t[, schema])` follows the same order.
+
 ## Transaction participation
 
 - **Join.** `VdbeExecutor.ExecuteTransaction` (P1 = 0) calls `JoinReferencedAttachedDatabases`, which

@@ -13,6 +13,7 @@ internal static class SqlStatementCompiler
         bool caseSensitiveLike = false,
         bool reportNameErrors = true)
     {
+        SchemaQualifier.ResolveSearchOrder(stmt, schema);
         NameResolver.Resolve(stmt, schema, reportNameErrors);
         var vdbe = new VdbeType { ZSql = stmt.GetType().Name };
         var b = new VdbeBuilder(vdbe);

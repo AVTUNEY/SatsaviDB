@@ -37,8 +37,7 @@ internal static class SchemaObjectFactory
 
         if (ct.IsView && ct.AsSelect != null)
         {
-            if (!DatabaseSchema.IsMainSchema(table.Schema))
-                SchemaQualifier.Qualify(ct.AsSelect, table.Schema);
+            SchemaQualifier.Qualify(ct.AsSelect, table.Schema);
             table.ViewSql = StatementSerializer.SelectToSql(ct.AsSelect);
         }
         if (ct.AsSelect != null && ct.Columns.Count == 0)
@@ -111,12 +110,10 @@ internal static class SchemaObjectFactory
 
     internal static TriggerInfo CreateTrigger(CreateTriggerStmt ct, string? sql, string schema = "main")
     {
-        if (!DatabaseSchema.IsMainSchema(schema))
-        {
-            SchemaQualifier.QualifyExpression(ct.When, schema);
-            foreach (var statement in ct.Body)
-                SchemaQualifier.Qualify(statement, schema);
-        }
+        string fixedSchema = DatabaseSchema.IsMainSchema(schema) ? "main" : schema;
+        SchemaQualifier.QualifyExpression(ct.When, fixedSchema);
+        foreach (var statement in ct.Body)
+            SchemaQualifier.Qualify(statement, fixedSchema);
         return new TriggerInfo
         {
             Name = ct.Name,
