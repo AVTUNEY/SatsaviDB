@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using SatsaviDB.Storage;
 
 namespace SatsaviDB.Execution;
@@ -35,6 +36,34 @@ internal sealed partial class VdbeExecutor
             aMem[op.P2].SetNull();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryRowidKey(in Mem key, out long rowid)
+    {
+        if ((key.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+        {
+            rowid = key.I;
+            return true;
+        }
+        return TryConvertRowidKey(in key, out rowid);
+    }
+
+    private static bool TryConvertRowidKey(in Mem key, out long rowid)
+    {
+        rowid = 0;
+        if ((key.Flags & (MemFlags.Null | MemFlags.Blob)) != 0)
+            return false;
+        if ((key.Flags & MemFlags.Real) != 0)
+            return TryIntegralReal(key.R, out rowid);
+        if ((key.Flags & MemFlags.Str) == 0 || key.Z == null)
+            return false;
+        return Functions.SqlNumericText.ClassifyText(key.Z.AsSpan(0, key.N), out rowid, out double real) switch
+        {
+            Functions.SqlNumericKind.Integer => true,
+            Functions.SqlNumericKind.Real => TryIntegralReal(real, out rowid),
+            _ => false,
+        };
+    }
+
     private TableSeekOutcome ExecuteNotExists(
         in VdbeOp op,
         int nextPc,
@@ -43,7 +72,12 @@ internal sealed partial class VdbeExecutor
         Mem[] aMem)
     {
         var cur = _v.Cursor(op.P1);
-        long rowid = IntVal(aMem[op.P3]);
+        if (!TryRowidKey(in aMem[op.P3], out long rowid))
+        {
+            if (cur != null)
+                cur.NullRow = true;
+            return TableSeekOutcome.Jump;
+        }
         bool exists = false;
         if (cur?.RTreeTable != null)
         {
@@ -149,7 +183,8 @@ internal sealed partial class VdbeExecutor
     private bool ExecuteRowidLookup(in VdbeOp op, Mem[] aMem)
     {
         var cur = _v.Cursor(op.P1);
-        long rowid = IntVal(aMem[op.P3]);
+        if (!TryRowidKey(in aMem[op.P3], out long rowid))
+            return false;
         bool exists = false;
         if (cur?.PBtCursor != null)
         {
@@ -166,8 +201,12 @@ internal sealed partial class VdbeExecutor
     private bool ExecuteSeekRowid(in VdbeOp op, Mem[] aMem)
     {
         var cur = _v.Cursor(op.P1);
-        long rowid = IntVal(aMem[op.P3]);
         bool found = false;
+        if (!TryRowidKey(in aMem[op.P3], out long rowid))
+        {
+            cur!.NullRow = true;
+            return true;
+        }
         if (cur?.PBtCursor != null)
         {
             var rc = cur.PBtCursor.TableMoveto(rowid, 0, out int result);

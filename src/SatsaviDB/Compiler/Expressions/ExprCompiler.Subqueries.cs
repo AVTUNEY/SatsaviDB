@@ -96,7 +96,7 @@ internal static partial class ExprCompiler
             b.ResolveLabel(openDone);
 
             var keyRegister = ctx.AllocTemp();
-            Compile(outerExpression, keyRegister, ctx);
+            CompileProbeKey(outerExpression, keyRegister, ctx, innerTable.Columns[innerColumn]);
             b.AddOp2(Opcode.Null, 0, targetReg);
             var notFound = b.MakeLabel();
             b.AddOp2(Opcode.MustBeInt, keyRegister, notFound);
@@ -176,7 +176,7 @@ internal static partial class ExprCompiler
         b.AddOp2(Opcode.Integer, 0, seenReg);
 
         int keyReg = ctx.AllocTemp();
-        Compile(outerExpr!, keyReg, ctx);
+        CompileProbeKey(outerExpr!, keyReg, ctx, innerTable.Columns[innerCol]);
 
         int exitLabel = b.MakeLabel();
         b.AddOp2(Opcode.IsNull, keyReg, exitLabel);
@@ -266,7 +266,7 @@ internal static partial class ExprCompiler
             b.AddOp2(Opcode.Integer, 0, targetReg);
 
             int keyReg = ctx.AllocTemp();
-            Compile(outerExpr!, keyReg, ctx);
+            CompileProbeKey(outerExpr!, keyReg, ctx, innerTable.Columns[innerCol]);
 
             ctx.PushInlineScope((innerAlias, innerTable, innerCursor));
 
@@ -361,7 +361,7 @@ internal static partial class ExprCompiler
                     && !innerTable.WithoutRowid)
                 {
                     int keyReg = ctx.AllocTemp();
-                    Compile(outerExpr!, keyReg, ctx);
+                    CompileProbeKey(outerExpr!, keyReg, ctx, innerTable.Columns[innerCol]);
                     b.AddOp2(Opcode.MustBeInt, keyReg, notFoundLabel);
                     int notExistsOp = b.AddOp3(Opcode.NotExists, innerCursor, notFoundLabel, keyReg);
                     if (conjuncts.Count == 1)
@@ -396,7 +396,7 @@ internal static partial class ExprCompiler
                 b.ResolveLabel(openIndexDone);
 
                 int keyReg = ctx.AllocTemp(1);
-                Compile(outerExpr!, keyReg, ctx);
+                CompileProbeKey(outerExpr!, keyReg, ctx, innerTable.Columns[innerCol]);
                 b.AddOp2(Opcode.IsNull, keyReg, notFoundLabel);
                 b.AddOp4Int(Opcode.SeekGE, idxCsr, notFoundLabel, keyReg, 1);
 
@@ -497,7 +497,7 @@ internal static partial class ExprCompiler
         if (columnRegs != null)
             CompileWithColumnCache(outerExpr, keyReg, ctx, columnRegs);
         else
-            Compile(outerExpr, keyReg, ctx);
+            CompileProbeKey(outerExpr, keyReg, ctx, innerTable.Columns[innerCol]);
 
         if (expr.Negated)
         {
@@ -567,7 +567,7 @@ internal static partial class ExprCompiler
         if (columnRegs != null)
             CompileWithColumnCache(outerExpr, keyReg, ctx, columnRegs);
         else
-            Compile(outerExpr, keyReg, ctx);
+            CompileProbeKey(outerExpr, keyReg, ctx, innerTable.Columns[innerCol]);
 
         int notFoundLabel = b.MakeLabel();
         b.AddOp2(Opcode.MustBeInt, keyReg, notFoundLabel);
@@ -603,9 +603,11 @@ internal static partial class ExprCompiler
             return false;
         var lhs = conj.Args[0];
         var rhs = conj.Args[1];
-        if (TryAsInnerCol(lhs, innerAlias, innerTable, out var col1) && !ReferencesInner(rhs, innerAlias, innerTable))
+        if (TryAsInnerCol(lhs, innerAlias, innerTable, out var col1) && !ReferencesInner(rhs, innerAlias, innerTable) &&
+            IndexColumnServesComparison(innerTable.Columns[col1], rhs, ctx))
         { innerCol = col1; outerExpr = rhs; return true; }
-        if (TryAsInnerCol(rhs, innerAlias, innerTable, out var col2) && !ReferencesInner(lhs, innerAlias, innerTable))
+        if (TryAsInnerCol(rhs, innerAlias, innerTable, out var col2) && !ReferencesInner(lhs, innerAlias, innerTable) &&
+            IndexColumnServesComparison(innerTable.Columns[col2], lhs, ctx))
         { innerCol = col2; outerExpr = lhs; return true; }
         return false;
     }

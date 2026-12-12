@@ -4,6 +4,7 @@ using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Runtime.CompilerServices;
 using System.Text;
+using SatsaviDB.Functions;
 using SatsaviDB.Infrastructure;
 using SatsaviDB.Infrastructure.Memory;
 
@@ -214,37 +215,67 @@ internal static class VdbeMem
         switch (aff)
         {
             case Affinity.Text:
-                if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) == 0)
+                if ((m.Flags & MemFlags.Str) == 0 && (m.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0)
                     Stringify(ref m, enc);
                 break;
 
             case Affinity.Numeric:
             case Affinity.Integer:
-                if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
-                {
-                    if (ToInteger(m, out long iv)) { m.SetInt64(iv); break; }
-                    if (ToReal(m, out double rv)) { m.SetDouble(rv); break; }
-                }
-                if (aff == Affinity.Integer && (m.Flags & MemFlags.Real) != 0)
-                {
-                    double dv = m.R;
-                    var iv = (long)dv;
-                    if ((double)iv == dv) m.SetInt64(iv);
-                }
-                break;
-
             case Affinity.Real:
-                if ((m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
-                    if (ToReal(m, out double rv)) m.SetDouble(rv);
-                if ((m.Flags & MemFlags.Int) != 0)
-                    m.SetDouble((double)m.I);
+                ApplyNumericAffinity(ref m);
                 break;
+        }
+    }
+
+    public static void ApplyStorageAffinity(ref Mem m, Affinity aff, byte enc)
+    {
+        ApplyAffinity(ref m, aff, enc);
+        if (aff == Affinity.Real && (m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            m.SetDouble(m.I);
+    }
+
+    private static void ApplyNumericAffinity(ref Mem m)
+    {
+        if ((m.Flags & MemFlags.Int) != 0)
+            return;
+        if ((m.Flags & MemFlags.IntReal) != 0)
+        {
+            m.SetInt64(m.I);
+            return;
+        }
+        if ((m.Flags & MemFlags.Real) != 0)
+        {
+            ApplyIntegerAffinity(ref m);
+            return;
+        }
+        if ((m.Flags & MemFlags.Str) == 0 || (m.Flags & MemFlags.Blob) != 0 || m.Z == null)
+            return;
+
+        switch (SqlNumericText.ClassifyText(m.Z.AsSpan(0, m.N), out long integer, out double real))
+        {
+            case SqlNumericKind.Integer:
+                m.SetInt64(integer);
+                break;
+            case SqlNumericKind.Real:
+                m.SetDouble(real);
+                ApplyIntegerAffinity(ref m);
+                break;
+        }
+    }
+
+    private static void ApplyIntegerAffinity(ref Mem m)
+    {
+        double value = m.R;
+        if (value > -9223372036854775808.0 && value < 9223372036854775808.0)
+        {
+            long integer = (long)value;
+            if (integer != long.MinValue && integer != long.MaxValue && integer == value)
+                m.SetInt64(integer);
         }
     }
 
     public static int Compare(in Mem lhs, in Mem rhs, string? pColl)
     {
-
         bool lNull = (lhs.Flags & MemFlags.Null) != 0;
         bool rNull = (rhs.Flags & MemFlags.Null) != 0;
         if (lNull || rNull)
@@ -261,45 +292,15 @@ internal static class VdbeMem
         bool rNum = (rhs.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0;
 
         if (lNum && rNum)
-        {
-
-            bool lInt = (lhs.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
-            bool rInt = (rhs.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
-            if (lInt && rInt) return lhs.I.CompareTo(rhs.I);
-
-            double ld = lInt ? (double)lhs.I : lhs.R;
-            double rd = rInt ? (double)rhs.I : rhs.R;
-            return ld.CompareTo(rd);
-        }
+            return CompareNumbers(in lhs, in rhs);
 
         if (lNum && !rNum) return -1;
         if (!lNum && rNum) return 1;
 
         if ((lf & MemFlags.Str) != 0 && (rf & MemFlags.Str) != 0)
         {
-            int llen = lhs.N, rlen = rhs.N;
-            if (lhs.Z == null || rhs.Z == null) return llen - rlen;
-
-            if (pColl == null)
-            {
-                int cmpFast = lhs.Z.AsSpan(0, llen).SequenceCompareTo(rhs.Z.AsSpan(0, rlen));
-                return cmpFast;
-            }
-
-            if (string.Equals(pColl, "NOCASE", StringComparison.OrdinalIgnoreCase))
-            {
-                return NoCaseCompare(lhs.Z.AsSpan(0, lhs.N), rhs.Z.AsSpan(0, rhs.N));
-            }
-            if (string.Equals(pColl, "RTRIM", StringComparison.OrdinalIgnoreCase))
-            {
-                var ls = lhs.Z.AsSpan(0, lhs.N).TrimEnd((byte)' ');
-                var rs = rhs.Z.AsSpan(0, rhs.N).TrimEnd((byte)' ');
-                int cmpR = ls.SequenceCompareTo(rs);
-                return cmpR;
-            }
-
-            int cmp = lhs.Z.AsSpan(0, llen).SequenceCompareTo(rhs.Z.AsSpan(0, rlen));
-            return cmp;
+            if (lhs.Z == null || rhs.Z == null) return lhs.N - rhs.N;
+            return CompareText(lhs.Z.AsSpan(0, lhs.N), rhs.Z.AsSpan(0, rhs.N), pColl);
         }
 
         if ((lf & MemFlags.Blob) != 0 && (rf & MemFlags.Blob) != 0)
@@ -311,6 +312,108 @@ internal static class VdbeMem
         if ((lf & MemFlags.Str) != 0) return -1;
         if ((rf & MemFlags.Str) != 0) return 1;
         return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CompareNumbers(in Mem lhs, in Mem rhs)
+    {
+        bool lInt = (lhs.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+        bool rInt = (rhs.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
+        if (lInt && rInt) return lhs.I.CompareTo(rhs.I);
+        if (lInt) return CompareIntegerToReal(lhs.I, rhs.R);
+        if (rInt) return -CompareIntegerToReal(rhs.I, lhs.R);
+        return lhs.R.CompareTo(rhs.R);
+    }
+
+    public static int CompareIntegerToReal(long integer, double real)
+    {
+        if (double.IsNaN(real)) return 1;
+        if (real < -9223372036854775808.0) return 1;
+        if (real >= 9223372036854775808.0) return -1;
+        long truncated = (long)real;
+        if (integer < truncated) return -1;
+        if (integer > truncated) return 1;
+        double asReal = integer;
+        if (real < asReal) return 1;
+        if (real > asReal) return -1;
+        return 0;
+    }
+
+    public static int CompareText(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, string? collation)
+    {
+        if (collation == null)
+            return left.SequenceCompareTo(right);
+        if (string.Equals(collation, "NOCASE", StringComparison.OrdinalIgnoreCase))
+            return NoCaseCompare(left, right);
+        if (string.Equals(collation, "RTRIM", StringComparison.OrdinalIgnoreCase))
+            return left.TrimEnd((byte)' ').SequenceCompareTo(right.TrimEnd((byte)' '));
+        return left.SequenceCompareTo(right);
+    }
+
+    public static int CompareWithAffinity(in Mem lhs, in Mem rhs, Affinity affinity, string? collation)
+    {
+        if (affinity >= Affinity.Numeric)
+        {
+            bool lConverted = TryNumericView(in lhs, out Mem lNumber);
+            bool rConverted = TryNumericView(in rhs, out Mem rNumber);
+            if (lConverted && rConverted)
+                return Compare(in lNumber, in rNumber, collation);
+            if (lConverted)
+                return Compare(in lNumber, in rhs, collation);
+            if (rConverted)
+                return Compare(in lhs, in rNumber, collation);
+            return Compare(in lhs, in rhs, collation);
+        }
+
+        if (affinity != Affinity.Text)
+            return Compare(in lhs, in rhs, collation);
+
+        bool lText = (lhs.Flags & MemFlags.Str) != 0;
+        bool rText = (rhs.Flags & MemFlags.Str) != 0;
+        if (lText == rText)
+            return Compare(in lhs, in rhs, collation);
+
+        Span<byte> buffer = stackalloc byte[MaxFormattedDoubleLength];
+        if (lText && TryFormatNumber(in rhs, buffer, out int written))
+            return CompareText(lhs.Z == null ? default : lhs.Z.AsSpan(0, lhs.N), buffer.Slice(0, written), collation);
+        if (rText && TryFormatNumber(in lhs, buffer, out written))
+            return CompareText(buffer.Slice(0, written), rhs.Z == null ? default : rhs.Z.AsSpan(0, rhs.N), collation);
+        return Compare(in lhs, in rhs, collation);
+    }
+
+    private static bool TryNumericView(in Mem value, out Mem number)
+    {
+        number = default;
+        if ((value.Flags & (MemFlags.Int | MemFlags.IntReal | MemFlags.Real | MemFlags.Str | MemFlags.Blob)) != MemFlags.Str || value.Z == null)
+            return false;
+        switch (SqlNumericText.ClassifyText(value.Z.AsSpan(0, value.N), out long integer, out double real))
+        {
+            case SqlNumericKind.Integer:
+                number.Flags = MemFlags.Int;
+                number.I = integer;
+                return true;
+            case SqlNumericKind.Real:
+                number.Flags = MemFlags.Real;
+                number.R = real;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryFormatNumber(in Mem value, Span<byte> destination, out int written)
+    {
+        written = 0;
+        if ((value.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
+            return false;
+        if ((value.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
+            return Utf8Formatter.TryFormat(value.I, destination, out written);
+        if ((value.Flags & MemFlags.Real) != 0)
+        {
+            written = FormatDouble(value.R, destination);
+            return true;
+        }
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

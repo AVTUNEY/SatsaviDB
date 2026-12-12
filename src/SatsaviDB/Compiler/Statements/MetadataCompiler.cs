@@ -177,7 +177,7 @@ internal static class MetadataCompiler
         if (expanded != null)
         {
             for (int i = 0; i < expanded.Count; i++)
-                ti.Columns.Add(new ColumnInfo { Name = expanded[i], Index = i });
+                ti.Columns.Add(new ColumnInfo { Name = expanded[i], Index = i, ResultAffinity = ResultColumnAffinity(subSel, i, schema) });
             return ti;
         }
 
@@ -187,9 +187,36 @@ internal static class MetadataCompiler
             string colName = (columnNames != null && idx < columnNames.Count)
                 ? columnNames[idx]
                 : col.Alias ?? (col.Expression?.Kind == ExprKind.Column ? col.Expression.Name ?? $"col{idx}" : $"col{idx}");
-            ti.Columns.Add(new ColumnInfo { Name = colName, Index = idx++ });
+            ti.Columns.Add(new ColumnInfo { Name = colName, Index = idx, ResultAffinity = ResultColumnAffinity(subSel, idx, schema) });
+            idx++;
         }
         return ti;
+    }
+
+    internal static void ApplyResultAffinities(TableInfo table, Select body, DatabaseSchema schema)
+    {
+        for (int i = 0; i < table.Columns.Count; i++)
+            table.Columns[i].ResultAffinity = ResultColumnAffinity(body, i, schema);
+    }
+
+    internal static Affinity ResultColumnAffinity(Select subSel, int column, DatabaseSchema? schema)
+    {
+        if (schema == null)
+            return Affinity.None;
+        var branches = new List<Select>();
+        for (var branch = subSel; branch != null; branch = branch.Prior)
+            branches.Add(branch);
+        var scope = new CompileContext { Schema = schema };
+        for (int i = branches.Count - 1; i >= 0; i--)
+        {
+            var branch = branches[i];
+            if (branch.Columns.Exists(c => c.IsStar || c.TableStar != null || c.Expression?.Kind == ExprKind.Star))
+                return Affinity.None;
+            Affinity affinity = ExprCompiler.SelectColumnAffinity(branch, column, scope);
+            if (affinity != Affinity.None)
+                return affinity;
+        }
+        return Affinity.None;
     }
 
     internal static TableInfo MakeTvfTableInfo(string funcName, string alias)

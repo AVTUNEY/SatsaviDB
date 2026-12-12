@@ -42,6 +42,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0018](0018-statement-level-rollback.md) | Statement-level rollback of a failed statement | accepted |
 | [0019](0019-autoincrement-sequence-table.md) | AUTOINCREMENT keeps its high-water mark in `satsavi_sequence` | accepted |
 | [0022](0022-int-primary-key-rowid-alias.md) | `INT PRIMARY KEY` stays a rowid alias until a per-table marker exists | proposed (blocked) |
+| [0023](0023-collated-and-exact-index-key-order.md) | Collated and exact index key order (schema format 6) | proposed |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 

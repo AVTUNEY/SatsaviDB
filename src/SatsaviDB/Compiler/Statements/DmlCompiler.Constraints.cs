@@ -9,7 +9,6 @@ internal static partial class DmlCompiler
 {
     private static void EmitStrictTypeChecks(TableInfo table, int baseReg, VdbeBuilder b)
     {
-
         for (int ci = 0; ci < table.Columns.Count; ci++)
         {
             var col = table.Columns[ci];
@@ -30,7 +29,7 @@ internal static partial class DmlCompiler
             if (typeCode == 5 || typeCode == 0) continue;
 
             b.AddOp4Str(Opcode.TypeCheck, baseReg + ci, typeCode, 0,
-                $"{table.Name}.{col.Name}");
+                $"{typeName} column {table.Name}.{col.Name}");
         }
     }
 

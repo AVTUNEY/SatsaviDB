@@ -25,8 +25,17 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   behave as the SELECT does on its own) and loops over the rows. Parameters inside the SELECT are copied into
   the nested statement (see `docs/modules/execution/opcodes.md`).
 - Row order: load values; DEFAULT for every column that is not a target (an explicit NULL stays NULL);
-  stored generated columns; STRICT checks; rowid; NOT NULL and CHECK; foreign-key insert check; rowid conflict;
+  stored generated columns; column affinity; STRICT checks; rowid; NOT NULL and CHECK; foreign-key insert check; rowid conflict;
   unique-index conflicts; BEFORE triggers; `Insert`; index inserts; RETURNING; AFTER triggers.
+- Column affinity (`ExprCompiler.EmitStorageAffinity`, `Opcode.Affinity` with P3 = 1) converts every value
+  before constraints, triggers, the record and the index keys see it, with SQLite's rules
+  (`VdbeMem.ApplyStorageAffinity`): TEXT stringifies numbers, NUMERIC/INTEGER turn well-formed numeric text
+  into INTEGER (or REAL when not integral or out of range) and integral REALs into INTEGER, REAL stores every
+  number as REAL, BLOB (no declared type) keeps the value. STRICT tables convert the same way (`ANY` keeps the
+  value) and then `TypeCheck` rejects what is still the wrong type with SQLite's message
+  (`cannot store TEXT value in INT column t.c`). UPSERT DO UPDATE, every UPDATE body, the single-column
+  `PatchRecord` UPDATE (`EmitColumnStorageAffinity`) and CREATE TABLE AS SELECT apply it too. Rows already
+  stored are never rewritten.
 - Index entries are written and probed only through `EmitIndexEntryWrite`, `EmitIndexKeyFromRow` and
   `EmitSkipUnlessRowInIndex` (statements.md), so partial and expression indexes behave the same on every source.
 - Rowid: the explicit rowid target, else the INTEGER PRIMARY KEY column (`SchemaObjectFactory.RowidAliasColumn`:
@@ -66,5 +75,5 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
 
 ## Tests
 
-`tests/SatsaviDB.Tests/Sql/InsertSemanticsDifferentialTests.cs`, `AutoincrementDifferentialTests.cs`, `ColumnDefaultDifferentialTests.cs`,
+`tests/SatsaviDB.Tests/Sql/InsertSemanticsDifferentialTests.cs`, `ColumnAffinityDifferentialTests.cs`, `AutoincrementDifferentialTests.cs`, `ColumnDefaultDifferentialTests.cs`,
 `UpsertTriggerTests.cs`, `InsertRegressionTests.cs`, `StatementAtomicityDifferentialTests.cs`.

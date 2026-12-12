@@ -90,6 +90,11 @@ change or a rebuild path.
 
 ## Known issues and risks
 
+- Numeric keys are ordered as doubles (`IndexInfo.CompareNumeric`), not exactly: an INTEGER and a REAL that are
+  equal as doubles (`9007199254740993` and `9007199254740992.0`, values near 2^63) tie and are ordered by rowid.
+  Changing it reorders existing indexes (ADR-0023). The planners therefore never seek with a literal of magnitude
+  2^53 or more (`QueryPlanningHelpers.IsInexactIndexKey`); bound parameters, DISTINCT skip-scans and index order
+  for such values can still differ from SQLite.
 - `CompareRecords` and `ComparePrefix` call `IndexInfo.CompareMemVal`, which
   has no collation parameter (no `Collat` reference in
   `Compiler/Schema/IndexInfo.cs`), so persistent index order is binary for text

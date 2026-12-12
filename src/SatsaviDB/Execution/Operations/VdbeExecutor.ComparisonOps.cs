@@ -4,6 +4,8 @@ namespace SatsaviDB.Execution;
 
 internal sealed partial class VdbeExecutor
 {
+    internal const int ComparisonAffinityMask = 0x47;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool ShouldJumpComparison(in VdbeOp op, Mem[] registers)
     {
@@ -11,7 +13,11 @@ internal sealed partial class VdbeExecutor
             (registers[op.P3].Flags & MemFlags.Null) != 0;
         if (anyNull) return (op.P5 & 0x10) != 0;
 
-        int comparison = VdbeMem.Compare(registers[op.P1], registers[op.P3], ComparisonCollation(in op));
+        int affinity = op.P5 & ComparisonAffinityMask;
+        int comparison = affinity >= (int)Affinity.Text &&
+                         ((registers[op.P1].Flags | registers[op.P3].Flags) & MemFlags.Str) != 0
+            ? VdbeMem.CompareWithAffinity(registers[op.P1], registers[op.P3], (Affinity)affinity, ComparisonCollation(in op))
+            : VdbeMem.Compare(registers[op.P1], registers[op.P3], ComparisonCollation(in op));
         return op.Opcode switch
         {
             Opcode.Eq => comparison == 0,

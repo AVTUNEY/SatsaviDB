@@ -123,13 +123,7 @@ internal sealed class TopKHeap : IComparer<int>
         bool rNum = (rhs.Flags & (MemFlags.Int | MemFlags.Real | MemFlags.IntReal)) != 0;
         if (lNum && rNum)
         {
-            bool lInt = (lhs.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
-            bool rInt = (rhs.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
-            if (lInt && rInt) return lhs.I.CompareTo(rhs.I);
-
-            double ld = lInt ? lhs.I : lhs.R;
-            double rd = rInt ? rhs.I : rhs.R;
-            return ld.CompareTo(rd);
+            return VdbeMem.CompareNumbers(in lhs, in rhs);
         }
 
         if ((lhs.Flags & MemFlags.Str) != 0 &&

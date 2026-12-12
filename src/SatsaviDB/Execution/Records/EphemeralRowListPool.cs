@@ -52,6 +52,23 @@ internal class EphemeralRowList : List<byte[]>, IPoolable
             ArrayPool<byte>.Shared.Return(this[index]);
     }
 
+    public void ReplaceTracked(int index, byte[] row, bool pooled)
+    {
+        ReturnAt(index);
+        this[index] = row;
+        if (_pooledRows != null)
+        {
+            if (index < _pooledRows.Count)
+                _pooledRows[index] = pooled;
+        }
+        else if (!pooled)
+        {
+            _pooledRows = new List<bool>(Capacity);
+            for (int i = 0; i < Count; i++)
+                _pooledRows.Add(i != index);
+        }
+    }
+
     public void MoveTracked(int sourceIndex, int destinationIndex)
     {
         if (sourceIndex == destinationIndex)

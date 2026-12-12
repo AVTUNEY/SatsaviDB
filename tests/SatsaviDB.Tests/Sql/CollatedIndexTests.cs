@@ -60,6 +60,37 @@ public sealed class CollatedIndexTests : IDisposable
         Assert.True(SqliteDifferentialPair.RowsEqual(before, after), sql);
     }
 
+    [Theory]
+    [InlineData("SELECT name, count(*) FROM ct GROUP BY name ORDER BY 1, 2")]
+    [InlineData("SELECT r, count(*) FROM ct GROUP BY r ORDER BY 1, 2")]
+    [InlineData("SELECT b, count(*) FROM ct GROUP BY b ORDER BY 1, 2")]
+    [InlineData("SELECT b COLLATE NOCASE, count(*) FROM ct GROUP BY b COLLATE NOCASE ORDER BY 1, 2")]
+    [InlineData("SELECT name, count(*) FROM ct GROUP BY 1 HAVING count(*) > 1")]
+    [InlineData("SELECT name, count(*) FROM (SELECT name FROM ct) GROUP BY name ORDER BY 1, 2")]
+    [InlineData("SELECT name, group_concat(id) FROM ct GROUP BY name ORDER BY name")]
+    [InlineData("SELECT count(DISTINCT name), count(DISTINCT r), count(DISTINCT b), count(DISTINCT b COLLATE NOCASE) FROM ct")]
+    [InlineData("SELECT id % 2, count(DISTINCT name) FROM ct GROUP BY id % 2 ORDER BY 1")]
+    [InlineData("SELECT min(name), max(name), min(r), max(r), min(b), max(b) FROM ct")]
+    [InlineData("SELECT max(b COLLATE NOCASE), min(b COLLATE NOCASE) FROM ct")]
+    [InlineData("SELECT id % 2, min(name), max(name) FROM ct GROUP BY id % 2 ORDER BY 1")]
+    [InlineData("SELECT id FROM ct WHERE name IN (SELECT b FROM ct WHERE id = 3) ORDER BY id")]
+    [InlineData("SELECT id FROM ct WHERE b IN (SELECT name FROM ct WHERE id = 2) ORDER BY id")]
+    [InlineData("SELECT id FROM ct WHERE r IN (SELECT 'x') ORDER BY id")]
+    [InlineData("SELECT id FROM ct WHERE b COLLATE NOCASE IN (SELECT 'abc') ORDER BY id")]
+    [InlineData("SELECT id FROM ct WHERE name NOT IN (SELECT b FROM ct WHERE id = 1) ORDER BY id")]
+    public void GroupingDistinctAggregatesAndInSubqueries_UseCollation(string sql)
+    {
+        _pair.AssertSameRows(sql);
+        _pair.Exec(Indexes);
+        _pair.AssertSameRows(sql);
+    }
+
+    [Fact]
+    public void InSubqueryTakesTheSubqueryColumnCollation()
+    {
+        _pair.AssertSameRows("SELECT id FROM ct WHERE b IN (SELECT 'abc' COLLATE NOCASE) ORDER BY id");
+    }
+
     [Fact]
     public void CollatedIndexes_AreMaintainedAndReportedLikeSqlite()
     {

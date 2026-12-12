@@ -282,7 +282,8 @@ internal static partial class PhysicalSelectCompiler
             if (expr?.Kind != ExprKind.Function ||
                 expr.Over != null ||
                 expr.Filter != null ||
-                expr.Distinct)
+                expr.Distinct ||
+                AggregateCollationSuffix(expr, ctx) != null)
             {
                 return false;
             }

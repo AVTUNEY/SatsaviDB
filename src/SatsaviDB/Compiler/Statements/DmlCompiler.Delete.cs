@@ -188,6 +188,7 @@ internal static partial class DmlCompiler
         else
         {
 
+            ComparisonLiteralAffinity.Apply(del.Where, del.Table, table!);
             var delTerms2 = CollectWhereTerms(del.Where);
             var delQPlan = del.Where != null
                 ? SelectQueryPlan(delTerms2, del.Table, table!, schema)

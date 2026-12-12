@@ -827,9 +827,18 @@ internal sealed partial class VdbeExecutor
                 case Opcode.Affinity:
                     {
                         string? affinities = op.P4.Z;
-                        if (affinities != null)
+                        if (affinities == null)
+                            break;
+                        if (op.P3 != 0)
+                        {
+                            for (int i = 0; i < affinities.Length && i < op.P2; i++)
+                                VdbeMem.ApplyStorageAffinity(ref aMem[op.P1 + i], (Affinity)affinities[i], TextEncoding.Utf8);
+                        }
+                        else
+                        {
                             for (int i = 0; i < affinities.Length && i < op.P2; i++)
                                 VdbeMem.ApplyAffinity(ref aMem[op.P1 + i], (Affinity)affinities[i], TextEncoding.Utf8);
+                        }
                         break;
                     }
 
@@ -1379,29 +1388,16 @@ internal sealed partial class VdbeExecutor
                         int typeCode = op.P2;
                         bool typeOk = typeCode switch
                         {
-                            1 =>
-                                (tcMem.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ||
-                                ((tcMem.Flags & MemFlags.Real) != 0 && tcMem.R == Math.Floor(tcMem.R)),
-                            2 =>
-                                (tcMem.Flags & (MemFlags.Int | MemFlags.IntReal | MemFlags.Real)) != 0,
-                            3 =>
-                                (tcMem.Flags & MemFlags.Str) != 0,
-                            4 =>
-                                (tcMem.Flags & MemFlags.Blob) != 0,
+                            1 => (tcMem.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0,
+                            2 => (tcMem.Flags & (MemFlags.Int | MemFlags.IntReal | MemFlags.Real)) != 0,
+                            3 => (tcMem.Flags & MemFlags.Str) != 0,
+                            4 => (tcMem.Flags & MemFlags.Blob) != 0,
                             _ => true
                         };
                         if (!typeOk)
                         {
-                            string typeNames2 = typeCode switch
-                            {
-                                1 => "INTEGER",
-                                2 => "REAL",
-                                3 => "TEXT",
-                                4 => "BLOB",
-                                _ => "?"
-                            };
                             throw new SatsaviException(
-                                $"cannot store {GetMemTypeName(tcMem)} value in {typeNames2} column {op.P4.Z}",
+                                $"cannot store {GetStrictValueTypeName(tcMem)} value in {op.P4.Z}",
                                 (int)ResultCode.Constraint, ExtendedResultCode.ConstraintDataType);
                         }
 
@@ -1592,20 +1588,9 @@ internal sealed partial class VdbeExecutor
                     {
                         ref var m = ref aMem[op.P1];
                         if ((m.Flags & MemFlags.Int) != 0) break;
-                        if ((m.Flags & MemFlags.Real) != 0 && m.R == Math.Floor(m.R))
-                        {
-                            aMem[op.P1].SetInt64((long)m.R);
-                            break;
-                        }
-
-                        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
-                        {
-                            if (Utf8Parser.TryParse(m.Z.AsSpan(0, m.N), out long iv, out _))
-                            {
-                                aMem[op.P1].SetInt64(iv);
-                                break;
-                            }
-                        }
+                        if ((m.Flags & MemFlags.Null) == 0)
+                            VdbeMem.ApplyAffinity(ref m, Affinity.Numeric, TextEncoding.Utf8);
+                        if ((m.Flags & MemFlags.Int) != 0) break;
 
                         if (op.P2 != 0)
                         {

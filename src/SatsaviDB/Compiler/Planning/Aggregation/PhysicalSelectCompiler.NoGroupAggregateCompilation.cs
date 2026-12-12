@@ -13,7 +13,7 @@ internal static partial class PhysicalSelectCompiler
         VdbeBuilder b,
         Dictionary<(int Cursor, int Column), int>? columnRegs = null)
     {
-        string funcName = AggregateImplementationName(expr);
+        string funcName = AggregateImplementationName(expr, ctx);
         bool isCountStar = funcName.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
                            && expr.Args?.Count == 1
                            && expr.Args[0].Kind == ExprKind.Star;
