@@ -34,7 +34,7 @@
 - After a merge, `ReadRow` decodes into a single reused `_loadedRow` array.
 
 ## Invariants
-- Sorter payload buffers carry `Dyn` only on the owning copy; aliases created by `SorterCloneOrAliasInto` have no `Dyn` (comment in `SorterState.SorterCloneInto`).
+- Sorter payload buffers carry `Dyn` only on the owning copy; aliases created by `SorterCloneOrAliasInto` have no `Dyn`. `SorterCloneInto` sets `Dyn` on every deep copy it rents from `s_bytePool`, because sorter buffers use `Dyn` as their ownership bit, so every pooled payload is returned exactly once.
 - Sorter memory is always released through `SorterState.Reset` / `ReleaseBuffers`, which return arrays to the static pools with `clearArray: false` after releasing each row Mem (`SorterReleaseMem` sets the Mem to `default`).
 - `AttachMemoryBudget` throws if rows are still reserved.
 

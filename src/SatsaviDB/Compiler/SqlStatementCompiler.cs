@@ -25,12 +25,15 @@ internal static class SqlStatementCompiler
                 break;
             case InsertStmt ins:
                 DmlCompiler.Compile(ins, b, schema);
+                b.Vdbe.CountedRowChanges = RowChangeCounting.Inserts;
                 break;
             case UpdateStmt upd:
                 DmlCompiler.Compile(upd, b, schema);
+                b.Vdbe.CountedRowChanges = RowChangeCounting.Inserts;
                 break;
             case DeleteStmt del:
                 DmlCompiler.Compile(del, b, schema);
+                b.Vdbe.CountedRowChanges = RowChangeCounting.Deletes;
                 break;
             case CreateTableStmt ct:
                 DdlCompiler.Compile(ct, b, schema);

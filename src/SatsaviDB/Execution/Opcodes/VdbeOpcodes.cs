@@ -6,6 +6,7 @@ internal static class VdbeOpFlags
     internal const ushort PatchInPlaceAndSkipInsert = 0x02;
     internal const ushort IdxConflictStoresRowid = 0x04;
     internal const ushort DistinctKeyRecord = 0x08;
+    internal const ushort InsertSetsLastRowid = 0x10;
     internal const int DistinctKeyBinary = 0;
     internal const int DistinctKeyNoCase = 1;
     internal const int DistinctKeyRtrim = 2;

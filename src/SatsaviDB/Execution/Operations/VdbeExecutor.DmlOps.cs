@@ -24,7 +24,7 @@ internal sealed partial class VdbeExecutor
             int recDataLen = recMem.N;
             if (recDataBuf == null)
             {
-                _v.NChange++;
+                NoteRowInserted(in op, rowid);
                 break;
             }
 
@@ -35,14 +35,9 @@ internal sealed partial class VdbeExecutor
                 var vals = DecodeRecordStrings(recDataBuf.AsSpan(0, recDataLen));
                 cur.FtsTable.Remove(rowid);
                 cur.FtsTable.Index(rowid, vals);
-                _v.NChange++;
                 if (_v.Db is SatsaviConnection connFts)
-                {
                     connFts.InvalidateFtsCaches();
-                    connFts.LastInsertRowid = rowid;
-                    connFts.Changes++;
-                    connFts.TotalChanges++;
-                }
+                NoteRowInserted(in op, rowid);
 
                 break;
             }
@@ -57,13 +52,7 @@ internal sealed partial class VdbeExecutor
                     if (rowid > cur.RTreeTable.MaxRowid) cur.RTreeTable.MaxRowid = rowid;
                 }
 
-                _v.NChange++;
-                if (_v.Db is SatsaviConnection connRt)
-                {
-                    connRt.LastInsertRowid = rowid;
-                    connRt.Changes++;
-                    connRt.TotalChanges++;
-                }
+                NoteRowInserted(in op, rowid);
 
                 break;
             }
@@ -83,7 +72,6 @@ internal sealed partial class VdbeExecutor
                 cur.EphValueSet = null;
                 EphemeralRowFingerprintSetPool.Return(cur.EphFingerprintSet as EphemeralRowFingerprintSet);
                 cur.EphFingerprintSet = null;
-                _v.NChange++;
                 break;
             }
 
@@ -133,18 +121,26 @@ internal sealed partial class VdbeExecutor
 
             InvalidateCursorRowCache(cur);
             _v.CacheCtr++;
-            _v.NChange++;
-            if (_v.Db is SatsaviConnection connIns)
-            {
-                connIns.LastInsertRowid = rowid;
-                connIns.Changes++;
-                connIns.TotalChanges++;
-            }
+            NoteRowInserted(in op, rowid);
 
             break;
 
         } while (false);
         return true;
+    }
+
+    private void NoteRowInserted(in VdbeOp op, long rowid)
+    {
+        if (op.P1 == 0 && _v.CountedRowChanges == RowChangeCounting.Inserts)
+            _v.NChange++;
+        if ((op.P5 & VdbeOpFlags.InsertSetsLastRowid) != 0 && _v.Db is SatsaviConnection connection)
+            connection.LastInsertRowid = rowid;
+    }
+
+    private void NoteRowDeleted(in VdbeOp op)
+    {
+        if (op.P1 == 0 && _v.CountedRowChanges == RowChangeCounting.Deletes)
+            _v.NChange++;
     }
 
     private bool ExecuteDelete(in VdbeOp op)
@@ -157,13 +153,9 @@ internal sealed partial class VdbeExecutor
                 if (!WriteFtsContent(cur.FtsTable, cur.FtsCurrentRowid, null, 0))
                     return false;
                 cur.FtsTable.Remove(cur.FtsCurrentRowid);
-                _v.NChange++;
                 if (_v.Db is SatsaviConnection connFtsDel)
-                {
                     connFtsDel.InvalidateFtsCaches();
-                    connFtsDel.Changes++;
-                    connFtsDel.TotalChanges++;
-                }
+                NoteRowDeleted(in op);
 
                 break;
             }
@@ -171,12 +163,7 @@ internal sealed partial class VdbeExecutor
             if (cur?.RTreeTable != null)
             {
                 cur.RTreeTable.Entries.Remove(cur.RTreeCurrentRowid);
-                _v.NChange++;
-                if (_v.Db is SatsaviConnection connRtDel)
-                {
-                    connRtDel.Changes++;
-                    connRtDel.TotalChanges++;
-                }
+                NoteRowDeleted(in op);
 
                 break;
             }
@@ -189,12 +176,7 @@ internal sealed partial class VdbeExecutor
                     if (_v.Db is SatsaviConnection rowidConn)
                         rowidConn.InvalidateRowidCache(cur.PgnoRoot);
                     ClearRowidExistsCaches(cur.PgnoRoot);
-                    _v.NChange++;
-                    if (_v.Db is SatsaviConnection connDel)
-                    {
-                        connDel.Changes++;
-                        connDel.TotalChanges++;
-                    }
+                    NoteRowDeleted(in op);
                 }
                 else
                 {
@@ -208,12 +190,7 @@ internal sealed partial class VdbeExecutor
             }
             else
             {
-                _v.NChange++;
-                if (_v.Db is SatsaviConnection connDel2)
-                {
-                    connDel2.Changes++;
-                    connDel2.TotalChanges++;
-                }
+                NoteRowDeleted(in op);
             }
 
             break;

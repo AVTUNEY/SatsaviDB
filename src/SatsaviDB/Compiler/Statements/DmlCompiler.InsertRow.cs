@@ -160,7 +160,8 @@ internal static partial class DmlCompiler
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.Before, _schema, _b,
                 newRowBase: _baseReg, nCols: _columnCount);
             _b.AddOp3(Opcode.MakeRecord, _baseReg, _columnCount, _recordReg);
-            _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
+            int insertAddr = _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
+            _b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertSetsLastRowid;
             EmitSequenceAdvance();
             EmitIndexWrites(Opcode.IdxInsert, _baseReg, _rowidReg);
             if (_schema.ForeignKeysEnabled && _table.ForeignKeys.Count > 0)
