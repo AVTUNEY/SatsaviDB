@@ -2,7 +2,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool HasWindowFunc(Expr? e)
@@ -116,6 +115,50 @@ internal static partial class PhysicalSelectCompiler
         if (spec.FrameStartOffset != null || spec.FrameEndOffset != null) return false;
         var fn = aggFn.ToUpperInvariant();
         return fn is "SUM" or "COUNT" or "TOTAL";
+    }
+
+    private static void EmitRangePeerGroupSum(
+        int wSorterCur, int wAbsRowIdxReg, int wPartEndReg, int wTotalRowsReg,
+        int orderBySorterKeyIdx, int argDataCol, int groupEndReg, int accumulatorReg, int resultReg,
+        string function, CompileContext ctx, VdbeBuilder b)
+    {
+        int done = b.MakeLabel();
+        b.AddOp3(Opcode.Le, wAbsRowIdxReg, done, groupEndReg);
+
+        int valueReg = ctx.AllocTemp();
+        int currentOrderReg = ctx.AllocTemp();
+        int nextIdxReg = ctx.AllocTemp();
+        int nextOrderReg = ctx.AllocTemp();
+        b.AddOp4Int(Opcode.SorterRow, wSorterCur, wAbsRowIdxReg, currentOrderReg, -(orderBySorterKeyIdx + 1));
+        b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, groupEndReg);
+        EmitFrameRowValue(wSorterCur, argDataCol, groupEndReg, valueReg, b);
+        b.AddOp4Str(Opcode.AggStep, 1, valueReg, accumulatorReg, function);
+
+        int scanTop = b.Vdbe.NOp;
+        int scanDone = b.MakeLabel();
+        b.AddOp2(Opcode.SCopy, groupEndReg, nextIdxReg);
+        b.AddOp2(Opcode.AddImm, nextIdxReg, 1);
+        if (wPartEndReg >= 0)
+        {
+            b.AddOp3(Opcode.Gt, nextIdxReg, scanDone, wPartEndReg);
+        }
+        else if (wTotalRowsReg >= 0)
+        {
+            int maxIdxReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.SCopy, wTotalRowsReg, maxIdxReg);
+            b.AddOp2(Opcode.AddImm, maxIdxReg, -1);
+            b.AddOp3(Opcode.Gt, nextIdxReg, scanDone, maxIdxReg);
+        }
+        b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextIdxReg, nextOrderReg, -(orderBySorterKeyIdx + 1));
+        b.AddOp2(Opcode.IsNull, nextOrderReg, scanDone);
+        b.AddOp3(Opcode.NeNull, currentOrderReg, scanDone, nextOrderReg);
+        b.AddOp2(Opcode.SCopy, nextIdxReg, groupEndReg);
+        EmitFrameRowValue(wSorterCur, argDataCol, groupEndReg, valueReg, b);
+        b.AddOp4Str(Opcode.AggStep, 1, valueReg, accumulatorReg, function);
+        b.AddOp2(Opcode.Goto, 0, scanTop);
+        b.ResolveLabel(scanDone);
+        b.AddOp4Str(Opcode.AggValue, accumulatorReg, resultReg, 0, function);
+        b.ResolveLabel(done);
     }
 
     internal static void EmitRangeForwardPeerScan(
@@ -281,6 +324,8 @@ internal static partial class PhysicalSelectCompiler
         WindowFrameType frameType,
         int orderBySorterKeyIdx,
         int aggResultReg,
+        int sumAccumulatorReg,
+        int frameStateReg,
         CompileContext ctx,
         VdbeBuilder b)
     {
@@ -533,6 +578,13 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.Integer, 0, aggResultReg);
         }
 
+        if (fn is "SUM" or "TOTAL" or "AVG")
+        {
+            EmitIncrementalFrameSum(wSorterCur, wPartStartReg, fn, argDataCol, frameStartBound, frameStartReg,
+                frameEndReg, aggResultReg, sumAccumulatorReg, frameStateReg, ctx, b);
+            return;
+        }
+
         int loopIdxReg = ctx.AllocTemp();
         int tempValReg = ctx.AllocTemp();
         b.AddOp2(Opcode.SCopy, frameStartReg, loopIdxReg);
@@ -559,25 +611,6 @@ internal static partial class PhysicalSelectCompiler
                     b.AddOp2(Opcode.AddImm, aggResultReg, 1);
                 break;
 
-            case "SUM":
-            case "TOTAL":
-                {
-                    int skipNullL = b.MakeLabel();
-                    b.AddOp2(Opcode.IsNull, tempValReg, skipNullL);
-                    b.AddOp3(Opcode.Add, aggResultReg, tempValReg, aggResultReg);
-                    b.ResolveLabel(skipNullL);
-                    break;
-                }
-
-            case "AVG":
-                {
-                    int skipNullL = b.MakeLabel();
-                    b.AddOp2(Opcode.IsNull, tempValReg, skipNullL);
-                    b.AddOp3(Opcode.Add, aggResultReg, tempValReg, aggResultReg);
-                    b.AddOp2(Opcode.AddImm, aggResultReg + 1, 1);
-                    b.ResolveLabel(skipNullL);
-                    break;
-                }
 
             case "MIN":
                 {
@@ -615,5 +648,91 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp2(Opcode.AddImm, loopIdxReg, 1);
         b.AddOp2(Opcode.Goto, 0, innerLoopTop);
         b.ResolveLabel(innerEnd);
+    }
+
+    private static void EmitIncrementalFrameSum(int wSorterCur, int wPartStartReg, string fn, int argDataCol,
+        WindowFrameBound frameStartBound, int frameStartReg, int frameEndReg, int aggResultReg,
+        int accumulatorReg, int frameStateReg, CompileContext ctx, VdbeBuilder b)
+    {
+        string function = fn == "AVG" ? "avg" : SumAccumulatorFunction(fn);
+        int trackedPartitionReg = frameStateReg;
+        int steppedThroughReg = frameStateReg + 1;
+        int invertedThroughReg = frameStateReg + 2;
+        int valueReg = ctx.AllocTemp();
+        int boundReg = ctx.AllocTemp();
+
+        int samePartition = b.MakeLabel();
+        b.AddOp3(Opcode.Eq, trackedPartitionReg, samePartition, wPartStartReg);
+        b.AddOp4Str(Opcode.AggFinal, accumulatorReg, ctx.AllocTemp(), 0, function);
+        b.AddOp2(Opcode.SCopy, wPartStartReg, trackedPartitionReg);
+        b.AddOp2(Opcode.SCopy, wPartStartReg, steppedThroughReg);
+        b.AddOp2(Opcode.AddImm, steppedThroughReg, -1);
+        b.AddOp2(Opcode.SCopy, steppedThroughReg, invertedThroughReg);
+        b.ResolveLabel(samePartition);
+
+        b.AddOp2(Opcode.SCopy, frameStartReg, boundReg);
+        b.AddOp2(Opcode.AddImm, boundReg, -1);
+        if (frameStartBound == WindowFrameBound.Following)
+        {
+            EmitFrameSteps(wSorterCur, argDataCol, steppedThroughReg, frameEndReg, valueReg, accumulatorReg, function, b);
+            EmitFrameInverses(wSorterCur, argDataCol, invertedThroughReg, boundReg, steppedThroughReg, valueReg,
+                accumulatorReg, function, b);
+        }
+        else
+        {
+            EmitFrameInverses(wSorterCur, argDataCol, invertedThroughReg, boundReg, steppedThroughReg, valueReg,
+                accumulatorReg, function, b);
+            int stepFromInside = b.MakeLabel();
+            b.AddOp3(Opcode.Ge, steppedThroughReg, stepFromInside, boundReg);
+            b.AddOp2(Opcode.SCopy, boundReg, steppedThroughReg);
+            b.AddOp2(Opcode.SCopy, boundReg, invertedThroughReg);
+            b.ResolveLabel(stepFromInside);
+            EmitFrameSteps(wSorterCur, argDataCol, steppedThroughReg, frameEndReg, valueReg, accumulatorReg, function, b);
+        }
+
+        b.AddOp4Str(Opcode.AggValue, accumulatorReg, aggResultReg, 0, function);
+        if (fn == "AVG")
+        {
+            int empty = b.MakeLabel();
+            b.AddOp2(Opcode.Integer, 0, aggResultReg + 1);
+            b.AddOp2(Opcode.IsNull, aggResultReg, empty);
+            b.AddOp2(Opcode.Integer, 1, aggResultReg + 1);
+            b.ResolveLabel(empty);
+        }
+    }
+
+    private static void EmitFrameSteps(int wSorterCur, int argDataCol, int steppedThroughReg, int frameEndReg,
+        int valueReg, int accumulatorReg, string function, VdbeBuilder b)
+    {
+        int done = b.MakeLabel();
+        int top = b.Vdbe.NOp;
+        b.AddOp3(Opcode.Ge, steppedThroughReg, done, frameEndReg);
+        b.AddOp2(Opcode.AddImm, steppedThroughReg, 1);
+        EmitFrameRowValue(wSorterCur, argDataCol, steppedThroughReg, valueReg, b);
+        b.AddOp4Str(Opcode.AggStep, 1, valueReg, accumulatorReg, function);
+        b.AddOp2(Opcode.Goto, 0, top);
+        b.ResolveLabel(done);
+    }
+
+    private static void EmitFrameInverses(int wSorterCur, int argDataCol, int invertedThroughReg, int boundReg,
+        int steppedThroughReg, int valueReg, int accumulatorReg, string function, VdbeBuilder b)
+    {
+        int done = b.MakeLabel();
+        int top = b.Vdbe.NOp;
+        b.AddOp3(Opcode.Ge, invertedThroughReg, done, boundReg);
+        b.AddOp3(Opcode.Ge, invertedThroughReg, done, steppedThroughReg);
+        b.AddOp2(Opcode.AddImm, invertedThroughReg, 1);
+        EmitFrameRowValue(wSorterCur, argDataCol, invertedThroughReg, valueReg, b);
+        b.AddOp4Str(Opcode.AggInverse, 1, valueReg, accumulatorReg, function);
+        b.AddOp2(Opcode.Goto, 0, top);
+        b.ResolveLabel(done);
+    }
+
+    private static void EmitFrameRowValue(int wSorterCur, int argDataCol, int rowReg, int valueReg, VdbeBuilder b)
+    {
+        if (argDataCol >= 0)
+            b.AddOp4Int(Opcode.SorterRow, wSorterCur, rowReg, valueReg, argDataCol);
+        else
+            b.AddOp2(Opcode.Null, 0, valueReg);
     }
 }

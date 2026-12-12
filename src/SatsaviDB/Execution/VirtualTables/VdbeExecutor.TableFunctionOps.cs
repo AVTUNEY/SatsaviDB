@@ -119,6 +119,8 @@ internal sealed partial class VdbeExecutor
         if ((jsonValue.Flags & MemFlags.Str) != 0 && jsonValue.Z != null)
         {
             opened = state.TryOpen(jsonValue.Z, jsonValue.N, basePath, isTree);
+            if (!opened && !SatsaviDB.Functions.JsonFunctions.IsWellFormedJson(jsonValue.Z.AsSpan(0, jsonValue.N)))
+                throw new SatsaviException("malformed JSON", ResultCode.Error);
         }
         else
         {

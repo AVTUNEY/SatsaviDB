@@ -11,6 +11,9 @@ internal static partial class ExprCompiler
         var lhs = expr.Args![0];
         var rhs = expr.Args[1];
 
+        if (TryCompileFtsMatch(expr, targetReg, ctx))
+            return;
+
         if (op == "AND" || op == "OR")
         {
             int r1 = ctx.AllocTemp();
@@ -69,32 +72,8 @@ internal static partial class ExprCompiler
                 break;
 
             case "MATCH":
-                {
-                    string? ftsTableName = null;
-                    int ftsCursor = -1;
-                    if (lhs.Kind == ExprKind.Column)
-                    {
-                        foreach (var (alias, ti, cur) in ctx.Tables)
-                        {
-                            bool nameMatch = string.Equals(ti.Name, lhs.Name, StringComparison.OrdinalIgnoreCase) ||
-                                             string.Equals(alias, lhs.Name, StringComparison.OrdinalIgnoreCase) ||
-                                             string.Equals(ti.Name, lhs.TableName, StringComparison.OrdinalIgnoreCase);
-                            if (nameMatch && ti.IsFts5)
-                            { ftsTableName = ti.Name; ftsCursor = cur; break; }
-                        }
-                    }
-                    if (ftsTableName != null)
-                    {
-                        int argsBase = ctx.AllocTemp(3);
-                        b.AddOp4Str(Opcode.String8, 0, argsBase, 0, ftsTableName);
-                        b.AddOp2(Opcode.Rowid, ftsCursor, argsBase + 1);
-                        b.AddOp2(Opcode.SCopy, rReg, argsBase + 2);
-                        b.AddOp4Str(Opcode.Function, 3, argsBase, targetReg, "fts_match");
-                    }
-                    else
-                        b.AddOp2(Opcode.Integer, 1, targetReg);
-                    break;
-                }
+                b.AddOp2(Opcode.Integer, 1, targetReg);
+                break;
 
             default:
                 b.AddOp2(Opcode.Null, 0, targetReg);
@@ -167,7 +146,8 @@ internal static partial class ExprCompiler
             return TryEmitExistsJumpIfTrue(expr.Args[0], falseLabel, ctx, columnRegs);
         }
 
-        if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2)
+        if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2 ||
+            TryResolveFtsMatch(expr, ctx, out _, out _, out _))
             return false;
 
         var op = expr.Name ?? "";
@@ -386,7 +366,8 @@ internal static partial class ExprCompiler
             return true;
         }
 
-        if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2)
+        if (expr.Kind != ExprKind.Binary || expr.Args == null || expr.Args.Count != 2 ||
+            TryResolveFtsMatch(expr, ctx, out _, out _, out _))
             return false;
 
         var op = expr.Name ?? "";

@@ -7,7 +7,7 @@
 ## Generic accumulators
 - State: `VdbeExecutor._aggSlots` (array of `AggSlot { Key, Val }` from `AggSlotArrayPool`), `_aggCount`, and `_aggSlotIndex` (a `Dictionary<int,int>` created once 32 slots exist, `AggIndexPromotionThreshold`). The key is the accumulator register (`P3` of `AggStep`, `P1` of `AggFinal`).
 - `ExecuteAggregateStep`: resolves `FuncDef` (cached in `op.P4.FuncCache`), finds or rents a `SatsaviAggContext` (`AggregateContextPool.Rent`, `SetAgg`), tries `TryStepAggFast` by `AggFastKind`, else copies args (bitwise) into a frame buffer and calls `Step`.
-- `ExecuteAggregateFinal`: tries `TryFinalAggFast`, else `FunctionContext.Reset(registers, result, 0)` (no `Db` passed) and `Final`; then `RemoveAgg` (returns the context to the pool). If no context exists it rents a temporary one so empty-input aggregates still produce a value.
+- `ExecuteAggregateFinal`: tries `TryFinalAggFast`, else `FunctionContext.Reset(registers, result, 0)` (no `Db` passed) and `Final`; then `RemoveAgg` (returns the context to the pool). If no context exists it rents a temporary one so empty-input aggregates still produce a value. `AggValue` runs the same code but keeps the context, so running window sums can read the current value and keep stepping; the finals used with it (`sum`, `total`, `avg`) only read state.
 - `AggInverse` (inline in `ExecuteLoop`) calls `FuncDef.Inverse` for sliding windows.
 - Cleared by `ClearAggState` on `Halt` (in `Step`'s `finally`), on every new execution and reset (`ReleaseExecutionState`), after a non-NoMem exception, and on pool return (`CleanupForReuse`).
 

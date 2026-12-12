@@ -594,6 +594,8 @@ internal static partial class ExprCompiler
 
             case ExprKind.Function:
                 {
+                    if (TryCompileFtsAuxiliaryFunction(expr, targetReg, ctx))
+                        break;
 
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 &&
                         string.Equals(expr.Name, "ROW_NUMBER", StringComparison.OrdinalIgnoreCase))
