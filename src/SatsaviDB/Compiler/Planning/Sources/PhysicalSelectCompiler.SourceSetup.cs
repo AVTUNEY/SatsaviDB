@@ -14,7 +14,7 @@ internal static partial class PhysicalSelectCompiler
         public List<(int cursor, int rootPage, string alias, TableInfo ti)> PendingOpens { get; } = new();
         public List<(int cursor, List<List<Expr>> rows, int nCols)> PendingValues { get; } = new();
         public List<(int cursor, string funcName, IReadOnlyList<Expr> args, string alias, TableInfo ti)> PendingTvfs { get; } = new();
-        public List<(int cursor, Select subSel)> PendingSubSelects { get; } = new();
+        public List<(int Cursor, Select SubSelect, List<CteDefinition>? VisibleCtes)> PendingSubSelects { get; } = new();
     }
 
     private static PhysicalSourceSetup PreparePhysicalSources(
@@ -67,7 +67,7 @@ internal static partial class PhysicalSelectCompiler
                     int endLabel = b.MakeLabel();
                     setup.CursorMap.Add((cursor, endLabel));
                     setup.PendingOpens.Add((cursor, -1, alias, subTi));
-                    setup.PendingSubSelects.Add((cursor, viewSelect));
+                    setup.PendingSubSelects.Add((cursor, viewSelect, null));
                 }
                 else
                 {
@@ -91,7 +91,7 @@ internal static partial class PhysicalSelectCompiler
                 int endLabel = b.MakeLabel();
                 setup.CursorMap.Add((cursor, endLabel));
                 setup.PendingOpens.Add((cursor, -1, fromItem.Alias ?? "__sub", subTi));
-                setup.PendingSubSelects.Add((cursor, fromItem.SubSelect));
+                setup.PendingSubSelects.Add((cursor, fromItem.SubSelect, sel.Ctes));
             }
             else if (fromItem.FuncName != null)
             {

@@ -125,10 +125,11 @@ internal static partial class PhysicalSelectCompiler
         PhysicalSourceSetup sourceSetup,
         VdbeBuilder b)
     {
-        foreach (var (subCur, subSel) in sourceSetup.PendingSubSelects)
+        foreach (var (cursor, subSelect, visibleCtes) in sourceSetup.PendingSubSelects)
         {
-            string subSql = StatementSerializer.SelectToSql(subSel);
-            b.AddOp4Str(Opcode.SubQueryEval, subCur, 0, 0, subSql);
+            Select source = subSelect.ShallowCopy();
+            source.Ctes = ExprCompiler.MergeVisibleCtes(visibleCtes, subSelect.Ctes);
+            b.AddOp4Str(Opcode.SubQueryEval, cursor, 0, 0, StatementSerializer.SelectToSql(source));
         }
     }
 }

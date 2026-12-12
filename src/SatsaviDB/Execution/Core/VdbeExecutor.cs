@@ -434,9 +434,8 @@ internal sealed partial class VdbeExecutor
                         {
                             var seekOp = aOp[nextPc];
                             var cur = _v.Cursor(seekOp.P1);
-                            if (cur?.PBtCursor != null)
+                            if (cur?.PBtCursor != null && TryRowidKey(in _v.AVar[varNo], out long rid))
                             {
-                                long rid = IntVal(_v.AVar[varNo]);
                                 var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
                                 bool exists = rc2 == ResultCode.OK && pRes == 0;
                                 InvalidateCursorRowCache(cur);

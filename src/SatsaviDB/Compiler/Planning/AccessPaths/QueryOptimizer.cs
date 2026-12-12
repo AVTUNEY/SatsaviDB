@@ -546,6 +546,8 @@ internal static class QueryOptimizer
             return select;
         if (AggregatesOrWindows(select) && (ReshapesRows(sub) || sub.OrderBy != null))
             return select;
+        if ((select.Limit != null || select.Offset != null) && AggregatesOrWindows(sub) && sub.GroupBy == null)
+            return select;
         if (SubqueryComputesWindows(sub) && (select.OrderBy != null || !ProjectsPlainColumns(select.Columns)))
             return select;
 
@@ -630,6 +632,8 @@ internal static class QueryOptimizer
             bool expandStar = SelectsAllColumnsOf(select.Columns, from.Alias);
             if (!CanFlattenSimpleDerivedTable(from.SubSelect, out var outputMap))
                 continue;
+            if (allowUnqualified && ReadsOuterColumns(select, outputMap))
+                continue;
             if (expandStar && (select.From.Count != 1 || outputMap.Count != from.SubSelect.Columns.Count))
                 continue;
 
@@ -661,6 +665,35 @@ internal static class QueryOptimizer
         }
 
         return select;
+    }
+
+    private static bool ReadsOuterColumns(Select select, Dictionary<string, Expr> outputMap)
+    {
+        foreach (ResultColumn column in select.Columns)
+        {
+            if (HasUnmappedColumn(column.Expression, outputMap))
+                return true;
+        }
+
+        return HasUnmappedColumn(select.Where, outputMap) ||
+               HasUnmappedColumn(select.Having, outputMap) ||
+               select.GroupBy?.Exists(expr => HasUnmappedColumn(expr, outputMap) && !IsResultAlias(expr, select)) == true ||
+               select.OrderBy?.Exists(item => HasUnmappedColumn(item.Expr, outputMap) && !IsResultAlias(item.Expr, select)) == true;
+    }
+
+    private static bool IsResultAlias(Expr expr, Select select)
+        => expr.Kind == ExprKind.Column && expr.TableName == null &&
+           select.Columns.Exists(column => SqlIdentifier.Equals(column.Alias, expr.Name));
+
+    private static bool HasUnmappedColumn(Expr? expr, Dictionary<string, Expr> outputMap)
+    {
+        if (expr == null)
+            return false;
+        if (expr.Kind == ExprKind.Column)
+            return string.IsNullOrEmpty(expr.TableName) && !outputMap.ContainsKey(expr.Name ?? "");
+        return expr.Args?.Exists(arg => HasUnmappedColumn(arg, outputMap)) == true ||
+               HasUnmappedColumn(expr.LeftExpr, outputMap) ||
+               HasUnmappedColumn(expr.Filter, outputMap);
     }
 
     private static Select PushPredicatesIntoDerivedSubqueries(Select select, bool caseSensitiveLike)
@@ -831,10 +864,9 @@ internal static class QueryOptimizer
             for (int i = 0; i < clone.Args.Count; i++)
             {
                 var rewritten = SubstituteDerivedOutputs(clone.Args[i], derivedAlias, outputMap, allowUnqualified);
-                if (rewritten == null && clone.Args[i].Kind == ExprKind.Column)
+                if (rewritten == null)
                     return null;
-                if (rewritten != null)
-                    clone.Args[i] = rewritten;
+                clone.Args[i] = rewritten;
             }
         }
         return clone;
@@ -1030,13 +1062,8 @@ internal static class QueryOptimizer
             return false;
         if (sub.OrderBy != null || sub.Limit != null || sub.Offset != null)
             return false;
-        if (sub.Ctes != null || sub.WindowDefs != null)
+        if (sub.Ctes != null || sub.WindowDefs != null || AggregatesOrWindows(sub))
             return false;
-        foreach (var column in sub.Columns)
-        {
-            if (column.Expression != null && ContainsWindowCall(column.Expression))
-                return false;
-        }
 
         outputMap = BuildDerivedOutputMap(sub);
         return outputMap.Count > 0;
@@ -1278,7 +1305,7 @@ internal static class QueryOptimizer
             return false;
 
         var sub = expr.SubSelect;
-        if (sub.From == null || sub.From.Count != 1 || sub.Where == null)
+        if (sub.From == null || sub.From.Count != 1 || sub.Where == null || AggregatesOrWindows(sub))
             return false;
         if (sub.Distinct || sub.GroupBy != null || sub.Having != null || sub.OrderBy != null ||
             sub.Limit != null || sub.Offset != null || sub.Prior != null || sub.CompoundOp != CompoundOp.None ||
@@ -1760,17 +1787,12 @@ internal static class QueryOptimizer
             clone.LeftExpr = RewriteExprWithDerivedMap(clone.LeftExpr, derivedAlias, outputMap, allowUnqualified);
         if (clone.Over != null)
         {
-            clone.Over = new WindowSpec
-            {
-                WindowName = clone.Over.WindowName,
-                PartitionBy = RewriteExprList(clone.Over.PartitionBy, derivedAlias, outputMap, allowUnqualified),
-                OrderBy = RewriteOrderBy(clone.Over.OrderBy, derivedAlias, outputMap, allowUnqualified),
-                FrameType = clone.Over.FrameType,
-                FrameStart = clone.Over.FrameStart,
-                FrameStartOffset = RewriteExprWithDerivedMap(clone.Over.FrameStartOffset, derivedAlias, outputMap, allowUnqualified),
-                FrameEnd = clone.Over.FrameEnd,
-                FrameEndOffset = RewriteExprWithDerivedMap(clone.Over.FrameEndOffset, derivedAlias, outputMap, allowUnqualified),
-            };
+            WindowSpec window = clone.Over.ShallowCopy();
+            window.PartitionBy = RewriteExprList(window.PartitionBy, derivedAlias, outputMap, allowUnqualified);
+            window.OrderBy = RewriteOrderBy(window.OrderBy, derivedAlias, outputMap, allowUnqualified);
+            window.FrameStartOffset = RewriteExprWithDerivedMap(window.FrameStartOffset, derivedAlias, outputMap, allowUnqualified);
+            window.FrameEndOffset = RewriteExprWithDerivedMap(window.FrameEndOffset, derivedAlias, outputMap, allowUnqualified);
+            clone.Over = window;
         }
 
         return clone;

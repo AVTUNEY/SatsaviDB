@@ -35,7 +35,7 @@ internal static partial class ExprCompiler
         b.Vdbe.AOp[addr].P5 = (ushort)arguments.Count;
     }
 
-    private static List<CteDefinition>? MergeVisibleCtes(List<CteDefinition>? visible, List<CteDefinition>? own)
+    internal static List<CteDefinition>? MergeVisibleCtes(List<CteDefinition>? visible, List<CteDefinition>? own)
     {
         if (visible is not { Count: > 0 })
             return own;
@@ -62,7 +62,7 @@ internal static partial class ExprCompiler
         var resultExpression = innerSel.Columns[0].Expression;
         if (resultExpression == null)
             return false;
-        if (innerSel.Where == null || innerSel.GroupBy != null || innerSel.Having != null)
+        if (innerSel.Where == null || !ReturnsMatchingRowsUnchanged(innerSel))
             return false;
 
         var fromItem = innerSel.From[0];
@@ -113,6 +113,27 @@ internal static partial class ExprCompiler
 
         return false;
     }
+
+    private static bool ReturnsMatchingRowsUnchanged(Select select)
+    {
+        if (select.GroupBy != null || select.Having != null || !KeepsFirstRow(select))
+            return false;
+        foreach (ResultColumn column in select.Columns)
+        {
+            if (SqlCompilerUtilities.ContainsAggCall(column.Expression) || ContainsWindowFunction(column.Expression))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool KeepsFirstRow(Select select)
+        => select.Limit is null or { Kind: ExprKind.Lit_Int, IntVal: not 0 } &&
+           select.Offset is null or { Kind: ExprKind.Lit_Int, IntVal: <= 0 };
+
+    private static bool ContainsWindowFunction(Expr? expr)
+        => expr != null &&
+           (expr.Over != null || ContainsWindowFunction(expr.LeftExpr) || expr.Args?.Exists(ContainsWindowFunction) == true);
 
     private static bool TryCompileScalarSumInline(Select innerSel, int targetReg, CompileContext ctx)
     {
@@ -327,6 +348,7 @@ internal static partial class ExprCompiler
 
         if (innerSel.Prior != null) return false;
         if (innerSel.From.Count != 1) return false;
+        if (!ReturnsMatchingRowsUnchanged(innerSel)) return false;
         var fromItem = innerSel.From[0];
         if (fromItem.TableName == null) return false;
 
@@ -462,7 +484,7 @@ internal static partial class ExprCompiler
         if (innerSel == null) return false;
         if (innerSel.Prior != null) return false;
         if (innerSel.From.Count != 1) return false;
-        if (innerSel.Where == null) return false;
+        if (innerSel.Where == null || !ReturnsMatchingRowsUnchanged(innerSel)) return false;
 
         var fromItem = innerSel.From[0];
         if (fromItem.TableName == null) return false;
@@ -532,7 +554,7 @@ internal static partial class ExprCompiler
         if (innerSel == null) return false;
         if (innerSel.Prior != null) return false;
         if (innerSel.From.Count != 1) return false;
-        if (innerSel.Where == null) return false;
+        if (innerSel.Where == null || !ReturnsMatchingRowsUnchanged(innerSel)) return false;
 
         var fromItem = innerSel.From[0];
         if (fromItem.TableName == null) return false;
@@ -620,9 +642,7 @@ internal static partial class ExprCompiler
     {
         colIdx = -1;
         if (e.Kind != ExprKind.Column) return false;
-        if (e.TableName != null
-            && !SqlIdentifier.Equals(e.TableName, innerAlias)
-            && !SqlIdentifier.Equals(e.TableName, innerTable.Name))
+        if (e.TableName != null && !SqlIdentifier.Equals(e.TableName, innerAlias))
             return false;
         if (e.Name == null) return false;
         int idx = innerTable.ColumnIndex(e.Name);
@@ -640,9 +660,10 @@ internal static partial class ExprCompiler
                 if (innerTable.ColumnIndex(e.Name ?? "") >= 0) return true;
                 return false;
             }
-            return SqlIdentifier.Equals(e.TableName, innerAlias)
-                || SqlIdentifier.Equals(e.TableName, innerTable.Name);
+            return SqlIdentifier.Equals(e.TableName, innerAlias);
         }
+        if (e.Kind == ExprKind.Rowid)
+            return e.TableName == null || SqlIdentifier.Equals(e.TableName, innerAlias);
         if (e.Args != null) foreach (var a in e.Args) if (ReferencesInner(a, innerAlias, innerTable)) return true;
         if (e.LeftExpr != null && ReferencesInner(e.LeftExpr, innerAlias, innerTable)) return true;
         if (e.SubSelect != null) return true;

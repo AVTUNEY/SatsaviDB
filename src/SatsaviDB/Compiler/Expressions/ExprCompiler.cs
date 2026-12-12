@@ -14,38 +14,40 @@ internal partial class CompileContext
 
     public (int cursor, int col) ResolveColumn(string? tbl, string colName)
     {
-        for (int n = 0; n < Tables.Count; n++)
-        {
-            var (alias, table, cursor) = Tables[ScopeOrderIndex(n)];
-            if (tbl != null)
-            {
-                bool matchAlias = alias != null && SqlIdentifier.Equals(alias, tbl);
-                bool matchName = SqlIdentifier.Equals(table.Name, tbl);
-                if (!matchAlias && !matchName) continue;
-            }
-            int col = table.ColumnIndex(colName);
-            if (col >= 0) return (cursor, col);
-        }
-
-        return (0, 0);
+        var (cursor, column, _) = ResolveColumnFull(tbl, colName);
+        return (cursor, column);
     }
 
     public (int cursor, int col, ColumnInfo? colInfo) ResolveColumnFull(string? tbl, string colName)
     {
-        for (int n = 0; n < Tables.Count; n++)
-        {
-            var (alias, table, cursor) = Tables[ScopeOrderIndex(n)];
-            if (tbl != null)
-            {
-                bool matchAlias = alias != null && SqlIdentifier.Equals(alias, tbl);
-                bool matchName = SqlIdentifier.Equals(table.Name, tbl);
-                if (!matchAlias && !matchName) continue;
-            }
-            int col = table.ColumnIndex(colName);
-            if (col >= 0) return (cursor, col, table.Columns[col]);
-        }
+        if (TryFindColumn(tbl, colName, matchTableName: false, out var found) ||
+            (tbl != null && TryFindColumn(tbl, colName, matchTableName: true, out found)))
+            return found;
         return (0, 0, null);
     }
+
+    private bool TryFindColumn(
+        string? qualifier, string colName, bool matchTableName, out (int Cursor, int Column, ColumnInfo? Info) found)
+    {
+        for (int n = 0; n < Tables.Count; n++)
+        {
+            var entry = Tables[ScopeOrderIndex(n)];
+            if (qualifier != null && !SourceMatches(entry.Alias, entry.Table, qualifier, matchTableName))
+                continue;
+            int column = entry.Table.ColumnIndex(colName);
+            if (column >= 0)
+            {
+                found = (entry.Cursor, column, entry.Table.Columns[column]);
+                return true;
+            }
+        }
+
+        found = default;
+        return false;
+    }
+
+    private static bool SourceMatches(string? alias, TableInfo table, string qualifier, bool matchTableName)
+        => SqlIdentifier.Equals(matchTableName ? table.Name : alias ?? table.Name, qualifier);
 
     public int InlineScopeDepth;
 
@@ -55,17 +57,20 @@ internal partial class CompileContext
            SqlIdentifier.Equals(name, "_rowid_");
 
     public bool TryResolveRowidCursor(string? tbl, out int cursor)
+        => TryFindSource(tbl, matchTableName: false, out cursor) ||
+           (tbl != null && TryFindSource(tbl, matchTableName: true, out cursor));
+
+    private bool TryFindSource(string? qualifier, bool matchTableName, out int cursor)
     {
         for (int n = 0; n < Tables.Count; n++)
         {
-            var (alias, table, candidate) = Tables[ScopeOrderIndex(n)];
-            if (tbl != null &&
-                !(alias != null && SqlIdentifier.Equals(alias, tbl)) &&
-                !SqlIdentifier.Equals(table.Name, tbl))
+            var entry = Tables[ScopeOrderIndex(n)];
+            if (qualifier != null && !SourceMatches(entry.Alias, entry.Table, qualifier, matchTableName))
                 continue;
-            cursor = candidate;
+            cursor = entry.Cursor;
             return true;
         }
+
         cursor = 0;
         return false;
     }
