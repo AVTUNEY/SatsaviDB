@@ -334,6 +334,8 @@ internal static partial class DmlCompiler
             }
 
             bool hasFrom = upd.From != null && upd.From.Count > 0;
+            if (!hasFrom)
+                ComparisonLiteralAffinity.Apply(upd.Where, upd.Alias ?? upd.Table, table!);
             var updTerms = CollectWhereTerms(upd.Where);
             var updQPlan = (!hasFrom && upd.Where != null)
                 ? SelectQueryPlan(updTerms, upd.Alias ?? upd.Table, table!, schema)

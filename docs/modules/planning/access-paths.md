@@ -62,6 +62,18 @@ Tier 1 does not use `AccessPathPlanner`; its access path comes from `LogicalPhys
   pick them; tier 1 skips any index with an expression column. Only `AccessPathPlanner` uses them, matching
   `ExprSql` text.
 
+- Literals are compared in the column's affinity before any planner sees them: `ComparisonLiteralAffinity.Apply`
+  runs at the end of `SelectNormalizer.NormalizeForCompilation` (and on UPDATE/DELETE WHERE) and rewrites, in WHERE,
+  HAVING and ON, every literal compared with a column of a base table in scope (comparisons, BETWEEN, IN lists):
+  TEXT columns get the literal as text (`1` -> `'1'`), numeric columns get whole numeric text as a number
+  (`'12'` -> `12`). Parameters are annotated instead (`Expr.ComparisonAffinity`, except for INTEGER PRIMARY KEY
+  columns, whose seeks convert keys themselves). Unresolvable or ambiguous columns (derived tables, views, CTEs,
+  TVFs) are left alone; their runtime comparison still applies affinity. Index keys therefore compare in the same
+  domain as the SQL comparison, so the seek and the residual agree.
+- Rowid seeks follow SQLite for keys that are not integers: `NotExists`/`SeekRowid`/`Found` treat a key that is
+  not an integer after numeric affinity as not found (`TryRowidKey`); rowid `SeekGE`/`SeekGT`/`SeekLE`/`SeekLT`
+  round REAL bounds, give no rows for NULL and for text below, and all rows for text above
+  (`TryRowidLowerBound`, `TryRowidUpperBound`). `MustBeInt` applies NUMERIC affinity first.
 - Used terms are assumed to be fully enforced by the seek/stop opcodes, so they are not re-checked (`RemovePlannedAccessTerms`, `EmitResidualPredicate`). Any mismatch between index comparison and SQL comparison (NULL, affinity, collation) therefore returns wrong rows.
 - Range emitters do not skip NULL index keys or check NULL bound values, so the planners only mark a range bound as used (enforced by the index, dropped from the residual) when it cannot let such rows through: a lower bound is used only if its value is a non-NULL literal (`QueryPlanningHelpers.IsNonNullLiteral`); an upper bound only if it is a non-NULL literal and a lower bound exists, because NULL keys sort first and an upper-bound-only scan starts at them. Other bounds still position the scan but stay in `RemainingTerms`, so the WHERE re-checks every row (`AccessPathPlanner.AddEnforcedRangeTerms`, `LogicalPhysicalPlanBuilder.TryBuildIndexPrefixPlan`). A comparison with a NULL literal (`n = NULL`, `n > NULL`) is never a `WhereTerm` (`TryExtractColTerm`, tier-1 `IsComparableLiteral`).
 - IN-list values are normalised once at plan time by `QueryPlanningHelpers.TryBuildDistinctInValues` (both planners): NULL literals are dropped, literals equal as index keys (`12`, `12.0`) are kept once, and a list with a bound parameter is only used when it has a single value (parameters cannot be de-duplicated at compile time). Every multi-point emitter loops over the values once, so duplicates returned rows twice. Tier 1 also sorts literal values (`LiteralExprComparer`), which is what lets it report index order for a multi-point scan.

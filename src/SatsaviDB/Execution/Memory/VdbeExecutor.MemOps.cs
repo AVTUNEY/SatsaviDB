@@ -243,6 +243,8 @@ internal sealed partial class VdbeExecutor
             return CacheIntMemString(m.I);
         if ((m.Flags & MemFlags.Real) != 0)
         {
+            if (m.R >= -9223372036854775808.0 && m.R < 9223372036854775808.0 && Math.Floor(m.R) == m.R)
+                return CacheIntMemString((long)m.R);
             Span<char> buf = stackalloc char[33];
             buf[0] = 'R';
             m.R.TryFormat(buf[1..], out int written, "G17", System.Globalization.CultureInfo.InvariantCulture);

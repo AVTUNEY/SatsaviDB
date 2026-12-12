@@ -37,6 +37,7 @@ internal struct IndexJoinProbe
     public string IndexName = "";
     public Expr OuterKeyExpr = null!;
     public List<Expr>? OuterKeyExprs;
+    public List<Execution.Affinity>? KeyAffinities;
     public int KeyColumnCount;
     public Expr? Residual;
 

@@ -1587,20 +1587,9 @@ internal sealed partial class VdbeExecutor
                     {
                         ref var m = ref aMem[op.P1];
                         if ((m.Flags & MemFlags.Int) != 0) break;
-                        if ((m.Flags & MemFlags.Real) != 0 && m.R == Math.Floor(m.R))
-                        {
-                            aMem[op.P1].SetInt64((long)m.R);
-                            break;
-                        }
-
-                        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
-                        {
-                            if (Utf8Parser.TryParse(m.Z.AsSpan(0, m.N), out long iv, out _))
-                            {
-                                aMem[op.P1].SetInt64(iv);
-                                break;
-                            }
-                        }
+                        if ((m.Flags & MemFlags.Null) == 0)
+                            VdbeMem.ApplyAffinity(ref m, Affinity.Numeric, TextEncoding.Utf8);
+                        if ((m.Flags & MemFlags.Int) != 0) break;
 
                         if (op.P2 != 0)
                         {

@@ -34,6 +34,33 @@ every statement compiler and by Planning's SELECT emitters.
   of `Eq` jumps.
 - `BETWEEN` evaluates x once and returns `(x >= lo) AND (x <= hi)`, negated
   for NOT BETWEEN.
+- Comparison affinity follows SQLite (`ExprCompiler.Affinity.cs`).
+  `ExpressionAffinity`: a column has its column affinity (derived-table, view
+  and CTE columns carry the affinity of their defining expression in
+  `ColumnInfo.ResultAffinity`, leftmost compound branch first, none for `*`),
+  rowid INTEGER, CAST its type, a scalar subquery its first result column,
+  `likely`/`unlikely`/`likelihood` their argument; everything else (literals,
+  parameters, arithmetic, `+x`) has none. `ComparisonAffinity`: two operands
+  with affinity give NUMERIC if either is numeric, else none; one operand with
+  affinity gives its affinity. TEXT or NUMERIC is stored in the compare
+  opcode's P5 (mask `VdbeExecutor.ComparisonAffinityMask`, like SQLite) and
+  `VdbeMem.CompareWithAffinity` converts copies of the operands (registers are
+  never changed): NUMERIC turns whole numeric text into a number, TEXT
+  stringifies a number compared with text. Every comparison form uses it,
+  including IS, BETWEEN, `CASE x WHEN`, the jump forms and the column-cache
+  forms. `x IN (list)` uses the left operand's affinity only (`InListAffinity`),
+  also for one element; the constant-set path converts the set values and the
+  probe with `Opcode.Affinity`. `x IN (SELECT ...)` combines the left operand
+  and the subquery column (`InSelectAffinity`); the affinity travels in the
+  `SubQueryEval` mode (`InSubqueryMode`, bits 8+) and the executor converts
+  each subquery value before keying the set (`InSubqueryKey`). Set keys
+  (`MemToString`) treat an integral REAL as the equal integer.
+- Index probes inside inlined subqueries (`TryExtractInnerEqOuter`) are used
+  only when the index column can serve the comparison affinity
+  (`IndexColumnServesComparison`, SQLite's `sqlite3IndexAffinityOk`), and the
+  probe key is converted (`CompileProbeKey`). A parameter compared with a
+  column carries `Expr.ComparisonAffinity` (set by `ComparisonLiteralAffinity`,
+  access-paths.md) and `Opcode.Variable` is followed by `Opcode.Affinity`.
 - Comparison collation follows SQLite (`ComparisonCollation`): explicit
   `COLLATE` on the left, then on the right, then the left column's
   collation (BINARY when it declares none), then the right column's. A
@@ -167,7 +194,6 @@ from SQLite.
   `ExprKind.Rowid` still uses `ctx.Tables[0]`.
 - `TryCompileScalarLookupInline` ignores LIMIT/OFFSET/ORDER BY/DISTINCT of
   the subquery (observed `LIMIT 0` still returns a value).
-- No comparison affinity: observed `TEXT` column '5' `= 5` -> 0 (SQLite 1).
 - `x IN (SELECT ...)`, GROUP BY, `count(DISTINCT x)`, `min`/`max` and hash
   join keys do not apply collation; hash and index join probes are declined
   when the equality's collation is not BINARY (`TryGetHashJoinKey`,

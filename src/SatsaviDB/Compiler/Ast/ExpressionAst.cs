@@ -44,6 +44,7 @@ internal class Expr
     public Expr? LeftExpr;
     public string? Alias;
     public bool DoubleQuoted;
+    public Execution.Affinity ComparisonAffinity;
 }
 
 internal enum RaiseType { Abort, Fail, Ignore, Rollback }

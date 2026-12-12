@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Execution;
 using SatsaviDB.Infrastructure.Caching;
 
 namespace SatsaviDB.Compiler;
@@ -95,7 +96,7 @@ internal static partial class PhysicalSelectCompiler
             return true;
         }
 
-        var eqMap = new Dictionary<string, (int ConjunctIdx, Expr OuterExpr)>(StringComparer.OrdinalIgnoreCase);
+        var eqMap = new Dictionary<string, (int ConjunctIdx, Expr OuterExpr, Affinity KeyAffinity)>(StringComparer.OrdinalIgnoreCase);
 
         for (int ci = 0; ci < conjuncts.Count; ci++)
         {
@@ -108,14 +109,18 @@ internal static partial class PhysicalSelectCompiler
             if (ExprCompiler.ComparisonCollation(L, R, ctx) != null) continue;
             string? innerColName;
             Expr? outerExpr = null;
+            Expr innerExpr;
             if (TryInnerCol(L, out innerColName) && ExprRefsOnlyOuterCursors(R, innerCursor, ctx))
-                outerExpr = R;
+                (innerExpr, outerExpr) = (L, R);
             else if (TryInnerCol(R, out innerColName) && ExprRefsOnlyOuterCursors(L, innerCursor, ctx))
-                outerExpr = L;
+                (innerExpr, outerExpr) = (R, L);
             else
                 continue;
+            var innerColumn = ctx.ResolveColumnFull(innerExpr.TableName, innerExpr.Name ?? "").colInfo;
+            if (innerColumn == null || !ExprCompiler.IndexColumnServesComparison(innerColumn, outerExpr, ctx))
+                continue;
 
-            eqMap[innerColName!] = (ci, outerExpr);
+            eqMap[innerColName!] = (ci, outerExpr, ExprCompiler.ProbeKeyAffinity(innerColumn, outerExpr, ctx));
         }
 
         if (eqMap.Count == 0) return null;
@@ -132,15 +137,17 @@ internal static partial class PhysicalSelectCompiler
             int matchCount = 0;
             var matchedConjuncts = new List<int>();
             var matchedExprs = new List<Expr>();
+            var matchedAffinities = new List<Affinity>();
 
             for (int i = 0; i < idx.Columns.Count; i++)
             {
                 if (eqMap.TryGetValue(idx.Columns[i], out var entry))
                 {
-                    var (conjIdx, outerExpr) = entry;
+                    var (conjIdx, outerExpr, keyAffinity) = entry;
                     matchCount++;
                     matchedConjuncts.Add(conjIdx);
                     matchedExprs.Add(outerExpr);
+                    matchedAffinities.Add(keyAffinity);
                 }
                 else
                 {
@@ -170,6 +177,7 @@ internal static partial class PhysicalSelectCompiler
                     IndexName = idx.Name,
                     OuterKeyExpr = matchedExprs[0],
                     OuterKeyExprs = matchedExprs,
+                    KeyAffinities = matchedAffinities,
                     KeyColumnCount = matchCount,
                     Residual = residual
                 };
@@ -214,12 +222,20 @@ internal static partial class PhysicalSelectCompiler
             var L = cj.Args[0];
             var R = cj.Args[1];
             if (ExprCompiler.ComparisonCollation(L, R, ctx) != null) continue;
-            if (TryInnerCol(L, out var innerExpr) && ExprRefsOnlyOuterCursors(R, innerCursor, ctx))
+            if (TryInnerCol(L, out var innerExpr) && ExprRefsOnlyOuterCursors(R, innerCursor, ctx) &&
+                HashKeyNeedsNoConversion(innerExpr!, R, ctx))
                 return (innerExpr!, R);
-            if (TryInnerCol(R, out innerExpr) && ExprRefsOnlyOuterCursors(L, innerCursor, ctx))
+            if (TryInnerCol(R, out innerExpr) && ExprRefsOnlyOuterCursors(L, innerCursor, ctx) &&
+                HashKeyNeedsNoConversion(innerExpr!, L, ctx))
                 return (innerExpr!, L);
         }
         return null;
+    }
+
+    private static bool HashKeyNeedsNoConversion(Expr innerColumn, Expr outerKey, CompileContext ctx)
+    {
+        var column = ctx.ResolveColumnFull(innerColumn.TableName, innerColumn.Name ?? "").colInfo;
+        return column != null && ExprCompiler.ProbeKeyNeedsNoConversion(column, outerKey, ctx);
     }
 
     private static bool ShouldUseRowidPayloadCache(IndexInfo? innerIndex)

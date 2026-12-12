@@ -27,6 +27,10 @@ SQL normalization for the plan cache (`QueryPlanCache.Normalize`) lives in
   is the integer `long.MinValue` (`ParseUnary`); hex literals take at most 16
   significant digits ("hex literal too big: 0x...") and wrap to negative
   like SQLite (`ParseIntegerLiteral`).
+- Unary `+` on a literal returns the literal; on anything else it stays an
+  `ExprKind.Unary` node named `+` (serialized `+x`), because `+x` has no
+  affinity and is not a plain column (SQLite's way to turn off affinity and
+  index use).
 - BETWEEN bounds follow SQLite precedence (`ParseBetween`): the low bound
   takes anything tighter than AND; the high bound takes arithmetic, bit and
   `<`/`<=`/`>`/`>=` operators but not `=`/`!=`/IS/IN/LIKE.

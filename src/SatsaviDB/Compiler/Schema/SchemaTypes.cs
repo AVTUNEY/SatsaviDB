@@ -16,6 +16,7 @@ internal class ColumnInfo
     public Expr? DefaultExpr;
     public string? DefaultValue;
     public bool Autoincrement;
+    public Execution.Affinity? ResultAffinity;
 }
 
 internal class ForeignKeyInfo

@@ -326,6 +326,7 @@ internal static partial class ExprCompiler
                         }
                     }
                     b.AddOp2(Opcode.Variable, varNum, targetReg);
+                    EmitValueAffinity(b, targetReg, expr.ComparisonAffinity);
                     break;
                 }
 
@@ -363,8 +364,8 @@ internal static partial class ExprCompiler
                     Compile(lo, loReg, ctx);
                     Compile(hi, hiReg, ctx);
 
-                    EmitComparison(Opcode.Ge, xReg, loReg, geReg, ctx, ComparisonCollation(x, lo, ctx));
-                    EmitComparison(Opcode.Le, xReg, hiReg, leReg, ctx, ComparisonCollation(x, hi, ctx));
+                    EmitComparison(Opcode.Ge, xReg, loReg, geReg, ctx, ComparisonCollation(x, lo, ctx), ComparisonAffinity(x, lo, ctx));
+                    EmitComparison(Opcode.Le, xReg, hiReg, leReg, ctx, ComparisonCollation(x, hi, ctx), ComparisonAffinity(x, hi, ctx));
                     b.AddOp3(Opcode.And, geReg, leReg, targetReg);
                     if (expr.Negated)
                         b.AddOp2(Opcode.Not, targetReg, targetReg);
@@ -401,6 +402,7 @@ internal static partial class ExprCompiler
                             b.AddOp2(Opcode.Integer, 1, hasNullReg);
                             b.AddOp2(Opcode.Goto, 0, valueDone);
                             b.ResolveLabel(nonNullValue);
+                            EmitValueAffinity(b, valReg, InListAffinity(expr, ctx));
                             b.AddOp3(Opcode.EphAdd, setReg, 0, valReg);
                             b.ResolveLabel(valueDone);
                         }
@@ -409,6 +411,7 @@ internal static partial class ExprCompiler
 
                         int lhsReg = ctx.AllocTemp();
                         Compile(expr.Args[0], lhsReg, ctx);
+                        EmitValueAffinity(b, lhsReg, InListAffinity(expr, ctx));
                         int nullLabel = b.MakeLabel();
                         int foundLabel = b.MakeLabel();
                         int noNullLabel = b.MakeLabel();
@@ -451,7 +454,7 @@ internal static partial class ExprCompiler
                         b.AddOp2(Opcode.Integer, 1, hasNullReg2);
                         b.AddOp2(Opcode.Goto, 0, valueDone);
                         b.ResolveLabel(nonNullValue);
-                        EmitCompareJump(b, Opcode.Eq, lhsReg2, foundLabel2, valReg, InListCollation(expr, i, ctx));
+                        EmitCompareJump(b, Opcode.Eq, lhsReg2, foundLabel2, valReg, InListCollation(expr, i, ctx), InListAffinity(expr, ctx));
                         b.ResolveLabel(valueDone);
                     }
 
@@ -475,10 +478,12 @@ internal static partial class ExprCompiler
 
                     int setReg = ctx.AllocTemp();
                     b.AddOp2(Opcode.Null, 0, setReg);
-                    EmitSubqueryEval(expr.SubSelect!, setReg, 4, ctx);
+                    Affinity inAffinity = InSelectAffinity(expr, ctx);
+                    EmitSubqueryEval(expr.SubSelect!, setReg, InSubqueryMode(inAffinity), ctx);
 
                     int lhsReg = ctx.AllocTemp();
                     Compile(expr.Args![0], lhsReg, ctx);
+                    EmitValueAffinity(b, lhsReg, inAffinity);
 
                     int oneReg = ctx.AllocTemp();
                     int twoReg = ctx.AllocTemp();

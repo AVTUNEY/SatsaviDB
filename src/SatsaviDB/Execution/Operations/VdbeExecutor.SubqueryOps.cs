@@ -177,7 +177,8 @@ internal sealed partial class VdbeExecutor
             if (string.IsNullOrEmpty(sqSql)) break;
             if (!(_v.Db is global::SatsaviDB.SatsaviConnection sqConn)) break;
 
-            int mode = op.P2;
+            int mode = op.P2 & 0xFF;
+            var inAffinity = (Affinity)(op.P2 >> 8);
             var cacheKey = sqSql;
             bool correlated = op.P5 > 0;
 
@@ -200,7 +201,7 @@ internal sealed partial class VdbeExecutor
                 {
                     var inRow = inSub.Vdbe.PResultRow;
                     if (inRow != null && inSub.Vdbe.NResColumn > 0)
-                        inSet.Add(MemToString(inRow[0]));
+                        inSet.Add(InSubqueryKey(inRow[0], inAffinity));
                 }
 
                 SetInSubqueryRegister(ref aMem[op.P1], inSet);
@@ -714,6 +715,18 @@ internal sealed partial class VdbeExecutor
         var variables = statement.Vdbe.AVar;
         for (int i = 0; i < argCount && i < variables.Length; i++)
             Copy(aMem[argBase + i], ref variables[i]);
+    }
+
+    private string InSubqueryKey(in Mem value, Affinity affinity)
+    {
+        if (affinity == Affinity.None || (value.Flags & MemFlags.Null) != 0)
+            return MemToString(value);
+        var converted = new Mem();
+        ShallowCopy(value, ref converted);
+        VdbeMem.ApplyAffinity(ref converted, affinity, TextEncoding.Utf8);
+        string key = MemToString(converted);
+        converted.Release();
+        return key;
     }
 
     private static void SetInSubqueryRegister(ref Mem register, HashSet<string> values)

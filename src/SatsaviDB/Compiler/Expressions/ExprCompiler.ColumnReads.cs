@@ -83,6 +83,8 @@ internal static partial class ExprCompiler
 
     internal static Affinity ColumnComparisonAffinity(ColumnInfo column)
     {
+        if (column.ResultAffinity is { } resultAffinity)
+            return resultAffinity;
         if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
             return Affinity.Integer;
         var affinity = DeclaredTypeAffinity(column.TypeName);

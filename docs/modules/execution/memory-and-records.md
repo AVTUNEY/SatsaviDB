@@ -28,6 +28,9 @@ Only `Dyn` grants write access. `Mem.PrepareOwnedBuffer` is the single path that
   never converted. `ApplyStorageAffinity` (column writes, `Opcode.Affinity` with P3 = 1, ADD COLUMN defaults)
   additionally stores REAL-affinity integers as REAL, where SQLite keeps them as integers and applies
   `RealAffinity` on read; the visible value is the same.
+- `VdbeMem.CompareWithAffinity` (comparison opcodes with a P5 affinity) converts struct copies, never the
+  registers: `TryNumericView` builds a fresh numeric `Mem` from numeric text, TEXT affinity formats the number
+  into a stack buffer and compares bytes (`CompareText`, which also serves `Compare` for every collation).
 - REAL to text (`VdbeMem.FormatDouble`, used by `Stringify`, `CAST`, `||` and the function layer) follows SQLite's `%!.15g`: 15 significant digits, `.0` added to integral values, exponent form `1.0e+15` / `1.5e-07`, `0.0` for both zeros, `Inf`/`-Inf`. `Opcode.Cast` leaves NULL unchanged.
 - `SetStringSpan` / `SetBlobSpan` / `PrepareBlobWrite` write in place only into a `Dyn` buffer that is large enough; anything else is released and replaced by a rented buffer (`Mem.PrepareOwnedBuffer`).
 - `SetString` / `SetBlob` borrow the passed array (no ownership flag), so it is never written into or returned to a pool.

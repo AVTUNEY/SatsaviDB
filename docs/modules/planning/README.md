@@ -24,7 +24,7 @@ SqlStatementCompiler.Compile(Select)
 ### Tier 1: `PhysicalPlanCompiler.TryCompile`
 File: `CodeGeneration/PhysicalPlanCompiler.cs`. Order of attempts (first match wins):
 1. On the raw AST (only `ResolveOrderByOutputReferences` applied): `TryCompileConstantRowProjection`, `TryCompileConstantDerivedTableProjection`, `TryCompileValuesSourceProjection`, `TryCompileTableValuedFunctionCountStar`, `TryCompileTableValuedFunctionProjection`, `TryCompileSubquerySourceProjection`.
-2. `SelectNormalizer.NormalizeForCompilation` (`src/SatsaviDB/Compiler/Select/SelectQueryNormalizer.cs`): runs `QueryOptimizer.Optimize` then `PhysicalJoinReorderRules.Apply`. Both mutate the `Select` in place (see [joins.md](joins.md), [access-paths.md](access-paths.md)).
+2. `SelectNormalizer.NormalizeForCompilation` (`src/SatsaviDB/Compiler/Select/SelectQueryNormalizer.cs`): runs `QueryOptimizer.Optimize`, `PhysicalJoinReorderRules.Apply`, then `ComparisonLiteralAffinity.Apply` (literals take the compared column's affinity, [access-paths.md](access-paths.md)). All mutate the `Select` in place (see [joins.md](joins.md), [access-paths.md](access-paths.md)).
 3. `TryCompileCaseBucketCount`.
 4. Gate: `CanCompileSimpleTableProjection`. If false, tier 1 gives up with a `rejectionReason`.
 5. `SelectPlanningPipeline.Plan` (`Core/SelectPlanningPipeline.cs`): `Binder.BindSelect` -> `LogicalOptimizer.Optimize` -> `LogicalPhysicalPlanBuilder.Build`. A `SatsaviException` here rejects tier 1.
