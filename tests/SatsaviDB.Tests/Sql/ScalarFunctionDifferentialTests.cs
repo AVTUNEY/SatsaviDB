@@ -297,6 +297,35 @@ public sealed class ScalarFunctionDifferentialTests : IDisposable
         _db.AssertSameRows(sql);
     }
 
+    [Theory]
+    [InlineData("SELECT sum(x), total(x), avg(x) FROM r WHERE g = 1")]
+    [InlineData("SELECT g, sum(x), total(x), avg(x) FROM r GROUP BY g ORDER BY g")]
+    [InlineData("SELECT sum(x), total(x), avg(x) FROM r WHERE g = 2")]
+    [InlineData("SELECT sum(x), total(x), avg(x) FROM r WHERE g = 3")]
+    [InlineData("SELECT sum(x), total(x), avg(x) FROM r WHERE g = 4")]
+    [InlineData("SELECT sum(DISTINCT x), total(DISTINCT x), avg(DISTINCT x) FROM r WHERE g = 1")]
+    [InlineData("SELECT avg(x), sum(x) FROM (SELECT 1e100 AS x UNION ALL SELECT 1.0 UNION ALL SELECT -1e100)")]
+    [InlineData("SELECT sum(v), total(v), avg(v) FROM i")]
+    [InlineData("SELECT avg(v) FROM i WHERE v > 1")]
+    [InlineData("SELECT sum(v), total(v), avg(v) FROM big")]
+    [InlineData("SELECT total(v), avg(v) FROM wrap")]
+    [InlineData("SELECT sum(b), total(b), avg(b) FROM p")]
+    [InlineData("SELECT t, sum(b), total(b), avg(b), count(b) FROM p GROUP BY t ORDER BY t")]
+    [InlineData("SELECT t, sum(x), avg(x) FROM p JOIN r ON r.g = p.a GROUP BY t ORDER BY t")]
+    public void SumTotalAvg_UseCompensatedSummation(string sql)
+    {
+        _db.ExecBoth(
+            "CREATE TABLE r(g, x)",
+            "INSERT INTO r VALUES(1, 1e100), (1, 1.0), (1, -1e100), (2, 0.1), (2, 0.2), (2, 0.3), " +
+            "(3, 9007199254740993), (3, 1), (4, 1e308), (4, 1e308), (4, -1e308)",
+            "CREATE TABLE i(v INTEGER)", "INSERT INTO i VALUES(9007199254740993), (1), (3)",
+            "CREATE TABLE big(v)", "INSERT INTO big VALUES(9223372036854775807), (1), (0.5)",
+            "CREATE TABLE wrap(v)", "INSERT INTO wrap VALUES(9223372036854775807), (1), (-5)",
+            "CREATE TABLE p(a INTEGER PRIMARY KEY, b INTEGER, t TEXT)",
+            "INSERT INTO p VALUES(1, 9007199254740993, 'a'), (2, 1, 'a'), (3, 3, 'b')");
+        _db.AssertSameRows(sql);
+    }
+
     private string? TrySqliteError(string sql)
     {
         try

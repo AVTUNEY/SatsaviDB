@@ -16,7 +16,7 @@
 - `StepGroupAggCore`: fingerprints the key registers (`MakeRowFingerprint`, two 64-bit hashes plus count), compares keys exactly (`GroupAggKeysEqual`) along the chain, and on a new group reserves budget (`EstimateGroupEntryBytes`), rents an entry, deep-copies keys with `BuiltinFunctions.Copy`, and rents one `SatsaviAggContext` per function.
 - Aggregates use `TryStepFusedGroupAgg` (shapes `CountSumDerivedAvg`, `CountAvgMinMaxSum`), `TryStepGroupAggFast` (`GroupAggFastKind`: count, sum, avg, min, max), or the generic `FuncDef.Step`.
 - `TryStepDirectSingleIntegerGroupAgg` reads key and argument columns straight from `spec.DirectCursor` when the compiler sets it.
-- Output: `GroupAggRewind` → `GroupAggLoad` (copies keys with `BuiltinFunctions.Copy`, computes derived AVG from `Double0 / Long1`, runs `Final` with `Db`) → `GroupAggNext`. Groups come out in first-seen order.
+- Output: `GroupAggRewind` → `GroupAggLoad` (copies keys with `BuiltinFunctions.Copy`, computes derived AVG from the source `sum` accumulator (`SetAverageResult`), runs `Final` with `Db`) → `GroupAggNext`. Groups come out in first-seen order.
 - `OpenGroupAgg` clears an existing state for the same id (so re-execution starts empty).
 
 ## Fused table and join aggregates

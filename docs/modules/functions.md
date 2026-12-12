@@ -139,13 +139,19 @@ the public API.
 - `MemCompare` orders NULL < numeric < text < blob, compares text as raw
   UTF-8 bytes (binary collation) and blobs bytewise. It is used by
   `nullif`, `min`/`max` and DISTINCT sets.
-- `sum` (`AggregateFunctions.StepSum`, shared by the executor fast paths)
-  keeps an exact `long` while every value is an integer (text that is an
-  integer counts as one). An integer overflow in that phase sets the overflow
-  flag; a later non-integer value clears it, as in SQLite's `sumStep`. The
-  final step fails with "integer overflow" while the flag is set
-  (`VdbeExecutor.SumIntegerOverflow` in the fused, rowid-join and group fast
-  paths). `total` and `avg` never fail and return REAL.
+- `sum`, `total` and `avg` share `SumAccumulator` (`SumAccumulator.cs`, the
+  `SatsaviAggContext.Sum` field, also used by every executor fast path:
+  fused, rowid-join and group aggregates), a port of SQLite 3.43+ `SumCtx`:
+  an exact `long` while every value is an integer (text that is an integer
+  counts as one), then Kahan-Babuska-Neumaier compensated summation
+  (`Step`; integers of magnitude 2^52 or more are added in two parts, as
+  `kahanBabuskaNeumaierStepInt64` does). An integer overflow switches to the
+  compensated sum and sets `Overflow`; a later non-integer value clears it.
+  `sum` fails with "integer overflow" while it is set (`SumIntegerOverflow` in
+  the fast paths), otherwise returns the integer or `RealSum + Error` (the error
+  term is dropped when it is not finite). `total` and `avg` never fail and use
+  the same value as a REAL; `avg` divides by the non-NULL count. `Remove` is the
+  window inverse (`sumInverse`).
   Aggregates over zero non-NULL rows: `sum` returns NULL, `total` 0.0,
   `count` 0.
 - Date/time functions use UTC (`DateTime.UtcNow` for `now`,
@@ -170,6 +176,7 @@ the public API.
 | `JsonValueWriter` | `JsonValueWriter.cs` | `Utf8JsonWriter`-based serialisation helpers |
 | `SqlNumericText` | `SqlNumericText.cs` | SQLite text-to-number rules for function arguments |
 | `SqlPrintf` | `SqlPrintf.cs` | SQLite `printf` formatter over UTF-8 bytes |
+| `SumAccumulator` | `SumAccumulator.cs` | sum/total/avg state: exact integer sum, then compensated REAL sum |
 
 ## Flow
 
@@ -238,8 +245,8 @@ Per-connection (not static): the last parsed `JsonDocument`
 - **SQLite divergences found by `ScalarFunctionDifferentialTests` and not yet
   fixed.** Malformed JSON gives NULL (SQLite: "malformed JSON"; it also
   accepts JSON5, which `System.Text.Json` rejects); date functions reject
-  Julian day numbers below 1,000,000 and years before 1; `sum`/`total`/`avg`
-  over reals add naively (SQLite uses Kahan-Babuska-Neumaier summation).
+  Julian day numbers below 1,000,000 and years before 1. Window frames
+  computed by the planner (not through `AggInverse`) still add naively.
 - `round` clamps digits to 0..30 (as SQLite does).
 - **Shared `Random`.** `BuiltinFunctions._rng` is a static `System.Random`
   used from any thread (`FnRandom`, `RandomBlob`); `System.Random` instances
