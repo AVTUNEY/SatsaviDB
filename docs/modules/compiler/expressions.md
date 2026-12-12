@@ -150,7 +150,8 @@ from SQLite.
 - `CompileContext.ResolveColumnFull` still returns `(0, 0, null)` when
   nothing matches. Top-level statements are checked first by `NameResolver`
   (binding.md), so this only matters for SQL that skips it: runtime
-  re-prepared subqueries and views.
+  re-prepared subqueries and views. `rowid`/`oid`/`_rowid_` that name no
+  real column resolve to the table's rowid first (`TryResolveRowidName`).
 - `Opcode.TableAgg` reads records directly, so its spec builders
   (`AggregatePlanner.TryBuildTableAggSpec`, `TryBuildInt64CountSpec`,
   `TryCompileSimpleTableAggregates`) decline columns with a missing-field

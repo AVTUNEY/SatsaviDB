@@ -387,12 +387,23 @@ internal static partial class DmlCompiler
         private void EmitDeleteCurrentRow(int rowidReg)
         {
             int oldBase = Context.AllocTemp(_columnCount);
-            for (int i = 0; i < _table.Columns.Count; i++)
-                ExprCompiler.EmitTableColumnRead(_b, InsertTableCursor, i, _table, oldBase + i);
             int oldRowid = Context.AllocTemp();
             _b.AddOp2(Opcode.SCopy, rowidReg, oldRowid);
+            EmitStoredRowRead(oldBase, oldRowid);
             EmitIndexWrites(Opcode.IdxDelete, oldBase, oldRowid);
-            _b.AddOp2(Opcode.Delete, InsertTableCursor, 0);
+            int delete = _b.AddOp2(Opcode.Delete, InsertTableCursor, 0);
+            _b.Vdbe.AOp[delete].P5 = VdbeOpFlags.DeleteWithoutChangeCount;
+        }
+
+        private void EmitStoredRowRead(int baseReg, int rowidReg)
+        {
+            for (int i = 0; i < _table.Columns.Count; i++)
+            {
+                if (i == _rowidAlias)
+                    _b.AddOp2(Opcode.SCopy, rowidReg, baseReg + i);
+                else
+                    ExprCompiler.EmitTableColumnRead(_b, InsertTableCursor, i, _table, baseReg + i);
+            }
         }
 
         private void EmitIndexWrites(Opcode opcode, int baseReg, int rowidReg)
@@ -413,8 +424,7 @@ internal static partial class DmlCompiler
 
             int updateBase = Context.AllocTemp(_columnCount);
             int updateRecord = Context.AllocTemp();
-            for (int i = 0; i < _table.Columns.Count; i++)
-                ExprCompiler.EmitTableColumnRead(_b, InsertTableCursor, i, _table, updateBase + i);
+            EmitStoredRowRead(updateBase, _existingRowidReg);
 
             var excludedCtx = new CompileContext(Context) { RowBaseReg = _baseReg, RowTable = _table, RowTableName = "excluded", RowRequiresQualifier = true };
             if (_ins.UpsertDoUpdateWhere != null)
@@ -428,6 +438,17 @@ internal static partial class DmlCompiler
             int valuesReg = Context.AllocTemp(sets.Count);
             for (int i = 0; i < sets.Count; i++)
                 ExprCompiler.Compile(sets[i].Val, valuesReg + i, excludedCtx);
+            int rowidSet = -1;
+            for (int i = 0; i < sets.Count; i++)
+            {
+                int column = _table.ColumnIndex(sets[i].Col);
+                if ((column >= 0 && column == _rowidAlias) || (column < 0 && IsRowidName(sets[i].Col)))
+                    rowidSet = i;
+            }
+
+            int updatedRowid = _existingRowidReg;
+            if (rowidSet >= 0)
+                updatedRowid = EmitUpsertNewRowid(valuesReg + rowidSet, rowDone);
             EmitIndexWrites(Opcode.IdxDelete, updateBase, _existingRowidReg);
             for (int i = 0; i < sets.Count; i++)
             {
@@ -436,11 +457,58 @@ internal static partial class DmlCompiler
                     _b.AddOp2(Opcode.SCopy, valuesReg + i, updateBase + column);
             }
 
+            if (_rowidAlias >= 0)
+                _b.AddOp2(Opcode.SCopy, updatedRowid, updateBase + _rowidAlias);
             _b.AddOp3(Opcode.MakeRecord, updateBase, _columnCount, updateRecord);
-            _b.AddOp3(Opcode.Insert, InsertTableCursor, updateRecord, _existingRowidReg);
-            EmitIndexWrites(Opcode.IdxInsert, updateBase, _existingRowidReg);
+            if (rowidSet >= 0)
+                EmitUpsertMove(updatedRowid, updateRecord);
+            else
+                EmitUpsertRewrite(updateRecord);
+            EmitIndexWrites(Opcode.IdxInsert, updateBase, updatedRowid);
             if (_ins.Returning is { Count: > 0 })
-                EmitReturningFromRegs(_ins.Returning, updateBase, _columnCount, _existingRowidReg, _table, Context, _b);
+                EmitReturningFromRegs(_ins.Returning, updateBase, _columnCount, updatedRowid, _table, Context, _b);
+        }
+
+        private int EmitUpsertNewRowid(int valueReg, int rowDone)
+        {
+            int newRowid = Context.AllocTemp();
+            int isInteger = _b.MakeLabel();
+            int noConflict = _b.MakeLabel();
+            _b.AddOp2(Opcode.SCopy, valueReg, newRowid);
+            int check = _b.AddOp2(Opcode.MustBeInt, newRowid, 0);
+            _b.AddOp2(Opcode.Goto, 0, isInteger);
+            _b.JumpHere(check);
+            _b.AddOp4Str(Opcode.Halt, (int)ResultCode.Mismatch, 0, 0, "datatype mismatch");
+            _b.ResolveLabel(isInteger);
+            _b.AddOp3(Opcode.Eq, newRowid, noConflict, _existingRowidReg);
+            _b.AddOp3(Opcode.NotExists, InsertTableCursor, noConflict, newRowid);
+            string keyName = _rowidAlias >= 0 ? _table.Columns[_rowidAlias].Name : "rowid";
+            int code = _rowidAlias >= 0 ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintRowId;
+            _b.AddOp4Str(Opcode.Halt, code, ConstraintAction.Abort, 0, $"UNIQUE constraint failed: {_ins.Table}.{keyName}");
+            _b.ResolveLabel(noConflict);
+            _b.AddOp3(Opcode.NotExists, InsertTableCursor, rowDone, _existingRowidReg);
+            return newRowid;
+        }
+
+        private void EmitUpsertMove(int newRowid, int record)
+        {
+            int inPlace = _b.MakeLabel();
+            int written = _b.MakeLabel();
+            _b.AddOp3(Opcode.Eq, newRowid, inPlace, _existingRowidReg);
+            int delete = _b.AddOp2(Opcode.Delete, InsertTableCursor, 0);
+            _b.Vdbe.AOp[delete].P5 = VdbeOpFlags.DeleteWithoutChangeCount;
+            int insert = _b.AddOp3(Opcode.Insert, InsertTableCursor, record, newRowid);
+            _b.Vdbe.AOp[insert].P5 = VdbeOpFlags.InsertKeepsLastRowid;
+            _b.AddOp2(Opcode.Goto, 0, written);
+            _b.ResolveLabel(inPlace);
+            EmitUpsertRewrite(record);
+            _b.ResolveLabel(written);
+        }
+
+        private void EmitUpsertRewrite(int record)
+        {
+            int insert = _b.AddOp3(Opcode.Insert, InsertTableCursor, record, _existingRowidReg);
+            _b.Vdbe.AOp[insert].P5 = VdbeOpFlags.InsertKeepsLastRowid;
         }
     }
 }

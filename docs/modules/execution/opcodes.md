@@ -5,7 +5,7 @@
 **Depends on / used by.** The compiler's code generators emit opcodes through `VdbeBuilder`; the executor consumes them.
 
 ## Instruction format
-`VdbeOp` (`Core/VdbeTypes.cs`): `Opcode`, `P1`, `P2`, `P3` (int), `P5` (ushort flags, for example `VdbeOpFlags.InsertUseCurrentPosition`, `NotExists*` cache flags), `P4Type` and `P4Union P4` (`I`, `I64`, `R`, `Z` string, `Blob`, `P` object spec, `Ai` int[], `PProgram`, `PKeyInfo`, `FuncCache`).
+`VdbeOp` (`Core/VdbeTypes.cs`): `Opcode`, `P1`, `P2`, `P3` (int), `P5` (ushort flags, for example `VdbeOpFlags.InsertUseCurrentPosition`, `InsertKeepsLastRowid` (UPDATE writes leave `last_insert_rowid()` alone), `DeleteWithoutChangeCount` (moved-row and REPLACE deletes), `NotExists*` cache flags), `P4Type` and `P4Union P4` (`I`, `I64`, `R`, `Z` string, `Blob`, `P` object spec, `Ai` int[], `PProgram`, `PKeyInfo`, `FuncCache`).
 Conventions follow SQLite loosely: `P2` is usually a jump target or destination register, `P1` a cursor or source register.
 `If` never jumps on NULL. `IfNot` jumps on NULL unless `P3 != 0`: WHERE/ON/HAVING code passes `P3 = 0` so UNKNOWN rejects the row; CHECK, partial-index and DDL callers pass `P3 = 1` so NULL falls through.
 

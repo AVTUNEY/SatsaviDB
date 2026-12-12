@@ -609,7 +609,7 @@ internal static class PersistentIndexStore
         return record;
     }
 
-    private static Mem[] DecodeRecord(ReadOnlySpan<byte> record)
+    internal static Mem[] DecodeRecord(ReadOnlySpan<byte> record)
     {
         int position = 0;
         if (!TryReadVarint(record, ref position, out uint headerLength) ||

@@ -46,6 +46,29 @@ internal partial class CompileContext
         return (0, 0, null);
     }
 
+    public bool TryResolveRowidName(string? tbl, string colName, out int cursor)
+    {
+        cursor = 0;
+        if (!string.Equals(colName, "rowid", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(colName, "oid", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(colName, "_rowid_", StringComparison.OrdinalIgnoreCase))
+            return false;
+        for (int n = 0; n < Tables.Count; n++)
+        {
+            var (alias, table, tableCursor) = Tables[ScopeOrderIndex(n)];
+            if (tbl != null &&
+                !(alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase)) &&
+                !string.Equals(table.Name, tbl, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (table.WithoutRowid)
+                return false;
+            cursor = tableCursor;
+            return true;
+        }
+
+        return false;
+    }
+
     public int InlineScopeDepth;
 
     private int ScopeOrderIndex(int n)
@@ -283,7 +306,11 @@ internal static partial class ExprCompiler
                         }
                     }
                     var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
-                    if (TryCompileColumnReadOverride(ctx, cursor, col, targetReg))
+                    if (colInfo == null && ctx.TryResolveRowidName(expr.TableName, expr.Name ?? "", out int rowidCursor))
+                    {
+                        b.AddOp2(Opcode.Rowid, rowidCursor, targetReg);
+                    }
+                    else if (TryCompileColumnReadOverride(ctx, cursor, col, targetReg))
                     {
                     }
                     else if (colInfo?.IsGenerated == true && !colInfo.IsStored && colInfo.GeneratedExpr != null)

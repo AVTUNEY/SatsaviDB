@@ -88,6 +88,7 @@ internal sealed partial class VdbeExecutor
             var errors = new StringBuilder(512);
             connection.AppendIndexIntegrityErrors(errors);
             AppendUniqueIndexErrors(schema, errors);
+            connection.AppendRowidAliasIntegrityErrors(errors);
             connection.AppendBTreeIntegrityErrors(errors);
             if (errors.Length > 0)
                 result = errors.ToString();

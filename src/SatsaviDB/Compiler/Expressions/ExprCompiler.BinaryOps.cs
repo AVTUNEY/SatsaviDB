@@ -441,6 +441,12 @@ internal static partial class ExprCompiler
         }
 
         var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
+        if (colInfo == null && ctx.TryResolveRowidName(expr.TableName, expr.Name ?? "", out _))
+        {
+            Compile(expr, targetReg, ctx);
+            return;
+        }
+
         if (columnRegs != null && columnRegs.TryGetValue((cursor, col), out int cachedReg))
         {
             ctx.Builder.AddOp2(Opcode.SCopy, cachedReg, targetReg);

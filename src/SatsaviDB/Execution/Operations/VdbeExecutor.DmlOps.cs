@@ -136,7 +136,8 @@ internal sealed partial class VdbeExecutor
             _v.NChange++;
             if (_v.Db is SatsaviConnection connIns)
             {
-                connIns.LastInsertRowid = rowid;
+                if ((op.P5 & VdbeOpFlags.InsertKeepsLastRowid) == 0)
+                    connIns.LastInsertRowid = rowid;
                 connIns.Changes++;
                 connIns.TotalChanges++;
             }
@@ -189,11 +190,14 @@ internal sealed partial class VdbeExecutor
                     if (_v.Db is SatsaviConnection rowidConn)
                         rowidConn.InvalidateRowidCache(cur.PgnoRoot);
                     ClearRowidExistsCaches(cur.PgnoRoot);
-                    _v.NChange++;
-                    if (_v.Db is SatsaviConnection connDel)
+                    if ((op.P5 & VdbeOpFlags.DeleteWithoutChangeCount) == 0)
                     {
-                        connDel.Changes++;
-                        connDel.TotalChanges++;
+                        _v.NChange++;
+                        if (_v.Db is SatsaviConnection connDel)
+                        {
+                            connDel.Changes++;
+                            connDel.TotalChanges++;
+                        }
                     }
                 }
                 else
