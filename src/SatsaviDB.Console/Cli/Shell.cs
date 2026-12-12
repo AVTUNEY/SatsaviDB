@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using SatsaviDB;
 
 namespace SatsaviDB.Cli;
@@ -574,6 +575,10 @@ public sealed class Shell : IDisposable
 
     private static readonly string[] DumpObjectOrder = ["index", "view", "trigger"];
 
+    private static readonly Regex VirtualTableDefinition = new(
+        @"^\s*CREATE\s+VIRTUAL\s+TABLE\b.*?\bUSING\s+(?<module>\w+)",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+
     private void DumpDatabase(string? tableName)
     {
         if (_conn == null) return;
@@ -582,8 +587,18 @@ public sealed class Shell : IDisposable
 
         string tableFilter = tableName != null ? $" AND tbl_name = {QuoteLiteral(tableName)}" : "";
 
-        foreach (var (table, sql) in ReadSchemaObjects("table", tableFilter))
+        List<(string Name, string Sql)> tables = ReadSchemaObjects("table", tableFilter);
+        var virtualTableContent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (table, sql) in tables)
         {
+            if (VirtualTableContentName(table, sql) is { } contentTable)
+                virtualTableContent.Add(contentTable);
+        }
+
+        foreach (var (table, sql) in tables)
+        {
+            if (virtualTableContent.Contains(table))
+                continue;
             wr.Write(sql);
             wr.WriteLine(";");
             DumpTableRows(wr, table);
@@ -600,6 +615,19 @@ public sealed class Shell : IDisposable
 
         wr.WriteLine("COMMIT;");
         MaybeCloseOnce();
+    }
+
+    private static string? VirtualTableContentName(string table, string sql)
+    {
+        Match definition = VirtualTableDefinition.Match(sql);
+        if (!definition.Success)
+            return null;
+        return definition.Groups["module"].Value.ToLowerInvariant() switch
+        {
+            "fts5" => table + "_content",
+            "rtree" or "rtree_i32" => table + "_rowid",
+            _ => null,
+        };
     }
 
     private List<(string Name, string Sql)> ReadSchemaObjects(string type, string tableFilter)
