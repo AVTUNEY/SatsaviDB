@@ -137,6 +137,7 @@ internal static partial class PhysicalPlanCompiler
         {
             Name = from.Alias ?? "__values",
             Schema = "main",
+            IsTransient = true,
         };
 
         for (int i = 0; i < columnCount; i++)

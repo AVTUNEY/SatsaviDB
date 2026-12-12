@@ -96,7 +96,6 @@ internal partial class CompileContext
     public int AllocTemp(int n = 1) => Builder.AllocReg(n);
 
     public Dictionary<string, (int cursor, TableInfo ti)> CteDefs = new(SqlIdentifier.Comparer);
-    public string CtePrefix = "";
     public List<CteDefinition>? VisibleCtes;
     public int RowBaseReg = -1;
     public int RowRowidReg = -1;
@@ -118,7 +117,6 @@ internal partial class CompileContext
         Tables = parent.Tables;
         InlineScopeDepth = parent.InlineScopeDepth;
         CteDefs = parent.CteDefs;
-        CtePrefix = parent.CtePrefix;
         VisibleCtes = parent.VisibleCtes;
         RowBaseReg = parent.RowBaseReg;
         RowRowidReg = parent.RowRowidReg;
@@ -295,6 +293,10 @@ internal static partial class ExprCompiler
                         ctx.TryResolveRowidCursor(expr.TableName, out int rowidCursor))
                     {
                         b.AddOp2(Opcode.Rowid, rowidCursor, targetReg);
+                    }
+                    else if (colInfo == null)
+                    {
+                        throw new SatsaviException($"no such column: {QualifiedColumnName(expr)}", ResultCode.Error);
                     }
                     else if (ctx.CachedColumns != null &&
                              ctx.CachedColumns.TryGetValue((cursor, col), out int cachedReg))
@@ -751,6 +753,9 @@ internal static partial class ExprCompiler
         b.Vdbe.AOp[likeAddr].P5 = (ushort)(expr.Negated ? 1 : 0);
         return true;
     }
+
+    private static string QualifiedColumnName(Expr column)
+        => column.TableName == null ? column.Name ?? "" : $"{column.TableName}.{column.Name}";
 
     private static bool TryGetSimpleAsciiLikePrefix(string pattern, out string prefix)
     {

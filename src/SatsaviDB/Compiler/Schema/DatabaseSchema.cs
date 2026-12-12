@@ -297,7 +297,7 @@ internal class DatabaseSchema
     }
 
     public IReadOnlyList<IndexInfo> IndexesForTable(TableInfo table)
-        => _indexesByTable.TryGetValue(KeyOf(table), out var list)
+        => !table.IsTransient && _indexesByTable.TryGetValue(KeyOf(table), out var list)
             ? list
             : Array.Empty<IndexInfo>();
 

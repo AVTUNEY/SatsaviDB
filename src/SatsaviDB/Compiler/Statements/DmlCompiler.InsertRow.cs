@@ -35,7 +35,7 @@ internal static partial class DmlCompiler
             _b = b;
             _schema = schema;
             Context = new CompileContext { Builder = b, Schema = schema };
-            Context.Tables.Add((ins.Table, table, InsertTableCursor));
+            Context.Tables.Add((ins.Alias ?? ins.Table, table, InsertTableCursor));
             Indexes = schema.IndexesForTable(table);
             _columnCount = Math.Max(table.Columns.Count, 1);
             _rowidAlias = RowidAliasColumn(table);

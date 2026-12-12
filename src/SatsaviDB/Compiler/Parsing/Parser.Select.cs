@@ -9,36 +9,46 @@ internal sealed partial class Parser
 {
     internal Select ParseSelect()
     {
-        if (_tok.TryConsume(TokenType.With))
+        if (!_tok.Check(TokenType.With))
+            return ParseCompoundSelect();
+
+        List<CteDefinition> ctes = ParseCommonTables();
+        Select select = ParseCompoundSelect();
+        select.Ctes = ctes;
+        return select;
+    }
+
+    private List<CteDefinition> ParseCommonTables()
+    {
+        _tok.Expect(TokenType.With);
+        _tok.TryConsume(TokenType.Recursive);
+        _sawCte = true;
+        var ctes = new List<CteDefinition>();
+        do
         {
-            _tok.TryConsume(TokenType.Recursive);
-            var ctes = new List<CteDefinition>();
-            do
+            var cte = new CteDefinition { Name = ExpectName() };
+            if (_tok.TryConsume(TokenType.LParen))
             {
-                var cte = new CteDefinition();
-                cte.Name = ExpectName();
-                if (_tok.TryConsume(TokenType.LParen))
-                {
-                    cte.ColumnNames = new List<string>();
-                    do { cte.ColumnNames.Add(ExpectName()); }
-                    while (_tok.TryConsume(TokenType.Comma));
-                    CheckColumnCount(cte.ColumnNames.Count);
-                    _tok.Expect(TokenType.RParen);
-                }
-                _tok.Expect(TokenType.As);
-                _tok.Expect(TokenType.LParen);
-                cte.Body = ParseCompoundSelect();
+                cte.ColumnNames = new List<string>();
+                do
+                    cte.ColumnNames.Add(ExpectName());
+                while (_tok.TryConsume(TokenType.Comma));
+                CheckColumnCount(cte.ColumnNames.Count);
                 _tok.Expect(TokenType.RParen);
-                ctes.Add(cte);
-            } while (_tok.TryConsume(TokenType.Comma));
-            var sel2 = ParseCompoundSelect();
-            sel2.Ctes = ctes;
-            return sel2;
+            }
+
+            _tok.Expect(TokenType.As);
+            if (_tok.TryConsume(TokenType.Not))
+                _tok.Expect(TokenType.Materialized);
+            else
+                _tok.TryConsume(TokenType.Materialized);
+            _tok.Expect(TokenType.LParen);
+            cte.Body = ParseSelect();
+            _tok.Expect(TokenType.RParen);
+            ctes.Add(cte);
         }
-
-        var sel = ParseCompoundSelect();
-
-        return sel;
+        while (_tok.TryConsume(TokenType.Comma));
+        return ctes;
     }
 
     private bool AtSelectStart()
@@ -268,28 +278,55 @@ internal sealed partial class Parser
     private List<FromItem> ParseFrom()
     {
         var items = new List<FromItem>(2);
-        items.Add(ParseFromItem());
+        AddFromItem(items, ParseFromItem());
         while (true)
         {
             var pk = _tok.Peek();
 
             if (_tok.TryConsume(TokenType.Comma))
             {
-                items.Add(ParseFromItem());
+                AddFromItem(items, ParseFromItem());
                 CheckColumnCount(items.Count);
                 continue;
             }
 
             if (IsJoinKeyword(pk.Type))
             {
-                var join = ParseFromItem(parseJoin: true);
-                items.Add(join);
+                AddFromItem(items, ParseFromItem(parseJoin: true));
                 CheckColumnCount(items.Count);
                 continue;
             }
             break;
         }
         return items;
+    }
+
+    private static void AddFromItem(List<FromItem> items, FromItem item)
+    {
+        if (item.JoinedItems is not { } joined)
+        {
+            items.Add(item);
+            return;
+        }
+
+        const JoinType nestingJoins = JoinType.Left | JoinType.Right | JoinType.Full | JoinType.Outer | JoinType.Natural;
+        bool mergesIntoOuterJoin = items.Count > 0 &&
+            (item.JoinUsing != null || (item.Join & nestingJoins) != 0 ||
+             joined.Exists(static inner => (inner.Join & nestingJoins) != 0 || inner.JoinUsing != null));
+        if (mergesIntoOuterJoin || item.Alias != null)
+            throw new SatsaviParseException("this form of parenthesized join is not supported; use a subquery instead");
+
+        if (items.Count > 0)
+            joined[0].Join = item.Join;
+        FromItem last = joined[^1];
+        if (item.JoinOn != null)
+        {
+            last.JoinOn = last.JoinOn == null ? item.JoinOn : Binary("AND", last.JoinOn, item.JoinOn);
+            if (last.Join == JoinType.None)
+                last.Join = JoinType.Inner;
+        }
+
+        items.AddRange(joined);
     }
 
     private bool IsJoinKeyword(TokenType t) =>
@@ -325,9 +362,14 @@ internal sealed partial class Parser
                     item.SubSelect = ParseCompoundSelect(SelectFromValues(rows));
                 _tok.Expect(TokenType.RParen);
             }
-            else
+            else if (_tok.Check(TokenType.Select) || _tok.Check(TokenType.With))
             {
                 item.SubSelect = ParseSelect();
+                _tok.Expect(TokenType.RParen);
+            }
+            else
+            {
+                item.JoinedItems = ParseFrom();
                 _tok.Expect(TokenType.RParen);
             }
         }

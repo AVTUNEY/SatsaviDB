@@ -112,7 +112,7 @@ public static class Renderer
             w.WriteLine(string.Join(sep, Enumerable.Range(0, n).Select(i => rdr.GetName(i))));
         while (rdr.Read())
             w.WriteLine(string.Join(sep, Enumerable.Range(0, n)
-                .Select(i => rdr.IsDBNull(i) ? nullValue : (rdr.GetValue(i)?.ToString() ?? nullValue))));
+                .Select(i => rdr.IsDBNull(i) ? nullValue : (DisplayText(rdr.GetValue(i)) ?? nullValue))));
     }
 
 
@@ -125,7 +125,7 @@ public static class Renderer
             w.WriteLine(string.Join(",", Enumerable.Range(0, n).Select(i => CsvQuote(rdr.GetName(i)))));
         while (rdr.Read())
             w.WriteLine(string.Join(",", Enumerable.Range(0, n)
-                .Select(i => rdr.IsDBNull(i) ? "" : CsvQuote(rdr.GetValue(i)?.ToString() ?? ""))));
+                .Select(i => rdr.IsDBNull(i) ? "" : CsvQuote(DisplayText(rdr.GetValue(i)) ?? ""))));
     }
 
 
@@ -165,7 +165,7 @@ public static class Renderer
                         case byte[] bv:
                             w.Write(JsonStr(Convert.ToBase64String(bv))); break;
                         default:
-                            w.Write(JsonStr(val?.ToString() ?? "")); break;
+                            w.Write(JsonStr(DisplayText(val) ?? "")); break;
                     }
                 }
             }
@@ -189,7 +189,7 @@ public static class Renderer
             firstRow = false;
             for (int i = 0; i < n; i++)
             {
-                string val = rdr.IsDBNull(i) ? nullValue : (rdr.GetValue(i)?.ToString() ?? nullValue);
+                string val = rdr.IsDBNull(i) ? nullValue : (DisplayText(rdr.GetValue(i)) ?? nullValue);
                 w.WriteLine($"{headers[i].PadLeft(pad)} = {val}");
             }
         }
@@ -207,7 +207,7 @@ public static class Renderer
         {
             var row = new string[n];
             for (int i = 0; i < n; i++)
-                row[i] = rdr.IsDBNull(i) ? nullValue : (rdr.GetValue(i)?.ToString() ?? nullValue);
+                row[i] = rdr.IsDBNull(i) ? nullValue : (DisplayText(rdr.GetValue(i)) ?? nullValue);
             rows.Add(row);
         }
         return rows;
@@ -262,5 +262,7 @@ public static class Renderer
         sb.Append('"');
         return sb.ToString();
     }
-}
 
+    private static string? DisplayText(object? value)
+        => value is byte[] blob ? System.Text.Encoding.UTF8.GetString(blob) : value?.ToString();
+}

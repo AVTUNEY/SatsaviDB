@@ -57,6 +57,10 @@ written; nothing rewrites the text before parsing.
 - `LIMIT a, b` means OFFSET a LIMIT b (`ParseLimitAndOffset`, SELECT, UPDATE,
   DELETE). `END [TRANSACTION]` is COMMIT.
 
+- WITH lists have one parser (`ParseCommonTables`): column lists, `[NOT] MATERIALIZED` (no effect) and nested WITH are
+  accepted everywhere. It sets `Statement.HasCtes`, which turns on CTE scoping (binding.md).
+- `FROM a JOIN (b JOIN c ON ...) ON ...` is flattened while parsing (`AddFromItem`).
+
 - Resource limits are checked while parsing: SQL length (`Parser` ctor,
   `MaxSqlLength`), nesting (`EnterParseDepth` against both `MaxParserDepth`
   and `MaxExprDepth`), column count (`CheckColumnCount`), function args
@@ -85,7 +89,8 @@ written; nothing rewrites the text before parsing.
 - `TRUE`/`FALSE` parse to integer literals 1/0; `CURRENT_DATE` etc. parse to
   zero-arg `Function` exprs; bare `rowid` parses to `ExprKind.Rowid`.
 - `IS [NOT] DISTINCT FROM` parses to binary `IS NOT` / `IS`.
-- A `CREATE VIEW` is parsed into `CreateTableStmt` with `IsView = true`.
+- A `CREATE VIEW` is parsed into `CreateTableStmt` with `IsView = true`. A column list
+  (`CREATE VIEW v(x, y)`) wraps the body in a CTE named `v columns` with those names.
 - `ParseAll` sets each statement's `OriginalSql` to its own source slice
   (trailing whitespace trimmed) when the caller has not set it, so DDL run
   from a multi-statement script stores its real text in the catalog.

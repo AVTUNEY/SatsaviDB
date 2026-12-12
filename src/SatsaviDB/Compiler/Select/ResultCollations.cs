@@ -25,10 +25,12 @@ internal static class ResultCollations
         if (select.Prior != null && Resolve(select.Prior, column, schema, ctes, depth) is { } inherited)
             return inherited;
 
-        List<ResultColumn> columns = PhysicalSelectCompiler.HasStarColumn(select.Columns)
-            ? PhysicalSelectCompiler.ExpandStarColumns(select, schema, ctes) ?? []
-            : select.Columns;
-        return column < columns.Count ? ExpressionCollation(columns[column].Expression, select, schema, ctes, depth) : null;
+        if (!DerivedTableColumns.TryLocateColumn(
+                select, column, schema, ctes, out Expr? expression, out FromItem? starSource, out int sourceColumn))
+            return null;
+        return starSource != null
+            ? SourceColumnCollation(starSource, sourceColumn, schema, ctes, depth) ?? Binary
+            : ExpressionCollation(expression, select, schema, ctes, depth);
     }
 
     private static string? ExpressionCollation(

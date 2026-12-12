@@ -1308,14 +1308,14 @@ public class QueryOptimizationTests : IDisposable
         var optimized = QueryOptimizer.Optimize(select);
 
         Assert.Null(optimized.Where);
-        Assert.Null(optimized.From[1].SubSelect);
-        Assert.Equal("orders", optimized.From[1].TableName);
-        Assert.NotNull(optimized.Having);
-        Assert.Contains("SUM(total)", StatementSerializer.ExprToSql(optimized.Having!), StringComparison.OrdinalIgnoreCase);
+        Select derived = Assert.IsType<Select>(optimized.From[1].SubSelect);
+        Assert.Equal("orders", derived.From[0].TableName);
+        Assert.NotNull(derived.Having);
+        Assert.Contains("SUM(total)", StatementSerializer.ExprToSql(derived.Having!), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public void QueryOptimizer_Flattens_Aggregate_Derived_Join()
+    public void QueryOptimizer_KeepsAggregateDerivedJoinsGrouped()
     {
         var sql = @"
             SELECT c.id, c.region, s.order_total
@@ -1329,11 +1329,11 @@ public class QueryOptimizationTests : IDisposable
         var optimized = QueryOptimizer.Optimize(select);
 
         Assert.Equal(2, optimized.From.Count);
-        Assert.Null(optimized.From[1].SubSelect);
-        Assert.Equal("orders", optimized.From[1].TableName);
-        Assert.NotNull(optimized.GroupBy);
-        Assert.NotNull(optimized.Having);
-        Assert.Contains("SUM(total)", StatementSerializer.ExprToSql(optimized.Having!), StringComparison.OrdinalIgnoreCase);
+        Assert.Null(optimized.GroupBy);
+        Assert.Null(optimized.Having);
+        Select derived = Assert.IsType<Select>(optimized.From[1].SubSelect);
+        Assert.Equal("orders", derived.From[0].TableName);
+        Assert.NotNull(derived.GroupBy);
     }
 
     [Fact]

@@ -30,7 +30,7 @@
    - Unknown table -> `SatsaviException("no such table: ...")`.
    - Derived table -> queued in `PendingSubSelects`. TVF -> `PendingTvfs`.
 2. `EmitSelect` jumps past the `Init`, emits `Transaction`, then `MaterializePhysicalCtes`, then `MaterializePhysicalSources`.
-3. Non-recursive CTE: `OpenEphemeral`, serialise the body with `StatementSerializer.SelectToSql` (prefixed with `WITH` and every earlier CTE so later CTEs can see them), emit `SubQueryEval cursor, sql`, then `RewriteCteSourceCursors` repoints every `CompileContext.Tables` entry whose table name or alias equals the CTE name.
+3. Non-recursive CTE: `OpenEphemeral`, serialise the body with `StatementSerializer.SelectToSql` with the earlier CTEs merged into its own list (`SqlReading`), emit `SubQueryEval cursor, sql`, then `RewriteCteSourceCursors` repoints every stub entry (transient, no columns) whose table name is the CTE name.
 4. Recursive CTE (`UNION ALL` or `UNION`, `Prior != null`, step FROM references the CTE): `CompileRecursiveCte` opens an ephemeral cursor for the CTE and compiles the step inline in the same program. The seed is also inlined when it is one plain scan of b-tree tables (`CanScanRecursiveSeedDirectly`); any other seed (several UNION branches, VALUES, aggregates, DISTINCT, ORDER BY/LIMIT, joins with ON, derived tables, other CTEs) runs through `SubQueryEval` into the CTE cursor (`EmitRecursiveSeedQuery`). `UNION` keeps a set of row keys (`EmitSkipKnownRow`) for the seed and every step. Each other source of the step is a nested loop (`RecursiveJoinLoop`, LEFT JOIN emits its NULL row); CTEs, views and subqueries are evaluated once into their own ephemeral cursor (`EmitOpenRecursiveTermSource`). Subqueries in the step see only the CTEs before this one (`EarlierCtes`): including the CTE itself recursed without end. RIGHT and FULL JOIN in the step are rejected.
 5. Derived tables and views: `SubQueryEval` with re-serialised SQL; derived tables get the SELECT's CTEs prepended (`ExprCompiler.MergeVisibleCtes`), views do not. At run time `VdbeExecutor.GetOrPrepareStatement` compiles that SQL through `SatsaviConnection.GetOrPrepareSubquery` (no plan cache) and keeps it per executor frame.
 6. TVFs inside joins are opened per outer row in the join loop (`TvfOpen` with freshly compiled args), see [joins.md](joins.md).
@@ -42,6 +42,9 @@ Before any of this, `QueryOptimizer` may already have inlined a single-use CTE o
 
 ## Invariants
 
+- CTE names are unique within a statement and never equal a catalog table: `SchemaQualifier.PrepareCommonTables` ([binding.md](../compiler/binding.md)) renames them first, so merging CTE lists cannot capture a name.
+- The columns of a source carry the affinity and collation of the expression behind them (`ResultAffinities`, `ResultCollations`), also through `*`, views, CTEs and nested subqueries (`DerivedTableColumns.TryLocateColumn`).
+- A column that cannot be resolved while compiling is an error (`no such column`). It used to read column 0 of cursor 0.
 - Every source contributes exactly one `(cursor, endLabel)` to `CursorMap`, in FROM order; join code indexes `sel.From[i]` and `cursorMap[i]` in parallel.
 - Derived tables, views and CTE bodies are compiled as separate statements from SQL text. Expression subqueries receive outer columns and parameters as bound variables (`CorrelatedSubqueryBinder`, [expressions.md](../compiler/expressions.md)) and see the SELECT's CTEs through `CompileContext.VisibleCtes`. The serialiser must round-trip every construct they contain.
 
@@ -51,7 +54,7 @@ None in this folder.
 
 ## Tests
 
-`Sql/SubqueryTests.cs`, `Compiler/QueryOptimizationTests.cs` (CTE inlining, recursive CTE), `Sql/WindowTests.cs` (recursive CTE inputs), `Sql/VirtualTableTests.cs`, `Sql/JsonStreamingCursorTests.cs`, `Sql/FtsIndexTests.cs`, `Compiler/PhysicalPlanCompilerTests.cs` (VALUES, TVF, constant derived tables).
+`Sql/DerivedTableShadowingDifferentialTests.cs`, `Sql/DerivedTableJoinDifferentialTests.cs`, `Sql/SubqueryTests.cs`, `Compiler/QueryOptimizationTests.cs` (CTE inlining, recursive CTE), `Sql/WindowTests.cs` (recursive CTE inputs), `Sql/VirtualTableTests.cs`, `Sql/JsonStreamingCursorTests.cs`, `Sql/FtsIndexTests.cs`, `Compiler/PhysicalPlanCompilerTests.cs` (VALUES, TVF, constant derived tables).
 
 ## How to change it
 

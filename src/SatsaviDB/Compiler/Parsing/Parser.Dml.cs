@@ -9,29 +9,7 @@ internal sealed partial class Parser
 {
     private Statement ParseWithPrefixed()
     {
-        _tok.Expect(TokenType.With);
-        _tok.TryConsume(TokenType.Recursive);
-        var ctes = new List<CteDefinition>();
-        do
-        {
-            var cte = new CteDefinition();
-            cte.Name = ExpectName();
-            if (_tok.TryConsume(TokenType.LParen))
-            {
-                cte.ColumnNames = new List<string>();
-                do { cte.ColumnNames.Add(ExpectName()); }
-                while (_tok.TryConsume(TokenType.Comma));
-                CheckColumnCount(cte.ColumnNames.Count);
-                _tok.Expect(TokenType.RParen);
-            }
-            _tok.Expect(TokenType.As);
-            if (_tok.TryConsume(TokenType.Not)) _tok.TryConsume(TokenType.Materialized);
-            else _tok.TryConsume(TokenType.Materialized);
-            _tok.Expect(TokenType.LParen);
-            cte.Body = ParseCompoundSelect();
-            _tok.Expect(TokenType.RParen);
-            ctes.Add(cte);
-        } while (_tok.TryConsume(TokenType.Comma));
+        List<CteDefinition> ctes = ParseCommonTables();
 
         if (_tok.Check(TokenType.Update))
         {
@@ -84,7 +62,7 @@ internal sealed partial class Parser
             stmt.Table = ExpectName();
         }
 
-        if (_tok.TryConsume(TokenType.As)) ExpectName();
+        if (_tok.TryConsume(TokenType.As)) stmt.Alias = ExpectName();
 
         if (_tok.TryConsume(TokenType.LParen))
         {
@@ -247,6 +225,8 @@ internal sealed partial class Parser
             stmt.Schema = stmt.Table;
             stmt.Table = ExpectName();
         }
+
+        if (_tok.TryConsume(TokenType.As)) stmt.Alias = ExpectName();
 
         if (_tok.TryConsume(TokenType.Where))
             stmt.Where = ParseExpr();

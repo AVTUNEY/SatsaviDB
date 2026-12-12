@@ -275,8 +275,11 @@ internal static partial class PhysicalSelectCompiler
                 var names = DerivedTableColumns.SourceColumns(item, schema, ctes);
                 if (names == null || sourceName == null)
                     return null;
+                List<string>? shared = qualifier == null ? DerivedTableColumns.SharedJoinColumns(select, item, schema, ctes) : null;
                 foreach (var name in names)
                 {
+                    if (shared != null && shared.Exists(candidate => SqlIdentifier.Equals(candidate, name)))
+                        continue;
                     columns.Add(new ResultColumn
                     {
                         Expression = new Expr { Kind = ExprKind.Column, TableName = sourceName, Name = name },

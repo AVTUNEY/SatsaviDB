@@ -95,6 +95,7 @@ internal sealed partial class NameResolver
     {
         FtsMatchTarget.RewriteTableFunctionCalls(select, _schema);
         var scope = new Scope(parent);
+        NameSourcesJoinedByColumn(select.From);
         foreach (FromItem item in select.From)
             scope.Sources.Add(BuildFromSource(item, scope, parent));
 
@@ -188,7 +189,9 @@ internal sealed partial class NameResolver
         if (item.IndexedBy != null && table != null &&
             !_schema.IndexesForTable(table).Any(index => SqlIdentifier.Equals(index.Name, item.IndexedBy)))
             Fail($"no such index: {item.IndexedBy}");
-        return TableSource(bindingName, table);
+        return table is { IsView: true }
+            ? new Source(bindingName, DerivedTableColumns.SourceColumns(item, _schema, null), hasRowid: true)
+            : TableSource(bindingName, table);
     }
 
     private static Source TableSource(string bindingName, TableInfo? table)
@@ -200,6 +203,17 @@ internal sealed partial class NameResolver
         foreach (ColumnInfo column in table.Columns)
             columns.Add(column.Name);
         return new Source(bindingName, columns, hasRowid: !table.WithoutRowid);
+    }
+
+    private static void NameSourcesJoinedByColumn(List<FromItem> from)
+    {
+        if (!from.Exists(static item => item.JoinUsing != null || (item.Join & JoinType.Natural) != 0))
+            return;
+        for (int i = 0; i < from.Count; i++)
+        {
+            if (from[i].Alias == null && from[i].TableName == null)
+                from[i].Alias = $"(subquery-{i + 1})";
+        }
     }
 
     private void RewriteJoinConstraints(List<FromItem> from, List<Source> sources)
@@ -402,7 +416,7 @@ internal sealed partial class NameResolver
     {
         Scope scope = WithCtes(insert.Ctes, root);
         TableInfo? table = _schema.FindTable(insert.Table, insert.Schema ?? "main");
-        Source target = TableSource(insert.Table, table);
+        Source target = TableSource(insert.Alias ?? insert.Table, table);
         if (table is { IsFts5: true })
             BindFtsInsertColumns(insert, table);
 
@@ -440,7 +454,7 @@ internal sealed partial class NameResolver
         }
 
         ResolveExpr(insert.UpsertConflictWhere, targetScope, allowAliases: false);
-        ResolveReturning(insert.Returning, targetScope);
+        ResolveReturning(insert.Returning, ReturningScope(scope, insert.Table, insert.Schema));
     }
 
     private void ResolveUpdate(UpdateStmt update, Scope? root)
@@ -476,20 +490,27 @@ internal sealed partial class NameResolver
     {
         Scope parent = WithCtes(delete.Ctes, root);
         var scope = new Scope(parent);
-        scope.Sources.Add(TableSource(delete.Table, _schema.FindTable(delete.Table, delete.Schema ?? "main")));
+        scope.Sources.Add(TableSource(delete.Alias ?? delete.Table, _schema.FindTable(delete.Table, delete.Schema ?? "main")));
         ResolveExpr(delete.Where, scope, allowAliases: false);
         if (delete.OrderBy != null)
         {
             foreach (OrderByItem item in delete.OrderBy)
                 ResolveExpr(item.Expr, scope, allowAliases: false);
         }
-        ResolveReturning(delete.Returning, scope);
+        ResolveReturning(delete.Returning, ReturningScope(parent, delete.Table, delete.Schema));
     }
 
     private void EnsureSetColumn(Source target, string column)
     {
         if (target.Columns != null && !target.HasColumn(column) && !(target.HasRowid && IsRowidAlias(column)))
             Fail($"no such column: {column}");
+    }
+
+    private Scope ReturningScope(Scope parent, string table, string? schema)
+    {
+        var scope = new Scope(parent);
+        scope.Sources.Add(TableSource(table, _schema.FindTable(table, schema ?? "main")));
+        return scope;
     }
 
     private void ResolveReturning(List<ResultColumn>? returning, Scope scope)

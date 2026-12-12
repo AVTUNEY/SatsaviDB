@@ -265,6 +265,68 @@ internal static class DerivedTableColumns
         return matched;
     }
 
+    internal static bool TryLocateColumn(
+        Select select,
+        int column,
+        DatabaseSchema schema,
+        IReadOnlyList<CteDefinition>? ctes,
+        out Expr? expression,
+        out FromItem? starSource,
+        out int sourceColumn)
+    {
+        expression = null;
+        starSource = null;
+        sourceColumn = -1;
+        int remaining = column;
+        foreach (ResultColumn result in select.Columns)
+        {
+            string? qualifier = StarQualifier(result, out bool isStar);
+            if (!isStar)
+            {
+                if (remaining-- > 0)
+                    continue;
+                expression = result.Expression;
+                return expression != null;
+            }
+
+            foreach (FromItem item in select.From)
+            {
+                if (qualifier != null && !SqlIdentifier.Equals(item.Alias ?? item.TableName ?? item.FuncName, qualifier))
+                    continue;
+                if (SourceColumns(item, schema, ctes) is not { } names)
+                    return false;
+                List<string>? shared = qualifier == null ? SharedJoinColumns(select, item, schema, ctes) : null;
+                for (int i = 0; i < names.Count; i++)
+                {
+                    if ((shared != null && Contains(shared, names[i])) || remaining-- > 0)
+                        continue;
+                    starSource = item;
+                    sourceColumn = i;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    internal static List<string>? SharedJoinColumns(
+        Select select, FromItem item, DatabaseSchema schema, IReadOnlyList<CteDefinition>? ctes)
+    {
+        if (item.JoinUsing != null || (item.Join & JoinType.Natural) == 0)
+            return item.JoinUsing;
+
+        int rightIndex = select.From.IndexOf(item);
+        var sources = new List<List<string>>(rightIndex + 1);
+        for (int i = 0; i <= rightIndex; i++)
+        {
+            if (SourceColumns(select.From[i], schema, ctes) is not { } columns)
+                return null;
+            sources.Add(columns);
+        }
+        return rightIndex == 0 ? null : SharedJoinColumns(item, sources, rightIndex);
+    }
+
     private static List<string>? SharedJoinColumns(FromItem item, List<List<string>> sources, int rightIndex)
     {
         if (item.JoinUsing != null)

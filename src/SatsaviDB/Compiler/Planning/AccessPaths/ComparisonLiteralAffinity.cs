@@ -155,11 +155,10 @@ internal static class ComparisonLiteralAffinity
     {
         string name = column.Name ?? "";
         ColumnInfo? found = null;
+        bool namesAlias = column.TableName != null && scope.Exists(source => SqlIdentifier.Equals(source.Alias, column.TableName));
         foreach (var (alias, table) in scope)
         {
-            if (column.TableName != null &&
-                !SqlIdentifier.Equals(alias, column.TableName) &&
-                !(table != null && SqlIdentifier.Equals(table.Name, column.TableName)))
+            if (column.TableName != null && !SqlIdentifier.Equals(namesAlias ? alias : table?.Name, column.TableName))
                 continue;
             if (table == null)
                 return null;

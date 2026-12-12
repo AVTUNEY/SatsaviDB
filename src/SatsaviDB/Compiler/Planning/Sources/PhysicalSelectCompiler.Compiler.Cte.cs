@@ -424,29 +424,27 @@ internal static partial class PhysicalSelectCompiler
     internal static void SetupDmlCtes(List<CteDefinition> ctes, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema, int cteCursorBase = 200)
     {
         var processedCtes = new List<CteDefinition>();
-        var prefixParts = new System.Collections.Generic.List<string>();
         for (int ci = 0; ci < ctes.Count; ci++)
         {
             var cte = ctes[ci];
             int cteCur = cteCursorBase + ci;
             b.AllocCursor(cteCur + 1);
             b.AddOp2(Opcode.OpenEphemeral, cteCur, 0);
-            var cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames);
-            MetadataCompiler.ApplyResultTypes(cteTi, cte.Body, schema, ctes);
-            string cteBodySql = StatementSerializer.SelectToSql(cte.Body);
-            if (processedCtes.Count > 0)
-            {
-                string prevPrefix = "WITH " + string.Join(", ", processedCtes.Select(StatementSerializer.CteToSql)) + " ";
-                cteBodySql = prevPrefix + cteBodySql;
-            }
-            b.AddOp4Str(Opcode.SubQueryEval, cteCur, 0, 0, cteBodySql);
-            ctx.CteDefs[cte.Name] = (cteCur, cteTi);
-            prefixParts.Add(StatementSerializer.CteToSql(cte));
+            var cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames, schema, ctes);
+            bool isRecursive = cte.Body.Prior != null && HasSelfRef(cte.Body.From, cte.Name);
+            string bodySql = SqlReading(cte.Body, processedCtes);
             processedCtes.Add(cte);
+            b.AddOp4Str(Opcode.SubQueryEval, cteCur, 0, 0, isRecursive ? SqlReading(SelectAllFrom(cte.Name), processedCtes) : bodySql);
+            ctx.CteDefs[cte.Name] = (cteCur, cteTi);
         }
-        if (prefixParts.Count > 0)
-            ctx.CtePrefix = "WITH " + string.Join(", ", prefixParts) + " ";
+        ctx.VisibleCtes = ctes;
     }
+
+    private static Select SelectAllFrom(string tableName) => new()
+    {
+        Columns = new List<ResultColumn> { new() { IsStar = true } },
+        From = new List<FromItem> { new() { TableName = tableName } },
+    };
 
     private static bool CanScanRecursiveSeedDirectly(Select seed, CompileContext ctx, DatabaseSchema schema)
     {
@@ -514,7 +512,7 @@ internal static partial class PhysicalSelectCompiler
             earlier.Add(definition);
         }
 
-        return earlier;
+        return ExprCompiler.MergeVisibleCtes(earlier, cte.Body.Ctes) ?? earlier;
     }
 
     private static string WithEarlierCtes(string sql, CteDefinition cte, CompileContext ctx)
@@ -522,8 +520,11 @@ internal static partial class PhysicalSelectCompiler
         List<CteDefinition> earlier = EarlierCtes(cte, ctx);
         return earlier.Count == 0
             ? sql
-            : "WITH " + string.Join(", ", earlier.ConvertAll(StatementSerializer.CteToSql)) + " " + sql;
+            : "WITH " + string.Join(", ", earlier.ConvertAll(StatementSerializer.CteToSql)) + " " + WithoutLeadingWith(sql);
     }
+
+    private static string WithoutLeadingWith(string sql)
+        => sql.StartsWith("WITH ", StringComparison.Ordinal) ? $"SELECT * FROM ({sql})" : sql;
 
     private static TableInfo EmitOpenRecursiveTermSource(
         FromItem item, CteDefinition cte, int cursor, CompileContext ctx, DatabaseSchema schema, VdbeBuilder b)
@@ -639,7 +640,7 @@ internal static partial class PhysicalSelectCompiler
         b.AllocCursor(cteCursor + 1);
         b.AddOp2(Opcode.OpenEphemeral, cteCursor, 0);
 
-        var cteTi = new TableInfo { Name = cte.Name, Schema = "main" };
+        var cteTi = new TableInfo { Name = cte.Name, Schema = "main", IsTransient = true };
         var seedCtx = new CompileContext { Builder = b, Schema = schema, VisibleCtes = EarlierCtes(cte, ctx) };
         bool scansSeedDirectly = CanScanRecursiveSeedDirectly(seedSel, ctx, schema);
 
@@ -731,7 +732,7 @@ internal static partial class PhysicalSelectCompiler
         EmitSkipKnownRow(distinctSetReg, seedBase, rowWidth, seedSkipL, seedCtx, b);
         int seedRecReg = seedCtx.AllocTemp();
         if (rowLimitReg >= 0)
-            b.AddOp3(Opcode.Ge, cteRowidReg, seedSkipL, rowLimitReg);
+            ExprCompiler.EmitRowidStop(b, Opcode.Ge, cteRowidReg, seedSkipL, rowLimitReg);
         b.AddOp2(Opcode.AddImm, cteRowidReg, 1);
         b.AddOp3(Opcode.MakeRecord, seedBase, Math.Max(nCteCols, 1), seedRecReg);
         b.AddOp3(Opcode.Insert, cteCursor, seedRecReg, cteRowidReg);
@@ -814,7 +815,7 @@ internal static partial class PhysicalSelectCompiler
         EmitSkipKnownRow(distinctSetReg, recBase, rowWidth, rowSkipL, recCtx, b);
         int recRecReg = recCtx.AllocTemp();
         if (rowLimitReg >= 0)
-            b.AddOp3(Opcode.Ge, cteRowidReg, loopEnd, rowLimitReg);
+            ExprCompiler.EmitRowidStop(b, Opcode.Ge, cteRowidReg, loopEnd, rowLimitReg);
         b.AddOp2(Opcode.AddImm, cteRowidReg, 1);
         b.AddOp3(Opcode.MakeRecord, recBase, Math.Max(nCteCols, 1), recRecReg);
         b.AddOp3(Opcode.Insert, cteCursor, recRecReg, cteRowidReg);

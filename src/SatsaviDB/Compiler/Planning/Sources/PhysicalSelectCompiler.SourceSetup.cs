@@ -38,7 +38,7 @@ internal static partial class PhysicalSelectCompiler
                 int vCursor = cursorCount++;
                 int nValCols = fromItem.ValuesList.Count > 0 ? fromItem.ValuesList[0].Count : 1;
                 var vColNames = fromItem.ValuesColumns;
-                var vTi = new TableInfo { Name = fromItem.Alias ?? "__values", Schema = "main" };
+                var vTi = new TableInfo { Name = fromItem.Alias ?? "__values", Schema = "main", IsTransient = true };
                 for (int ci = 0; ci < nValCols; ci++)
                     vTi.Columns.Add(new ColumnInfo
                     {
@@ -62,6 +62,7 @@ internal static partial class PhysicalSelectCompiler
                 if (!isCte && table != null && table.IsView && !string.IsNullOrEmpty(table.ViewSql))
                 {
                     var viewSelect = new Parser(table.ViewSql, pool).ParseSelect();
+                    SchemaQualifier.PrepareCommonTables(viewSelect, schema);
                     var subTi = MetadataCompiler.MakeSubSelectTableInfo(alias, viewSelect, null, schema);
                     ctx.Tables.Add((alias, subTi, cursor));
                     int endLabel = b.MakeLabel();

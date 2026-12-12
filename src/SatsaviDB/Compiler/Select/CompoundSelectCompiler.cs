@@ -621,7 +621,7 @@ internal static class CompoundSelectCompiler
             int upperReg = ctx.AllocTemp();
             EmitIntegerLiteral(b, upperReg, plan.RowidPlan.UpperValue.Value);
             var stopOp = plan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
-            b.AddOp3(stopOp, rowidReg, branchEnd, upperReg);
+            ExprCompiler.EmitRowidStop(b, stopOp, rowidReg, branchEnd, upperReg);
         }
 
         int emitReg;
@@ -996,7 +996,7 @@ internal static class CompoundSelectCompiler
             int upperReg = ctx.AllocTemp();
             EmitIntegerLiteral(b, upperReg, leftPlan.RowidPlan.UpperValue.Value);
             var stopOp = leftPlan.RowidPlan.UpperInclusive ? Opcode.Gt : Opcode.Ge;
-            b.AddOp3(stopOp, leftRowidReg, endLabel, upperReg);
+            ExprCompiler.EmitRowidStop(b, stopOp, leftRowidReg, endLabel, upperReg);
         }
 
         b.AddOp3(Opcode.FastColumn, leftCursor, leftPlan.OutputColumnIndex, keyReg);

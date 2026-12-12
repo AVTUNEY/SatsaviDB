@@ -24,6 +24,8 @@ internal static class SqlStatementCompiler
         bool caseSensitiveLike = false,
         bool reportNameErrors = true)
     {
+        if (stmt.HasCtes)
+            SchemaQualifier.PrepareCommonTables(stmt, schema);
         SchemaQualifier.ResolveSearchOrder(stmt, schema);
         NameResolver.Resolve(stmt, schema, reportNameErrors);
         var vdbe = new VdbeType { ZSql = stmt.GetType().Name };

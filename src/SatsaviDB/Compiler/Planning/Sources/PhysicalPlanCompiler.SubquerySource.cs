@@ -124,6 +124,7 @@ internal static partial class PhysicalPlanCompiler
         {
             Name = from.Alias ?? "__subquery",
             Schema = "main",
+            IsTransient = true,
         };
 
         for (int i = 0; i < source.Columns.Count; i++)
@@ -132,7 +133,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 Name = GetSubquerySourceColumnName(source.Columns[i], i),
                 Index = i,
-                ResultAffinity = MetadataCompiler.ResultColumnAffinity(from.SubSelect!, i, schema),
+                ResultAffinity = ResultAffinities.ColumnAffinity(from.SubSelect!, i, schema, null),
                 Collation = ResultCollations.ColumnCollation(from.SubSelect!, i, schema, null),
             });
         }

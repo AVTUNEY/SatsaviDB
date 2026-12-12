@@ -19,8 +19,7 @@ internal static partial class PhysicalSelectCompiler
         if (sel.Ctes == null)
             return;
 
-        if (ctx.CtePrefix.Length == 0)
-            ctx.VisibleCtes = sel.Ctes;
+        ctx.VisibleCtes = ExprCompiler.MergeVisibleCtes(ctx.VisibleCtes, sel.Ctes);
         var processedCteDefs = new List<CteDefinition>();
         foreach (var cte in sel.Ctes)
         {
@@ -39,31 +38,20 @@ internal static partial class PhysicalSelectCompiler
             b.AllocCursor(cteCursor + 1);
             b.AddOp2(Opcode.OpenEphemeral, cteCursor, 0);
 
-            var cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames);
-            MetadataCompiler.ApplyResultTypes(cteTi, cte.Body, schema, sel.Ctes);
-            string cteBodySql = StatementSerializer.SelectToSql(cte.Body);
-
-            if (processedCteDefs.Count > 0)
-            {
-                var withSb = new StringBuilder();
-                for (int i = 0; i < processedCteDefs.Count; i++)
-                {
-                    if (i > 0)
-                        withSb.Append(", ");
-
-                    withSb.Append(StatementSerializer.CteToSql(processedCteDefs[i]));
-                }
-
-                if (withSb.Length > 0)
-                    cteBodySql = "WITH " + withSb + " " + cteBodySql;
-            }
-
-            b.AddOp4Str(Opcode.SubQueryEval, cteCursor, 0, 0, cteBodySql);
+            var cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames, schema, sel.Ctes);
+            b.AddOp4Str(Opcode.SubQueryEval, cteCursor, 0, 0, SqlReading(cte.Body, processedCteDefs));
             ctx.CteDefs[cte.Name] = (cteCursor, cteTi);
 
             RewriteCteSourceCursors(cte.Name, cteTi, cteCursor, ctx, cursorMap);
             processedCteDefs.Add(cte);
         }
+    }
+
+    private static string SqlReading(Select body, List<CteDefinition> visibleCtes)
+    {
+        Select source = body.ShallowCopy();
+        source.Ctes = ExprCompiler.MergeVisibleCtes(visibleCtes, body.Ctes);
+        return StatementSerializer.SelectToSql(source);
     }
 
     private static long? RowsReadFromCte(Select select, CteDefinition cte)
@@ -97,11 +85,8 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < ctx.Tables.Count; i++)
         {
             var (alias, ti, oldCursor) = ctx.Tables[i];
-            if (!SqlIdentifier.Equals(ti.Name, cteName)
-                && !SqlIdentifier.Equals(alias, cteName))
-            {
+            if (!ti.IsTransient || ti.Columns.Count > 0 || !SqlIdentifier.Equals(ti.Name, cteName))
                 continue;
-            }
 
             ctx.Tables[i] = (alias, cteTi, cteCursor);
             for (int j = 0; j < cursorMap.Count; j++)

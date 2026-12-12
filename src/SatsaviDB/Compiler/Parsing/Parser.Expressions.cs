@@ -271,6 +271,8 @@ internal sealed partial class Parser
             var inner = ParseExpr();
             _tok.Expect(TokenType.As);
             string typeName = ExpectName();
+            while (!_tok.Check(TokenType.LParen) && !_tok.Check(TokenType.RParen))
+                typeName += " " + ExpectName();
             if (_tok.TryConsume(TokenType.LParen)) { while (!_tok.Check(TokenType.RParen)) _tok.Next(); _tok.Expect(TokenType.RParen); }
             _tok.Expect(TokenType.RParen);
             return new Expr { Kind = ExprKind.Cast, CastType = typeName, Args = new List<Expr> { inner } };
