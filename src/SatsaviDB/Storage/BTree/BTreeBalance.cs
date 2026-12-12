@@ -6,10 +6,11 @@ namespace SatsaviDB.Storage;
 
 internal sealed partial class BTree
 {
-    internal ResultCode BalanceAndInsert(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx, byte[]? newBlobKey)
+    internal ResultCode BalanceAndInsert(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx, byte[]? newBlobKey,
+        out bool inserted)
     {
+        inserted = true;
         var page = cur.PPage!;
-        var wasLeaf = page.Leaf;
 
         if (cur.IPage == 0)
         {
@@ -20,6 +21,12 @@ internal sealed partial class BTree
             int rootIdx = (newCellIdx >= page.NCell) ? page.NCell : newCellIdx;
             if (rootIdx > page.NCell) rootIdx = page.NCell;
             newCellIdx = (ushort)rootIdx;
+        }
+
+        if (page.Leaf && page.IntKey && !FitsAfterSplit(page, newCellLen, newCellIdx))
+        {
+            inserted = false;
+            return SplitAndInsert(cur, null, 0, newCellIdx, null);
         }
 
         return SplitAndInsert(cur, newCell, newCellLen, newCellIdx, newBlobKey);
@@ -79,7 +86,7 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
-    private ResultCode SplitAndInsert(BtCursor cur, byte[] newCell, int newCellLen, ushort newCellIdx, byte[]? newBlobKey)
+    private ResultCode SplitAndInsert(BtCursor cur, byte[]? newCell, int newCellLen, ushort newCellIdx, byte[]? newBlobKey)
     {
         Interlocked.Increment(ref Bt!.SplitCount);
         var page = cur.PPage!;
@@ -90,7 +97,7 @@ internal sealed partial class BTree
         var allCells = new List<BalanceCell>(page.NCell + 1);
         for (int i = 0; i <= page.NCell; i++)
         {
-            if (i == newCellIdx)
+            if (i == newCellIdx && newCell != null)
             {
                 var cellCopy = GC.AllocateUninitializedArray<byte>(newCellLen);
                 newCell.AsSpan(0, newCellLen).CopyTo(cellCopy);
@@ -123,8 +130,8 @@ internal sealed partial class BTree
             oldRightPtr = BinaryPrimitives.ReadUInt32BigEndian(page.Data!.AsSpan(page.HdrOffset + 8));
 
         int total = allCells.Count;
-        int splitAt = isLeaf
-            ? ChooseLeafSplit(allCells, newCellIdx, page.NCell)
+        int splitAt = newCell == null ? newCellIdx
+            : isLeaf ? ChooseLeafSplit(allCells, newCellIdx, page.NCell)
             : total / 2;
         if (splitAt < 1) splitAt = 1;
         if (splitAt >= total) splitAt = total - 1;
@@ -294,9 +301,7 @@ internal sealed partial class BTree
 
         var oldFlags = page.Flags;
         int total = allCells.Count;
-        int splitAt = total / 2;
-        if (splitAt < 1) splitAt = 1;
-        if (splitAt >= total) splitAt = total - 1;
+        int splitAt = ChooseInteriorSplit(allCells);
 
         var promotedDivider = allCells[splitAt];
         uint promotedRightChild = BinaryPrimitives.ReadUInt32BigEndian(promotedDivider.Cell.AsSpan(0, 4));
@@ -494,6 +499,50 @@ internal sealed partial class BTree
     internal void ConvertToEmptyLeaf(MemPage page, PageTypeFlags leafFlags)
         => InitPage(page, (byte)(leafFlags | PageTypeFlags.Leaf));
 
+    private static int ChooseInteriorSplit(List<BalanceCell> cells)
+    {
+        long totalBytes = 0;
+        foreach (BalanceCell cell in cells)
+            totalBytes += cell.Cell.Length + 2L;
+
+        long leftBytes = 0;
+        long smallest = long.MaxValue;
+        int best = Math.Min(cells.Count / 2, cells.Count - 1);
+        for (int i = 0; i < cells.Count; i++)
+        {
+            long promoted = cells[i].Cell.Length + 2L;
+            long larger = Math.Max(leftBytes, totalBytes - leftBytes - promoted);
+            if (i > 0 && larger <= smallest)
+            {
+                smallest = larger;
+                best = i;
+            }
+            leftBytes += promoted;
+        }
+        return best;
+    }
+
+    private bool FitsAfterSplit(MemPage page, int newCellLength, int newCellIndex)
+    {
+        if (newCellIndex == 0 || newCellIndex >= page.NCell)
+            return true;
+
+        int capacity = (int)Bt!.UsableSize - 8;
+        int before = 0;
+        int after = 0;
+        for (int i = 0; i < page.NCell; i++)
+        {
+            int size = ParseCell(page, GetCellOffsetStatic(page, i)).NSize + 2;
+            if (i < newCellIndex)
+                before += size;
+            else
+                after += size;
+        }
+
+        int inserted = newCellLength + 2;
+        return before + inserted <= capacity || after + inserted <= capacity;
+    }
+
     private static int ChooseLeafSplit(List<BalanceCell> cells, ushort insertedAt,
         ushort previousCellCount)
     {
@@ -587,8 +636,8 @@ internal sealed partial class BTree
     }
 
     internal ResultCode BalanceAndInsertPub(BtCursor cur, byte[] newCell, int newCellLen,
-        ushort newCellIdx, byte[]? newBlobKey)
-        => BalanceAndInsert(cur, newCell, newCellLen, newCellIdx, newBlobKey);
+        ushort newCellIdx, byte[]? newBlobKey, out bool inserted)
+        => BalanceAndInsert(cur, newCell, newCellLen, newCellIdx, newBlobKey, out inserted);
 
     private static int VarIntLen(ulong v)
     {
