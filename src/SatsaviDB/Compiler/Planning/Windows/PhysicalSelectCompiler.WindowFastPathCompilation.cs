@@ -436,6 +436,7 @@ internal static partial class PhysicalSelectCompiler
         {
             foreach (var index in schema.IndexesForTable(table))
             {
+                if (index.HasCollatedKeyColumns) continue;
                 if (index.WhereExpr != null)
                     continue;
                 if (TryUseIndexForSingleColumnOrder(index, orderBy, withTies: false, distinct: false, out reverseIndexScan))
@@ -685,6 +686,7 @@ internal static partial class PhysicalSelectCompiler
         IndexInfo? orderIndex = null;
         foreach (var index in schema.IndexesForTable(table))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr != null)
                 continue;
             if (TryUseIndexForPartitionedWindowOrder(index, partitionBy, orderBy))
@@ -896,6 +898,7 @@ internal static partial class PhysicalSelectCompiler
         bool reverseIndexScan = false;
         foreach (var index in schema.IndexesForTable(table))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr != null)
                 continue;
             if (TryUseIndexForSingleColumnOrder(index, orderBy, withTies: false, distinct: false, out reverseIndexScan))

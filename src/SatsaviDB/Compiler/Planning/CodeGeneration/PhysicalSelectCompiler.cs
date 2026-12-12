@@ -177,7 +177,7 @@ internal static partial class PhysicalSelectCompiler
                 var qplan = singleTablePlan
                     ?? logicalExecutionAccessPath
                     ?? selectPlan.SingleTableAccessPath
-                    ?? SelectQueryPlan(terms, tAlias ?? tInfo.Name, tInfo, schema, caseSensitiveLike);
+                    ?? SelectQueryPlan(terms, tAlias ?? tInfo.Name, tInfo, schema, caseSensitiveLike, sel.Where);
                 MarkUntrackedResidualIfNeeded(sel.Where, qplan);
                 var indexCodegen = new PhysicalSelectCodegenContext(
                     sel,

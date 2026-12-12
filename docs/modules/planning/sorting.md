@@ -2,7 +2,7 @@
 
 **Purpose.** Decides whether ORDER BY needs a sorter or can be satisfied by scan order (rowid order, an index in forward or reverse direction, IN values streamed in sorted order), and emits sorter setup, top-K pruning and sorter drains.
 
-**Folder / namespace.** `src/SatsaviDB/Compiler/Planning/Sorting/`, namespace `SatsaviDB.Compiler`.
+**Folder / namespace.** `src/SatsaviDB/Compiler/Planning/Sorting/`, namespace `SatsaviDB.Compiler`. `PhysicalSelectCompiler.OrderAccessPlanning.cs` holds the specialised order helpers for SELECT shapes the generic node emitter does not handle (`TryUseIndexForSingleColumnOrder`, `TryUseIndexForEqualityPrefixOrder`, `TryOrderLiteralInValuesForIndexOrder`, `LiteralExprComparer`).
 
 **Depends on / used by.** Tier 1 emitters (`PhysicalPlanCompiler.*`) and tier 2 `EmitSelect`, aggregate and window code. Runtime: `SorterOpen`, `SorterInsert`, `SorterCheck`, `SorterCheckColumnProduct`, `Vdbe.SortMetadata` (`Compiler/Schema/SortMetadata.cs`). In tier 1 the decision to sort is made earlier, by `LogicalPhysicalPlanBuilder.BuildSort` (Compiler/Logical), which omits the `Sort` node when the child's `ProvidedOrdering` satisfies ORDER BY.
 
@@ -38,7 +38,7 @@
 ## Invariants
 
 - A sorter is keyed `[ORDER BY values..., result columns...]`; drains copy the tail into the result row.
-- Index order is trusted to equal SQL order. Nothing checks collation, `NullsLast`, or that the scan covers a single contiguous index range before skipping the sorter (see issues).
+- Index order is trusted to equal SQL order. Collation is covered by construction: a plain index column always has the collation of the column it indexes, and an ORDER BY term with an explicit `COLLATE` never matches an index (ADR-0023). Nothing checks `NullsLast`, or that the scan covers a single contiguous index range before skipping the sorter (see issues).
 - Tier 1 (`LogicalPhysicalPlanBuilder.AddIndexProperties`) reports the index order, with each column's `Descending` flag, only for scans that read the index in key order: seeks and ranges, and multi-point scans whose values are sorted literals on an all-ascending index. LIKE-prefix scans (one range per case variant) report no order. `IndexOrderingSatisfies` rejects descending index columns.
 - `TryFindSingleTableOrderIndex` sets `MatchingCompositeIndex` only when the query has no WHERE: `EmitPhysicalOrderedResultDrain` re-reads the whole index and never evaluates WHERE (the generic loop inserts nothing into the sorter for this case).
 - `TryOrderLiteralInValuesForIndexOrder` accepts `ORDER BY col, rowid` only for one-column indexes; in a composite index the rows of one IN value are ordered by the next index column, not by rowid.

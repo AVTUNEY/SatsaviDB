@@ -28,7 +28,7 @@ The `-shm` file is little-endian.
 | 32 | 4 | Freelist head page | 0 | See freelist |
 | 36 | 4 | Freelist page count | 0 | Meta index 0 |
 | 40 | 4 | Schema cookie | 0 | Meta index 1 (`BTree.GetMeta(idx)` reads `36 + idx*4`) |
-| 44 | 4 | Schema format | 4 | Must be 1..`FileFormatVersion.Current` (6); else `Corrupt` on open, `NotADb` in `Inspect`. Meta index 2; raised to 5 by the first trigger or virtual-table row, to 6 by the first rowid-rule row (see below) |
+| 44 | 4 | Schema format | 4 | Must be 1..`FileFormatVersion.Current` (7); else `Corrupt` on open, `NotADb` in `Inspect`. Meta index 2; raised to 5 by the first trigger or virtual-table row, to 6 by the first rowid-rule row, to 7 by the first collated index or full rebuild (see below) |
 | 48 | 4 | Default cache size | 0 | Meta index 3 |
 | 52 | 4 | Largest root page | 0 | Meta index 4; no writer found |
 | 56 | 4 | Text encoding | 1 (UTF-8) | Meta index 5 |
@@ -102,10 +102,10 @@ pops the head when the count is non-zero, validates the head and next
 pointers against `NPage` (else `Corrupt`), and otherwise appends a new page at
 `NPage + 1`. There is no automatic truncation of trailing free pages.
 
-## Schema formats 4, 5 and 6
+## Schema formats 4 to 7
 
 `FileFormatVersion.Baseline = 4` is written by `InitDatabasePage`;
-`FileFormatVersion.Current = IntegerPrimaryKeyRowidRule = 6`. Format 5 is format 4
+`FileFormatVersion.Current = CollatedIndexOrder = 7`. Format 5 is format 4
 plus `trigger` rows and `CREATE VIRTUAL TABLE` rows in the catalog; format 6 adds
 `satsavi_rowid_rule` rows (the table uses SQLite's `INTEGER PRIMARY KEY` alias
 rule). No byte is reinterpreted. `CatalogWriter.InsertRow` raises the header to the
@@ -115,6 +115,15 @@ newer format instead of ignoring the rows
 ([ADR-0016](../../adr/0016-schema-format-5-for-trigger-and-virtual-table-rows.md),
 [ADR-0022](../../adr/0022-int-primary-key-rowid-alias.md);
 `SchemaFormatUpgradeTests`, `RowidAliasRuleTests`).
+
+Format 7 changes how index b-tree bytes are ordered, not the record encoding: every index of a format-7 file
+is sorted by the collation of each key column and compares integers with reals exactly (index key order 2,
+[indexes.md](indexes.md#ordering)). Formats 1-6 keep the legacy order (BINARY text, numbers as doubles). A file
+is raised to 7 only by the statement that first needs the new order (a collated `CREATE INDEX`, a `CREATE TABLE`
+with a collated UNIQUE/PRIMARY KEY column, a full `REINDEX`, `VACUUM`), which rebuilds every index of that file
+and writes the header in the same transaction ([ADR-0023](../../adr/0023-collated-and-exact-index-key-order.md);
+`IndexKeyOrderUpgradeTests`, `IndexKeyOrderUpgradeCrashTests`). Builds whose `Current` is below 7 refuse it.
+
 Records inside cells use serial-type headers produced by `VdbeMem.SerialType`
 / `SerialPut` (owned by the execution layer; see the execution docs). Index
 records are described in [indexes.md](indexes.md).
@@ -199,8 +208,8 @@ an immutable fixture under `tests/SatsaviDB.Tests/Fixtures/<release>/`
 
 ## Known issues and risks
 
-- No fixture pins schema formats 5 or 6 yet: the only fixture is `v1.0/basic.satsavi`
+- No fixture pins schema formats 5, 6 or 7 yet: the only fixture is `v1.0/basic.satsavi`
   (format 4). The next release fixture must include a trigger, an FTS5 table and an
-  `INT PRIMARY KEY` table.
+  `INT PRIMARY KEY` table, plus a collated UNIQUE index and integer/real keys near 2^53 (format 7).
 - The WAL header checksum is written but not verified by
   `Wal.RecoverFromExistingWal`.

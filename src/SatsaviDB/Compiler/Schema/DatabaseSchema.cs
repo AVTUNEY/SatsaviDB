@@ -13,6 +13,7 @@ internal class DatabaseSchema
         new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<TriggerInfo>> _triggersByTable =
         new(StringComparer.OrdinalIgnoreCase);
+    private IndexKeyOrder _mainIndexKeyOrder = IndexKeyOrder.Legacy;
 
     public int SchemaVersion { get; private set; }
     public bool ForeignKeysEnabled { get; set; }
@@ -35,6 +36,7 @@ internal class DatabaseSchema
         public string MainFile = "";
         public readonly List<string> Names = new();
         public readonly List<string> Files = new();
+        public Dictionary<string, IndexKeyOrder>? IndexKeyOrders;
     }
 
     private DatabaseList? _databases;
@@ -219,6 +221,26 @@ internal class DatabaseSchema
         StatisticsVersion++;
     }
 
+    public IndexKeyOrder IndexKeyOrderOf(string? schema)
+    {
+        if (IsMainSchema(schema))
+            return _mainIndexKeyOrder;
+        return _databases?.IndexKeyOrders != null && _databases.IndexKeyOrders.TryGetValue(schema!, out var order)
+            ? order
+            : IndexKeyOrder.Legacy;
+    }
+
+    internal void SetIndexKeyOrder(string? schema, IndexKeyOrder order)
+    {
+        if (IsMainSchema(schema))
+        {
+            _mainIndexKeyOrder = order;
+            return;
+        }
+        var databases = _databases ??= new DatabaseList();
+        (databases.IndexKeyOrders ??= new Dictionary<string, IndexKeyOrder>(StringComparer.OrdinalIgnoreCase))[schema!] = order;
+    }
+
     public void AddIndex(IndexInfo idx)
     {
         _indexes[idx.Name] = idx;
@@ -306,7 +328,7 @@ internal class DatabaseSchema
             for (int i = 1; i < idx.Entries.Count; i++)
             {
                 var current = idx.Entries[i].Keys;
-                if (IndexInfo.CompareKeys(previous, current, prefix) != 0)
+                if (idx.CompareKeys(previous, current, prefix) != 0)
                 {
                     distinct++;
                     previous = current;

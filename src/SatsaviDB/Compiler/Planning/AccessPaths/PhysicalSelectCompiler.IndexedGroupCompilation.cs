@@ -80,6 +80,7 @@ internal static partial class PhysicalSelectCompiler
         int sumIndexColumn = -1;
         foreach (var candidate in schema.IndexesForTable(table))
         {
+            if (candidate.HasCollatedKeyColumns) continue;
             if (candidate.WhereExpr != null ||
                 candidate.Columns.Count == 0 ||
                 (candidate.ColumnExprs.Count > 0 && candidate.ColumnExprs[0] != null))

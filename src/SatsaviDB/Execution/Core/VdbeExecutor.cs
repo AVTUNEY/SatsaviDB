@@ -1106,7 +1106,7 @@ internal sealed partial class VdbeExecutor
                         for (int i = 1; i <= entries.Count; i++)
                         {
                             bool groupEnded = i == entries.Count ||
-                                IndexInfo.CompareFirstKey(entries[groupStart].Keys, in entries[i].Keys[0]) != 0;
+                                index.CompareFirstKey(entries[groupStart].Keys, in entries[i].Keys[0]) != 0;
                             if (!groupEnded)
                                 continue;
 
@@ -1139,7 +1139,7 @@ internal sealed partial class VdbeExecutor
                         for (int i = 1; i <= entries.Count; i++)
                         {
                             bool groupEnded = i == entries.Count ||
-                                IndexInfo.CompareFirstKey(entries[groupStart].Keys, in entries[i].Keys[0]) != 0;
+                                index.CompareFirstKey(entries[groupStart].Keys, in entries[i].Keys[0]) != 0;
                             if (!groupEnded)
                                 continue;
 
@@ -1473,6 +1473,13 @@ internal sealed partial class VdbeExecutor
 
                 case Opcode.IncrVacuum:
                     ExecuteIncrementalVacuumMarker(in op);
+                    break;
+
+                case Opcode.UpgradeIndexKeyOrder:
+                    if (!ExecuteUpgradeIndexKeyOrder(in op, out bool skipIndexKeyOrderUpgrade))
+                        return StepResult.Error;
+                    if (skipIndexKeyOrderUpgrade)
+                        nextPc = op.P2;
                     break;
 
                 case Opcode.Vacuum:

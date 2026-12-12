@@ -264,7 +264,7 @@ internal sealed partial class VdbeExecutor
                     if (chkPos < cur.IndexData.Entries.Count)
                     {
                         var existing = cur.IndexData.Entries[chkPos];
-                        if (SatsaviDB.Compiler.IndexInfo.CompareKeys(existing.Keys, keys, nCols) == 0
+                        if (cur.IndexData.CompareKeys(existing.Keys, keys, nCols) == 0
                             && existing.Rowid != rowid)
                             throw UniqueConstraintFailure(cur.IndexData);
                     }
@@ -307,7 +307,7 @@ internal sealed partial class VdbeExecutor
     {
         for (int i = 0; i < index.ColumnExprs.Count; i++)
         {
-            if (index.ColumnExprs[i] != null)
+            if (index.ColumnExprs[i] is { Kind: not ExprKind.Column })
                 return $"UNIQUE constraint failed: index '{index.Name}'";
         }
 
@@ -316,7 +316,10 @@ internal sealed partial class VdbeExecutor
         {
             if (i > 0)
                 columns.Append(", ");
-            columns.Append(index.TableName).Append('.').Append(index.Columns[i]);
+            string column = i < index.ColumnExprs.Count && index.ColumnExprs[i] is { } collated
+                ? collated.Name ?? ""
+                : index.Columns[i];
+            columns.Append(index.TableName).Append('.').Append(column);
         }
 
         return columns.ToString();

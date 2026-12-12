@@ -58,14 +58,24 @@ internal static partial class DdlCompiler
             var ti = SchemaObjectFactory.CreateTable(ct, schema, sqlText, rowidRule);
             if (ct.OriginalSql != null)
                 SchemaObjectFactory.UseCheckNamesFromSource(ti, sqlText);
-            var autoIndexes = SchemaObjectFactory.CreateAutoIndexes(ct, ti, requireColumns: true);
+            var autoIndexes = SchemaObjectFactory.CreateAutoIndexes(
+                ct, ti, requireColumns: true, schema.IndexKeyOrderOf(targetSchema));
             AutoincrementSequence.ValidateDefinition(ti);
+            bool upgradesKeyOrder = IndexKeyOrderUpgrade.IsPending(schema, targetSchema) &&
+                autoIndexes.Exists(static index => index.RequiresCollatedOrder);
+            if (upgradesKeyOrder)
+            {
+                foreach (var autoIndex in autoIndexes)
+                    IndexKeyOrderUpgrade.AdoptForNewIndex(autoIndex, ti);
+            }
 
             if (ti.Autoincrement && isNonMainSchema)
                 throw new SatsaviException("AUTOINCREMENT is not supported on attached databases");
             schema.AddTable(ti);
             foreach (var autoIndex in autoIndexes)
                 schema.AddIndex(autoIndex);
+            if (upgradesKeyOrder)
+                IndexKeyOrderUpgrade.Emit(b, schema, targetSchema);
 
             int rootReg = 0;
             if (!ct.IsView)
@@ -209,12 +219,17 @@ internal static partial class DdlCompiler
             Unique = ci.Unique,
         };
         idx.AssignName(targetSchema, ci.Index);
+        idx.UseKeyOrder(schema.IndexKeyOrderOf(targetSchema));
 
         foreach (var ic in ci.Columns)
         {
             if (!idx.TryAddIndexedColumn(table, ic))
                 throw new SatsaviDB.SatsaviException($"no such column: {ic.Expr?.Name}", ResultCode.Error);
         }
+
+        bool upgradesKeyOrder = IndexKeyOrderUpgrade.IsPending(schema, targetSchema) && idx.RequiresCollatedOrder;
+        if (upgradesKeyOrder)
+            IndexKeyOrderUpgrade.AdoptForNewIndex(idx, table);
 
         idx.WhereExpr = ci.Where;
         string idxSql = SchemaSqlRewriter.CatalogStatementText(ci.OriginalSql ?? ReconstructCreateIndexSql(ci));
@@ -223,6 +238,8 @@ internal static partial class DdlCompiler
         int initAddr = b.AddOp1(Opcode.Init, 0);
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
+        if (upgradesKeyOrder)
+            IndexKeyOrderUpgrade.Emit(b, schema, targetSchema);
 
         int indexRootReg = b.AllocReg(1);
         b.AddOp4Str(Opcode.CreateBtree, 0, indexRootReg, 1, idx.Name);

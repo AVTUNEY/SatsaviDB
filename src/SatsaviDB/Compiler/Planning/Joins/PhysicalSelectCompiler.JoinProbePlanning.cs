@@ -130,6 +130,7 @@ internal static partial class PhysicalSelectCompiler
 
         foreach (var idx in schema.IndexesForTable(innerTable))
         {
+            if (idx.HasCollatedKeyColumns) continue;
             if (idx.Columns.Count == 0) continue;
             if (idx.WhereExpr != null) continue;
             if (idx.ColumnExprs.Count > 0 && idx.ColumnExprs[0] != null) continue;

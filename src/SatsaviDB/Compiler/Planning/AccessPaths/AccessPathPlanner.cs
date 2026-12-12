@@ -13,7 +13,8 @@ internal static class AccessPathPlanner
         string alias,
         TableInfo table,
         DatabaseSchema schema,
-        bool caseSensitiveLike = false)
+        bool caseSensitiveLike = false,
+        List<WhereTerm>? exactKeyTerms = null)
     {
         var plan = new QueryPlan();
         plan.RemainingTerms.AddRange(terms);
@@ -79,7 +80,10 @@ internal static class AccessPathPlanner
             if (!IndexUsability.IsPartialPredicateImplied(idx, terms, alias))
                 continue;
 
-            if (TryBuildCompositeIndexPlan(idx, indexTerms, alias, plan, out var compositePlan))
+            var candidateTerms = idx.UsesCollatedOrder && exactKeyTerms is { Count: > 0 }
+                ? WithExactKeyTerms(indexTerms, exactKeyTerms, table)
+                : indexTerms;
+            if (TryBuildCompositeIndexPlan(idx, candidateTerms, alias, plan, out var compositePlan))
             {
                 int cost = ScoreIndexPlan(compositePlan, idx);
                 if (cost < bestIndexCost)
@@ -89,7 +93,7 @@ internal static class AccessPathPlanner
                 }
             }
 
-            if (TryBuildSingleColumnIndexPlan(idx, indexTerms, alias, plan, caseSensitiveLike, out var singlePlan))
+            if (TryBuildSingleColumnIndexPlan(idx, candidateTerms, alias, plan, caseSensitiveLike, out var singlePlan))
             {
                 int cost = ScoreIndexPlan(singlePlan, idx);
                 if (cost < bestIndexCost)
@@ -101,6 +105,14 @@ internal static class AccessPathPlanner
         }
 
         return bestIndexPlan ?? plan;
+    }
+
+    private static List<WhereTerm> WithExactKeyTerms(List<WhereTerm> terms, List<WhereTerm> exactKeyTerms, TableInfo table)
+    {
+        var combined = new List<WhereTerm>(terms.Count + exactKeyTerms.Count);
+        combined.AddRange(terms);
+        combined.AddRange(WithoutNonTextLikePrefixTerms(exactKeyTerms, table));
+        return combined;
     }
 
     private static List<WhereTerm> WithoutNonTextLikePrefixTerms(List<WhereTerm> terms, TableInfo table)
@@ -133,6 +145,9 @@ internal static class AccessPathPlanner
         string firstCol = idx.Columns[0];
         var firstExpr = idx.ColumnExprs.Count > 0 ? idx.ColumnExprs[0] : null;
         bool isExprIdx = firstExpr != null;
+        string? firstCollation = idx.UsesCollatedOrder ? idx.KeyCollation(0) : null;
+        if (isExprIdx && firstCollation != null)
+            return false;
         string firstExprSql = isExprIdx ? StatementSerializer.ExprToSql(firstExpr).ToLowerInvariant() : "";
 
         WhereTerm? eqTerm = null;
@@ -174,7 +189,8 @@ internal static class AccessPathPlanner
             if (inListExpr.Args != null)
                 for (int vi = 1; vi < inListExpr.Args.Count; vi++)
                     listedValues.Add(inListExpr.Args[vi]);
-            if (QueryPlanningHelpers.TryBuildDistinctInValues(listedValues, out var values))
+            if (QueryPlanningHelpers.TryBuildDistinctInValues(
+                    listedValues, out var values, firstCollation, idx.UsesCollatedOrder))
             {
                 indexPlan = CreateIndexPlan(basePlan, QueryPlan.PlanType.IndexMultiPoint, idx.Name);
                 indexPlan.EqualityTerm = inTerm;
@@ -202,6 +218,9 @@ internal static class AccessPathPlanner
             AddEnforcedRangeTerms(indexPlan, lbTerm, ubTerm);
             return true;
         }
+
+        if (firstCollation != null)
+            likePrefixTerm = null;
 
         if (likePrefixTerm != null && caseSensitiveLike)
         {

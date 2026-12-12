@@ -41,6 +41,7 @@ public sealed partial class SatsaviConnection
         var triggerRows = new List<CatalogRow>();
         var autoIndexes = new List<IndexInfo>();
         var catalogRows = ReadCatalogRows(schemaName);
+        Schema.SetIndexKeyOrder(schemaName, ReadIndexKeyOrder(schemaName));
         var integerPrimaryKeyRuleTables = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in catalogRows)
         {
@@ -79,6 +80,14 @@ public sealed partial class SatsaviConnection
             LoadViewRow(row, schemaName);
         foreach (var row in triggerRows)
             LoadTriggerRow(row, schemaName);
+    }
+
+    private IndexKeyOrder ReadIndexKeyOrder(string schemaName)
+    {
+        BTree? btree = BtreeForSchema(schemaName);
+        if (btree == null || btree.ReadSchemaFormat(out uint schemaFormat) != ResultCode.OK)
+            return IndexKeyOrder.Legacy;
+        return IndexKeyOrders.ForSchemaFormat(schemaFormat);
     }
 
     private List<CatalogRow> ReadCatalogRows(string schemaName)
@@ -266,6 +275,7 @@ public sealed partial class SatsaviConnection
                 Unique = ci.Unique,
             };
             idx.AssignName(schemaName, ci.Index.Length > 0 ? ci.Index : name);
+            idx.UseKeyOrder(Schema.IndexKeyOrderOf(schemaName));
             DdlCompiler.ApplyIndexDefinition(idx, ci, table);
             return idx;
         }
@@ -290,7 +300,8 @@ public sealed partial class SatsaviConnection
             if (ti.Name.Length == 0)
                 ti.Name = name;
             ti.RootPage = rootPage;
-            autoIndexes.AddRange(SchemaObjectFactory.CreateAutoIndexes(ct, ti, requireColumns: false));
+            autoIndexes.AddRange(SchemaObjectFactory.CreateAutoIndexes(
+                ct, ti, requireColumns: false, Schema.IndexKeyOrderOf(schemaName)));
             return ti;
         }
         catch (Exception exception) when (exception is SatsaviParseException or SatsaviException or

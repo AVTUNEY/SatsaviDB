@@ -36,10 +36,15 @@ Two storage shapes are supported, chosen by the cursor's root page type:
 
 `CreateKeyInfo(index)` returns a `KeyInfo` whose `Comparer` is
 `CompareRecords(left, right, index)`:
-- decode and compare field by field with `IndexInfo.CompareMemVal` (NULL
-  sorts first; numbers compare numerically; other types per that method),
-  negated for
-  `index.Descending[i]` columns;
+- decode and compare field by field with `IndexInfo.CompareKeyField(a, b, column)`
+  (NULL < numbers < text < blob), negated for `index.Descending[i]` columns.
+  The field comparison depends on the file's index key order
+  (`IndexInfo.KeyOrder`, set from the header at schema load, ADR-0023):
+  - `Legacy` (schema formats 1-6): `CompareMemVal`, text in byte order,
+    INTEGER vs REAL as doubles;
+  - `Collated` (format 7): text by `KeyCollations[column]` (`VdbeMem.CompareText`:
+    BINARY, NOCASE, RTRIM), numbers exactly (`VdbeMem.CompareNumbers`, which also
+    treats `IntReal` as an integer);
 - if all compared fields are equal, the record with fewer fields sorts first
   (so an encoded prefix is a lower bound for every full entry with that
   prefix);
@@ -47,7 +52,33 @@ Two storage shapes are supported, chosen by the cursor's root page type:
 - on any decode failure, fall back to raw byte comparison.
 
 `KeyInfo` objects are cached per `IndexInfo` instance in a
-`ConditionalWeakTable` (`KeyInfoCache`).
+`ConditionalWeakTable` (`KeyInfoCache`). The comparer reads the key order and
+collations from the `IndexInfo` on every call, so switching an index to
+`Collated` in place (`SatsaviConnection.AdoptCollatedKeyOrder` during an upgrade)
+takes effect for cached `KeyInfo` objects too.
+
+The in-memory mirror (`IndexInfo.Entries`, `FindFirstGE`, `FindInsertPos`,
+`FindExact`, `CompareKeys`) uses the same `CompareKeyField`, so the mirror and the
+b-tree always agree. The exact-integer position cache
+(`TryFindExactIntKeyPosition`, `TryFindExactIntKeyRange`) is disabled while any
+entry has a REAL key in the searched columns: an equal run for integer `K` can
+contain REAL keys equal to `K` that the cache does not cover (`v = 12` lost
+`12.0` before W5.53).
+
+### Upgrade to the collated order
+A statement that needs order 2 on a file below format 7 runs the upgrade block
+(`IndexKeyOrderUpgrade.Emit`, opcode `UpgradeIndexKeyOrder`) inside its write
+transaction: switch every `IndexInfo` of the file, re-sort in-memory indexes,
+`Clear` and re-insert every persistent index from its table
+(`MetadataCompiler.EmitIndexRebuild`, so UNIQUE collisions under the collation
+fail), write format 7 and bump the schema cookie. Root pages and catalog rows do
+not change. Rollback restores pages and header together and the connection
+reloads the legacy schema. Triggers and details: ADR-0023,
+[file-format.md](file-format.md#schema-formats-4-to-7).
+
+`PRAGMA integrity_check` walks every persistent index of the main file with this
+comparer (`PersistentIndexStore.FindOutOfOrderEntry`) and reports
+`Index "x" entry N is out of order` before comparing entries with the table.
 
 ## Operations
 
@@ -78,28 +109,26 @@ Two storage shapes are supported, chosen by the cursor's root page type:
 
 `tests/SatsaviDB.Tests/Storage/SecondaryIndexPersistenceTests.cs`,
 `CompositeIndexAndBatchSeekTests.cs`, `BlobKeyBTreeTests.cs`,
-`BTreeSeekTests.cs`.
+`BTreeSeekTests.cs`; key order and upgrade: `Sql/CollatedIndexOrderDifferentialTests.cs`,
+`Durability/IndexKeyOrderUpgradeTests.cs`, `Durability/IndexKeyOrderUpgradeCrashTests.cs`.
 
 ## How to change it
 
 The record format is part of schema format 4: changing serial types, field
 order, or the rowid suffix requires a format change (see
-[file-format.md](file-format.md)). Changing `CompareRecords` changes the
-on-disk sort order of existing indexes and therefore also requires a format
-change or a rebuild path.
+[file-format.md](file-format.md)). Changing `CompareKeyField` for an existing
+key order changes the on-disk sort order of existing indexes and therefore
+requires a new key order, a format bump and a rebuild path (ADR-0023). Keep the
+`Legacy` branch bit for bit: it is how files at formats 1-6 are read.
 
 ## Known issues and risks
 
-- Numeric keys are ordered as doubles (`IndexInfo.CompareNumeric`), not exactly: an INTEGER and a REAL that are
-  equal as doubles (`9007199254740993` and `9007199254740992.0`, values near 2^63) tie and are ordered by rowid.
-  Changing it reorders existing indexes (ADR-0023). The planners therefore never seek with a literal of magnitude
-  2^53 or more (`QueryPlanningHelpers.IsInexactIndexKey`); bound parameters, DISTINCT skip-scans and index order
-  for such values can still differ from SQLite.
-- `CompareRecords` and `ComparePrefix` call `IndexInfo.CompareMemVal`, which
-  has no collation parameter (no `Collat` reference in
-  `Compiler/Schema/IndexInfo.cs`), so persistent index order is binary for text
-  even on `COLLATE NOCASE`/`RTRIM` columns. Unverified: whether the planner
-  avoids such indexes for collated comparisons.
+- Files below format 7 keep the double-based order: an INTEGER and a REAL that are equal as doubles
+  (`9007199254740993`, `9007199254740992.0`) tie and are ordered by rowid, so the planners never seek such a file
+  with a literal of magnitude 2^53 or more (`QueryPlanningHelpers.IsInexactIndexKey`); bound parameters, DISTINCT
+  skip-scans and index order for such values can still differ from SQLite until the file is upgraded.
+- The upgrade rebuilds every index of the file inside one transaction; on a large file the journal (or WAL)
+  holds a copy of every rewritten index page until commit.
 - Integer-key index trees written before ADR-0002 that hold a negative or
   `>= 2^56` rowid keep the old wrongly encoded cell key
   ([ADR-0002](../../adr/0002-sqlite-nine-byte-varint.md)); blob-key records

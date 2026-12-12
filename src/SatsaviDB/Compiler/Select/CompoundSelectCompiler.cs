@@ -1019,6 +1019,7 @@ internal static class CompoundSelectCompiler
     {
         foreach (var index in schema.IndexesForTable(table))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr != null ||
                 index.Descending.Count > 0 && index.Descending[0] ||
                 index.ColumnIndexes.Count == 0 ||

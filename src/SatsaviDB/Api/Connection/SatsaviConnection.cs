@@ -338,6 +338,8 @@ public sealed partial class SatsaviConnection : IDisposable
     {
         foreach (var idx in Schema.IndexesInSchema("main").ToArray())
         {
+            if (!AppendIndexOrderError(sb, idx))
+                continue;
             EnsurePersistentIndexCurrent(idx);
             if (!CanRebuildSimpleIndex(idx))
                 continue;
@@ -373,7 +375,7 @@ public sealed partial class SatsaviConnection : IDisposable
         var sql = new System.Text.StringBuilder();
         sql.Append("SELECT rowid");
         for (int i = 0; i < idx.Columns.Count; i++)
-            sql.Append(", ").Append(QuoteIdentifier(idx.Columns[i]));
+            sql.Append(", ").Append(QuoteIdentifier(idx.SourceColumnName(i)!));
         sql.Append(" FROM ").Append(QualifiedTableSql(table));
 
         var keys = new Mem[idx.Columns.Count];
@@ -451,7 +453,7 @@ public sealed partial class SatsaviConnection : IDisposable
         var sql = new System.Text.StringBuilder();
         sql.Append("SELECT rowid");
         for (int i = 0; i < idx.Columns.Count; i++)
-            sql.Append(", ").Append(QuoteIdentifier(idx.Columns[i]));
+            sql.Append(", ").Append(QuoteIdentifier(idx.SourceColumnName(i)!));
         sql.Append(" FROM ").Append(QualifiedTableSql(table));
 
         var entries = new List<IndexEntry>();
@@ -469,7 +471,7 @@ public sealed partial class SatsaviConnection : IDisposable
             for (int i = 0; i < keys.Length; i++)
                 keys[i] = ReadMem(reader, i + 1);
 
-            int pos = FindInsertPos(entries, keys, rowid, keys.Length);
+            int pos = FindInsertPos(idx, entries, keys, rowid, keys.Length);
             var entry = new IndexEntry(keys, rowid);
             if (pos == entries.Count)
                 entries.Add(entry);
@@ -486,7 +488,7 @@ public sealed partial class SatsaviConnection : IDisposable
         sb.Append(message);
     }
 
-    private static int FindInsertPos(List<IndexEntry> entries, Mem[] keys, long rowid, int nSearch)
+    private static int FindInsertPos(IndexInfo index, List<IndexEntry> entries, Mem[] keys, long rowid, int nSearch)
     {
         int lo = 0;
         int hi = entries.Count;
@@ -494,7 +496,7 @@ public sealed partial class SatsaviConnection : IDisposable
         {
             int mid = (lo + hi) >> 1;
             var entry = entries[mid];
-            int cmp = IndexInfo.CompareKeys(entry.Keys, keys, nSearch);
+            int cmp = index.CompareKeys(entry.Keys, keys, nSearch);
             if (cmp < 0 || (cmp == 0 && entry.Rowid < rowid))
                 lo = mid + 1;
             else
@@ -509,7 +511,7 @@ public sealed partial class SatsaviConnection : IDisposable
             return false;
 
         for (int i = 0; i < idx.ColumnExprs.Count; i++)
-            if (idx.ColumnExprs[i] != null)
+            if (idx.SourceColumnName(i) == null)
                 return false;
 
         return true;

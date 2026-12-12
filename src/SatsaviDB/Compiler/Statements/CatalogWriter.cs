@@ -103,7 +103,7 @@ internal static class CatalogWriter
         => string.Equals(type, "trigger", StringComparison.OrdinalIgnoreCase) ||
             sql.StartsWith("CREATE VIRTUAL TABLE", StringComparison.OrdinalIgnoreCase);
 
-    private static void EmitMinimumFileFormat(VdbeBuilder b, int minimumFormat, string? schema)
+    internal static void EmitMinimumFileFormat(VdbeBuilder b, int minimumFormat, string? schema)
     {
         int current = b.AllocReg(2);
         int required = current + 1;

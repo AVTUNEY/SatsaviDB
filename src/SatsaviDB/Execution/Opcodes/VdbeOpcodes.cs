@@ -184,6 +184,7 @@ internal enum Opcode
     SqlExec = 190,
     Vacuum = 191,
     IncrVacuum = 192,
+    UpgradeIndexKeyOrder = 193,
 
     RowSetAdd = 200,
     RowSetRead = 201,
