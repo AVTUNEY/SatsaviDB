@@ -237,7 +237,7 @@ internal sealed partial class VdbeExecutor
             registers[op.P2].SetInt64(cursor.SeqCount++);
     }
 
-    private void ExecuteNewRowid(in VdbeOp op, Mem[] registers)
+    private bool ExecuteNewRowid(in VdbeOp op, Mem[] registers)
     {
         var cursor = _v.Cursor(op.P1);
         long rowid = 1;
@@ -253,17 +253,36 @@ internal sealed partial class VdbeExecutor
         {
             var connection = _v.Db as SatsaviConnection;
             if (connection != null &&
-                connection.TryTakeCachedNextRowid(cursor.PgnoRoot, out var cachedRowid))
+                connection.TryTakeCachedNextRowid(cursor.PgnoRoot, out var cachedRowid) &&
+                cachedRowid != long.MinValue)
             {
                 rowid = cachedRowid;
             }
             else
             {
+                connection?.InvalidateRowidCache(cursor.PgnoRoot);
                 var rc = cursor.PBtCursor.Last(out int result);
-                if (rc == ResultCode.OK && result == 0 && !cursor.PBtCursor.Eof())
-                    rowid = cursor.PBtCursor.IntegerKey() + 1;
-                connection?.NoteInsertedRowid(cursor.PgnoRoot, rowid);
+                bool hasRows = rc == ResultCode.OK && result == 0 && !cursor.PBtCursor.Eof();
+                if (hasRows && cursor.PBtCursor.IntegerKey() == long.MaxValue)
+                {
+                    if (!TryChooseUnusedRowid(cursor.PBtCursor, out rowid))
+                    {
+                        _v.Rc = (int)ResultCode.Full;
+                        _v.ZErrMsg = "database or disk is full";
+                        _v.EVdbeState = VdbeState.Halt;
+                        return false;
+                    }
+                }
+                else
+                {
+                    if (hasRows)
+                        rowid = cursor.PBtCursor.IntegerKey() + 1;
+                    connection?.NoteInsertedRowid(cursor.PgnoRoot, rowid);
+                }
             }
+
+            cursor.AllocatedRowid = rowid;
+            cursor.HasAllocatedRowid = true;
         }
         else if (cursor != null)
         {
@@ -271,6 +290,22 @@ internal sealed partial class VdbeExecutor
         }
 
         registers[op.P2].SetInt64(rowid);
+        return true;
+    }
+
+    private static bool TryChooseUnusedRowid(BtCursor cursor, out long rowid)
+    {
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            rowid = (Random.Shared.NextInt64() & (long.MaxValue >> 1)) + 1;
+            if (cursor.TableMoveto(rowid, 0, out int result) != ResultCode.OK)
+                break;
+            if (result != 0)
+                return true;
+        }
+
+        rowid = 0;
+        return false;
     }
 
     private void ExecuteOpenDuplicate(in VdbeOp op)

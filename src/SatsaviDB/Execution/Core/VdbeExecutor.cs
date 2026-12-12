@@ -562,7 +562,8 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.NewRowid:
-                    ExecuteNewRowid(in op, aMem);
+                    if (!ExecuteNewRowid(in op, aMem))
+                        return StepResult.Error;
                     break;
 
                 case Opcode.FastColumn:

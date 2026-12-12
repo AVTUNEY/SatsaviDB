@@ -119,9 +119,16 @@ internal sealed partial class VdbeExecutor
                 else
                 {
                     if (_v.Db is SatsaviConnection rowidConn)
-                        rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
+                    {
+                        if (cur.HasAllocatedRowid && cur.AllocatedRowid == rowid)
+                            rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
+                        else
+                            rowidConn.InvalidateRowidCache(cur.PgnoRoot);
+                    }
                     ClearRowidExistsCaches(cur.PgnoRoot);
                 }
+
+                cur.HasAllocatedRowid = false;
             }
 
             InvalidateCursorRowCache(cur);

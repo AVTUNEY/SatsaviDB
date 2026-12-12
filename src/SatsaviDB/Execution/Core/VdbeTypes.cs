@@ -384,6 +384,8 @@ internal sealed class VdbeCursor
     public object? PKeyInfo;
     public uint PgnoRoot;
     public long SeqCount;
+    public long AllocatedRowid;
+    public bool HasAllocatedRowid;
     public uint CacheStatus;
     public int SeekResult;
     public uint IHdrOffset;
@@ -555,6 +557,8 @@ internal sealed class VdbeCursor
         PKeyInfo = null;
         PgnoRoot = 0;
         SeqCount = 0;
+        AllocatedRowid = 0;
+        HasAllocatedRowid = false;
         CacheStatus = uint.MaxValue;
         SeekResult = 0;
         IHdrOffset = 0;

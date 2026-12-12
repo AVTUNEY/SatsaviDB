@@ -207,4 +207,37 @@ public sealed class InsertSemanticsDifferentialTests
             "SELECT rowid FROM f WHERE f MATCH 'hello'",
             "PRAGMA integrity_check");
     }
+
+    [Fact]
+    public void ExplicitRowidBelowTheMaximum_DoesNotSteerLaterRowidsOntoExistingRows()
+    {
+        SqliteScriptDifferential.AssertSameTranscript(
+            "CREATE TABLE q(v NOT NULL)",
+            "INSERT INTO q VALUES('a'), ('b'), ('c')",
+            "INSERT INTO q VALUES(NULL)",
+            "INSERT INTO q(rowid, v) VALUES(-1, 'neg')",
+            "INSERT INTO q(v) VALUES('n1')",
+            "INSERT INTO q(v) VALUES('n2')",
+            "INSERT INTO q(v) VALUES('n3')",
+            "SELECT rowid, * FROM q ORDER BY rowid",
+            "CREATE TABLE p(id INTEGER PRIMARY KEY, v NOT NULL)",
+            "INSERT INTO p VALUES(1, 'a'), (2, 'b'), (3, 'c')",
+            "INSERT INTO p VALUES(4, NULL)",
+            "INSERT INTO p VALUES(-1, 'neg')",
+            "INSERT INTO p(v) VALUES('n1'), ('n2')",
+            "INSERT INTO p(v) VALUES('n3')",
+            "SELECT * FROM p ORDER BY id");
+    }
+
+    [Fact]
+    public void MaximumRowidWithoutAutoincrement_PicksAnUnusedPositiveRowid()
+    {
+        SqliteScriptDifferential.AssertSameTranscript(
+            "CREATE TABLE p(id INTEGER PRIMARY KEY, v)",
+            "INSERT INTO p VALUES(9223372036854775807, 'max')",
+            "INSERT INTO p(v) VALUES('a')",
+            "INSERT INTO p(v) VALUES('b'), ('c')",
+            "SELECT count(*), count(DISTINCT id), min(id) > 0 FROM p",
+            "SELECT v FROM p ORDER BY v");
+    }
 }
