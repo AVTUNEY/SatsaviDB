@@ -119,7 +119,7 @@ internal static partial class DmlCompiler
         private ConflictClause Mode => _upd.OnConflict;
 
         private bool ProbesUniqueIndexes => Mode is ConflictClause.Ignore or ConflictClause.Replace
-            or ConflictClause.Fail or ConflictClause.Rollback;
+            or ConflictClause.Fail or ConflictClause.Rollback || _foreignKeys != null;
 
         private bool DeletesConflictingRows
         {

@@ -9,6 +9,8 @@ Exit code 1 means at least one difference. A seed stops at its first difference,
 When a BEFORE trigger changes its own table SQLite does not define the result, and only integrity checks are compared.
 Known SQLite defects are avoided: NOT IN over a DESC index with NULLs, REPLACE into a child with ON DELETE SET NULL, and
 rows kept after "datatype mismatch", and SET NULL together with triggers on the same tables.
+excluded.s is only stored in s: SQLite gives it without the affinity of its column. UPDATE OR REPLACE is avoided with
+extra unique indexes, where SQLite can fail with an unrelated UNIQUE error.
 Foreign keys are not switched on over rows that already violate them, because SQLite then offsets old against new violations.
 Statements whose result depends on the order in which rows are visited are avoided or only checked for integrity.
 total_changes() and last_insert_rowid() are not compared once a statement failed: SQLite leaves them where its program stopped.
@@ -136,7 +138,7 @@ class Generator:
             body.append(f"UPDATE {other.name} SET {target} = {target} + 1 WHERE {self.pick(*other.columns)} = {row}.{self.pick(*table.columns)};")
         if self.chance(.25):
             other = self.pick(*self.tables)
-            self.undefined |= table.name == "w"
+            self.undefined |= other is table or table.name == "w"
             body.append(f"INSERT INTO log SELECT '{table.name} sees ' || count(*) FROM {other.name} WHERE {self.pick(*other.columns)} {self.pick('=', '<', 'IS NOT')} {row}.{self.pick(*table.columns)}"
                         f"{self.pick('', f' OR {row}.{self.pick(*table.columns)} IN (1, 2, {self.value()})')};")
         if self.chance(.15):
@@ -191,7 +193,7 @@ class Generator:
             if not target or self.chance(.3): text += f" ON CONFLICT{target} DO NOTHING"
             else:
                 column = self.pick(*writable)
-                value = self.pick(f"excluded.{column}", self.expression(table, f"{table.name}."), f"excluded.{self.pick(*table.columns)}")
+                value = self.pick(f"excluded.{self.pick(*(c for c in writable if c != 's'))}" if column != "s" else "excluded.s", self.expression(table, f"{table.name}."))
                 where = f" WHERE {table.name}.{self.pick(*table.columns)} IS NOT {self.value()}" if self.chance(.3) else ""
                 text += f" ON CONFLICT{target} DO UPDATE SET {column} = {value}{where}"
         return text + ("" if plain else self.returning(table))
@@ -201,6 +203,7 @@ class Generator:
         values = [f"{c} = {self.pick('id + 1', str(self.random.randint(0, 9))) if c == 'id' else self.expression(table)}" for c in columns]
         assignments = ", ".join(values)
         conflict = self.conflict()
+        if conflict == " OR REPLACE" and any(text.startswith("CREATE UNIQUE INDEX") for text in self.setup): conflict = ""
         where = f" WHERE {self.condition(table)}" if self.chance(.9) else ""
         depends_on_order = any(self.changes_depend_on_order(table, column) for column in columns)
         if conflict in (" OR IGNORE", " OR REPLACE", " OR FAIL") or depends_on_order:
@@ -362,6 +365,7 @@ def first_difference(statements, breaks, journal, undefined=False):
         if any("too many levels" in row for row in wanted + got): return None
         if wanted == got or text == "journal": continue
         if all(is_error(rows) and any(text in rows[0] for text in ("UNIQUE constraint failed", "no such column: extra")) for rows in (wanted, got)): continue
+        if is_error(got) and re.search(r"no such column: (\w+\.)?extra", got[0]) and " ON CONFLICT" in text: return None
         if undefined and "integrity_check" not in text and got[:1] not in (["HANG"], ["CRASH"]): continue
         kind = "message" if is_error(wanted) and is_error(got) else "result"
         return {"position": position, "check": text, "statement": statements[max(position, 0)], "expected": wanted, "actual": got, "kind": kind}

@@ -70,8 +70,7 @@ internal static partial class DmlCompiler
             {
                 var action = onDelete ? foreignKey.OnDelete : foreignKey.OnUpdate;
                 bool isRestrict = action == FkAction.Restrict;
-                bool isNoAction = action == FkAction.NoAction;
-                if ((restrictOnly && !isRestrict) || (!restrictOnly && !isNoAction))
+                if (restrictOnly ? !isRestrict : isRestrict || !MayLeaveOrphans(child, action, onDelete))
                     continue;
                 var parentKey = ResolveParentKey(child, foreignKey, _schema);
                 if (changedColumns != null && !TouchesAny(parent, parentKey.Columns, changedColumns))
@@ -93,6 +92,10 @@ internal static partial class DmlCompiler
                 _b.ResolveLabel(done);
             }
         }
+
+        private bool MayLeaveOrphans(TableInfo child, FkAction action, bool onDelete)
+            => action == FkAction.NoAction ||
+               _schema.HasTriggerForTable(child, onDelete && action == FkAction.Cascade ? TriggerEvent.Delete : TriggerEvent.Update);
 
         internal void EmitParentActions(TableInfo parent, int oldBase, int newBase, bool onDelete,
             IReadOnlyCollection<string>? changedColumns)

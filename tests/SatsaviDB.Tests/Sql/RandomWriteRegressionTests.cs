@@ -196,4 +196,18 @@ public sealed class RandomWriteRegressionTests
             "INSERT INTO log SELECT id FROM p WHERE 'A' = new.s AND new.s IN ('A') AND new.s BETWEEN 'A' AND 'A' AND s = new.s; " +
             "INSERT INTO log SELECT count(*) FROM p WHERE s = new.s; INSERT INTO log SELECT x.id FROM p x JOIN p y ON y.id = x.id WHERE x.s <> new.s; END",
             "INSERT INTO p VALUES (1, 'a'), (2, 'b'), (3, 'c')", "SELECT * FROM log");
+
+    [Fact]
+    public void ActionsStoppedByTriggers_LeaveAForeignKeyError()
+        => Same(
+            "PRAGMA foreign_keys = 1", "CREATE TABLE p(id INTEGER PRIMARY KEY, k UNIQUE)", "CREATE TABLE c(id INTEGER PRIMARY KEY, pk REFERENCES p(k) ON DELETE CASCADE ON UPDATE CASCADE)",
+            "CREATE TRIGGER cd BEFORE DELETE ON c BEGIN SELECT RAISE(IGNORE) WHERE old.id = 1; END", "CREATE TRIGGER cu BEFORE UPDATE ON c BEGIN SELECT RAISE(IGNORE) WHERE old.id = 1; END",
+            "INSERT INTO p VALUES (1, 'a'), (2, 'b')", "INSERT INTO c VALUES (1, 'a'), (2, 'b')",
+            "DELETE FROM p WHERE id = 1", "DELETE FROM p WHERE id = 2", "UPDATE p SET k = 'z'", "SELECT * FROM p", "SELECT * FROM c");
+
+    [Fact]
+    public void UniqueErrors_AreReportedBeforeRestrictErrors()
+        => Same(
+            "PRAGMA foreign_keys = 1", "CREATE TABLE p(id INTEGER PRIMARY KEY, k UNIQUE)", "CREATE TABLE c(pid REFERENCES p(id) ON UPDATE RESTRICT)",
+            "INSERT INTO p VALUES (1, 'a'), (2, 'b')", "INSERT INTO c VALUES (1)", "UPDATE p SET id = 5, k = 'b' WHERE id = 1", "UPDATE p SET id = 5 WHERE id = 1", "SELECT * FROM p");
 }
