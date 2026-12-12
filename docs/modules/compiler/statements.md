@@ -71,12 +71,11 @@ Called by `SqlStatementCompiler.Compile`.
   `Vdbe.ChangesSchema` for CREATE/DROP/ALTER of tables, views, indexes,
   triggers and virtual tables. When such a program ends in an error or throws,
   `SatsaviStatement.Step` calls `SatsaviConnection.RestoreSchemaAfterFailedDdl`,
-  which reloads the main schema from the (rolled back) catalog; memory-only
-  R-tree tables are kept. Successful DDL inside an explicit or API
+  which reloads the main schema from the (rolled back) catalog. Successful DDL inside an explicit or API
   transaction sets `_schemaChangedInTransaction`; ROLLBACK and ROLLBACK TO
   then reload the same way (`SchemaDdlErrorTests`).
 - DROP TABLE/VIEW deletes the object's row plus the rows of its indexes,
-  triggers and FTS content table, destroys index b-trees, and removes the
+  triggers and content table (FTS5, R-tree), destroys index b-trees, and removes the
   same objects from memory. DROP of a missing object, DROP VIEW on a table
   and the reverse fail with SQLite's messages (`SchemaDdlErrorTests`).
 - CTAS (`CompileCreateTableAsSelect`): the SELECT is compiled once at
@@ -112,8 +111,9 @@ Called by `SqlStatementCompiler.Compile`.
   trigger (`cannot modify v because it is a view`) and for any other table without a root page; they
   used to open root page 1 and rewrite or delete `satsavi_master` rows. UPDATE on FTS5 and R-tree tables
   (`CompileVirtualTableUpdate`) collects the new rows (columns plus rowid) into ephemeral cursor 91 and
-  then writes each with `Insert` at its rowid, which replaces the document; the FTS5 hidden column cannot
-  be assigned.
+  then writes each with `Insert` at its rowid, which replaces the row; the FTS5 hidden column cannot
+  be assigned. Assigning the R-tree id moves the row with the statement's conflict clause
+  (`EmitRTreeRowMove`); id conflicts of INSERT and UPDATE report code 19 (`RowidConflictCode`), as SQLite.
 - `satsavi_master` and `satsavi_temp_master` may not be written by INSERT, UPDATE or DELETE ("table
   satsavi_master may not be modified", `DmlCompiler.EnsureTableMayBeModified`) unless `PRAGMA writable_schema`
   is on (`DatabaseSchema.WritableSchema`; changing it clears the plan cache), and may not be indexed. DDL writes

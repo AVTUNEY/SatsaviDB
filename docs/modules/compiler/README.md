@@ -32,7 +32,7 @@ SQL is re-prepared through `SatsaviConnection.GetOrPrepareSubquery`).
 | [update.md](update.md) | UPDATE per-row body, rowid changes, conflict clauses, two-pass loops, legacy alias records |
 | [expressions.md](expressions.md) | `ExprCompiler`, `CompileContext`, NULL/affinity/collation, subqueries |
 | [select.md](select.md) | `Select/` folder: `CompoundSelectCompiler`, facades, window pool |
-| [virtual-tables.md](virtual-tables.md) | `FtsIndex` (FTS5 emulation) and the R-tree stub type |
+| [virtual-tables.md](virtual-tables.md) | `FtsIndex` (FTS5 emulation), `RTreeIndex`, content tables |
 
 ## End-to-end pipeline
 
@@ -153,7 +153,6 @@ the linked docs):
   second catalog row; the file then fails to open with "Malformed schema:
   duplicate table" (statements.md).
 - Foreign-key `ON DELETE/ON UPDATE` actions fail to parse (parsing.md).
-- R-tree virtual tables are memory-only (virtual-tables.md).
 
 - Subqueries, compound branches, views and trigger bodies are re-serialized
   to SQL with `StatementSerializer` and re-parsed at run time; correlated

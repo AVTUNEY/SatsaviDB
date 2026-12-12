@@ -97,7 +97,7 @@ cross-connection refresh), `PersistentIndexStore` and the executor
   `SatsaviConnection.LoadSchema` both use them, so an object looks the same in
   the creating session and after reopen.
 - `TableInfo.Sql`, `IndexInfo.Sql`, `TriggerInfo.Sql` hold the exact text of
-  the object's catalog row (`null` for autoindexes and R-tree tables).
+  the object's catalog row (`null` for autoindexes).
   `CatalogName` is set when the catalog `name` differs from the parsed name
   (case); catalog row updates and deletes match on `CatalogWriter.NameOf`.
 - UNIQUE column and table constraints, and every PRIMARY KEY that is not the
@@ -133,7 +133,7 @@ cross-connection refresh), `PersistentIndexStore` and the executor
 | `IndexStatistics` | `Schema/IndexInfo.cs` | Row count and distinct-prefix counts; `AverageRowsPerPrefix` |
 | `IndexEntry` | `Schema/SchemaTypes.cs` | `Mem[] Keys` + rowid |
 | `TriggerInfo` | `Schema/SchemaTypes.cs` | Trigger definition with parsed body statements |
-| `RTreeIndex` | `Schema/SchemaTypes.cs` | In-memory R-tree emulation (dictionary + linear `QueryRange`) |
+| `RTreeIndex` | `Schema/SchemaTypes.cs` | In-memory cache of an R-tree table (dictionary, linear range filter) |
 | `SortMetadata` | `Schema/SortMetadata.cs` | Per-sorter hints stored in `Vdbe.SortMetadata` by Planning |
 
 ## Flow
@@ -169,9 +169,8 @@ Cross-connection effects come only through the database file (schema
 cookie). Within one connection, `TriggerNewRow`/`TriggerOldRow`/
 `TriggerTableInfo` are ambient mutable state on the schema object; nested
 or re-entrant compilation during a trigger sees them (by design for
-`NEW`/`OLD`). `FtsIndex` is a per-connection cache of the `<name>_content`
-table; `RTreeIndex` contents live only in this connection (see
-virtual-tables.md).
+`NEW`/`OLD`). `FtsIndex` and `RTreeIndex` are per-connection caches of the
+table named by `TableInfo.ContentTable` (see virtual-tables.md).
 
 ## Tests
 

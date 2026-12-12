@@ -35,6 +35,8 @@ internal sealed partial class VdbeExecutor
         cursor.RTreeScanEnum = null;
         var matches = cursor.RTreeMatchRowids ??= PooledRowidListPool.Rent();
         matches.Clear();
+        bool ascending = true;
+        long previousRowid = long.MinValue;
         foreach (var entry in cursor.RTreeTable.Entries)
         {
             double[] coordinates = entry.Value;
@@ -49,9 +51,14 @@ internal sealed partial class VdbeExecutor
                     break;
                 }
             }
-            if (match)
-                matches.Add(entry.Key);
+            if (!match)
+                continue;
+            ascending &= entry.Key >= previousRowid;
+            previousRowid = entry.Key;
+            matches.Add(entry.Key);
         }
+        if (!ascending)
+            matches.SortUnread();
         cursor.RTreeMatchIdx = 0;
     }
 

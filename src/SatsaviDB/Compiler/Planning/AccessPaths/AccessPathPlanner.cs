@@ -57,7 +57,7 @@ internal static class AccessPathPlanner
                 return plan;
             }
 
-            if (lbTerm != null || ubTerm != null)
+            if (!table.IsRTree && (lbTerm != null || ubTerm != null))
             {
                 plan.Type = QueryPlan.PlanType.RowidRange;
                 plan.LowerBound = lbTerm;

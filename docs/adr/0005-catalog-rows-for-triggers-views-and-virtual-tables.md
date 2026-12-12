@@ -22,7 +22,7 @@ Within file format v1 / schema format 4 (no header change):
 - FTS5 tables: `('table', name, name, 0, 'CREATE VIRTUAL TABLE ...')` plus a regular shadow table
   `<name>_content(id INTEGER PRIMARY KEY, c0, ..., cN)` whose rows are the exact records inserted into
   the FTS table. The in-memory index is a cache rebuilt from that table. fts5vocab tables get only
-  their own row. R-tree tables stay memory-only and get no row.
+  their own row. R-tree tables stay memory-only and get no row (superseded by ADR-0030).
 - ALTER TABLE rewrites the stored `sql` text in place (same rowid, same rootpage) for the table and every
   index, trigger, view and REFERENCES clause it changes, using SQLite's text-edit rules
   (`SchemaSqlRewriter`).

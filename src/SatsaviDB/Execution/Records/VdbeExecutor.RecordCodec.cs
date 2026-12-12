@@ -71,7 +71,7 @@ internal sealed partial class VdbeExecutor
         return results;
     }
 
-    private static double[] DecodeRecordDoubles(ReadOnlySpan<byte> data)
+    internal static double[] DecodeRecordDoubles(ReadOnlySpan<byte> data)
     {
         if (data.IsEmpty) return Array.Empty<double>();
         int pos = 0;
@@ -97,8 +97,8 @@ internal sealed partial class VdbeExecutor
             else if (t >= 1 && t <= 6)
             {
                 int sz = t switch { 1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 6, _ => 8 };
-                long iv = 0;
-                for (int b = 0; b < sz; b++) iv = (iv << 8) | data[pos + b];
+                long iv = (sbyte)data[pos];
+                for (int b = 1; b < sz; b++) iv = (iv << 8) | data[pos + b];
                 result[i] = (double)iv;
                 pos += sz;
             }

@@ -155,7 +155,7 @@ internal sealed partial class VdbeExecutor
         if (wroteData)
             connection?.ReloadIndexesAfterStorageRollback();
         else
-            connection?.MarkFtsIndexesStale();
+            connection?.MarkVirtualTablesStale();
     }
 
     private void CloseBtreeCursorsBeforeRollback()

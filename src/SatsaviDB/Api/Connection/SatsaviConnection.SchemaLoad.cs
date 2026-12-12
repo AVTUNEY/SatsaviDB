@@ -247,8 +247,8 @@ public sealed partial class SatsaviConnection
             if (new Parser(sql, _stringPool, ResourceLimits).ParseOne() is not CreateVirtualTableStmt definition)
                 return null;
             var table = SchemaObjectFactory.CreateVirtualTable(definition, sql);
-            if (table?.IsFts5 == true)
-                table.FtsIndexStale = true;
+            if (table?.ContentTable != null)
+                table.ContentCacheStale = true;
             return table;
         }
         catch (SatsaviParseException)
@@ -316,38 +316,60 @@ public sealed partial class SatsaviConnection
     {
         var table = Schema.FindTable(name);
         if (table != null)
-            EnsureFtsIndexCurrent(table);
+            EnsureVirtualTableCurrent(table);
         return table;
     }
 
-    internal void EnsureFtsIndexCurrent(TableInfo table)
+    internal void EnsureVirtualTableCurrent(TableInfo table)
     {
-        if (!table.IsFts5 || (!table.FtsIndexStale && table.FtsIndex != null))
+        if (!table.ContentCacheStale || table.ContentTable == null || _btree == null)
             return;
 
-        var index = new FtsIndex
+        uint contentRoot = VirtualTableContentRoot(table.ContentTable);
+        if (table.IsRTree)
         {
-            ContentColumns = table.FtsIndex?.ContentColumns ?? new List<string>(),
-            ContentTable = table.FtsContentTable,
-        };
-        var content = table.FtsContentTable != null ? Schema.FindTable(table.FtsContentTable) : null;
-        if (content != null && content.RootPage > 0 && _btree != null)
-            LoadFtsContent(index, (uint)content.RootPage, table.Name);
-        table.FtsIndex = index;
-        table.FtsIndexStale = false;
-        InvalidateFtsCaches();
+            var index = new RTreeIndex
+            {
+                IdColumn = table.RTreeIndex!.IdColumn,
+                CoordColumns = table.RTreeIndex.CoordColumns,
+                ContentTable = table.ContentTable,
+            };
+            ReadVirtualTableContent(contentRoot, table.Name,
+                (rowid, record) => index.StoreRecord(rowid, VdbeExecutor.DecodeRecordDoubles(record)));
+            table.RTreeIndex = index;
+        }
+        else
+        {
+            var index = new FtsIndex
+            {
+                ContentColumns = table.FtsIndex!.ContentColumns,
+                ContentTable = table.ContentTable,
+            };
+            ReadVirtualTableContent(contentRoot, table.Name,
+                (rowid, record) => index.Index(rowid, VdbeExecutor.DecodeRecordStrings(record)));
+            table.FtsIndex = index;
+            InvalidateFtsCaches();
+        }
+
+        table.ContentCacheStale = false;
     }
 
-    private void LoadFtsContent(FtsIndex index, uint rootPage, string tableName)
+    internal uint VirtualTableContentRoot(string contentTable)
+        => Schema.FindTable(contentTable) is { RootPage: > 0 } content
+            ? (uint)content.RootPage
+            : throw new SatsaviException(
+                $"Virtual table content '{contentTable}' is missing.", ResultCode.Corrupt);
+
+    private void ReadVirtualTableContent(uint rootPage, string tableName, Action<long, byte[]> addRow)
     {
         var rc = _btree!.OpenCursor(out var cursor, rootPage, wrFlag: false, keyInfo: null);
         if (rc != ResultCode.OK || cursor == null)
-            throw new SatsaviException($"Cannot read full-text content of '{tableName}'.", rc);
+            throw UnreadableVirtualTableContent(tableName, rc);
         try
         {
             rc = cursor.First(out int empty);
             if (rc != ResultCode.OK)
-                throw new SatsaviException($"Cannot read full-text content of '{tableName}'.", rc);
+                throw UnreadableVirtualTableContent(tableName, rc);
             while (empty == 0 && !cursor.Eof())
             {
                 uint size = cursor.PayloadSize();
@@ -356,13 +378,13 @@ public sealed partial class SatsaviConnection
                 {
                     rc = cursor.Payload(0, size, payload);
                     if (rc != ResultCode.OK)
-                        throw new SatsaviException($"Cannot read full-text content of '{tableName}'.", rc);
+                        throw UnreadableVirtualTableContent(tableName, rc);
                 }
 
-                index.Index(cursor.IntegerKey(), VdbeExecutor.DecodeRecordStrings(payload));
+                addRow(cursor.IntegerKey(), payload);
                 rc = cursor.Next(0);
                 if (rc != ResultCode.OK)
-                    throw new SatsaviException($"Cannot read full-text content of '{tableName}'.", rc);
+                    throw UnreadableVirtualTableContent(tableName, rc);
             }
         }
         finally
@@ -371,6 +393,9 @@ public sealed partial class SatsaviConnection
         }
     }
 
-    internal void MarkFtsIndexesStale()
-        => Schema.MarkFtsTablesStale();
+    private static SatsaviException UnreadableVirtualTableContent(string tableName, ResultCode rc)
+        => new($"Cannot read the content of virtual table '{tableName}'.", rc);
+
+    internal void MarkVirtualTablesStale()
+        => Schema.MarkVirtualTablesStale();
 }

@@ -146,6 +146,29 @@ public sealed class CliShellContractTests : IDisposable
     }
 
     [Fact]
+    public void Dump_OfVirtualTablesReplaysWithoutTheirContentTables()
+    {
+        string source = Path.Combine(_directory, "virtual-source.satsavi");
+        string copy = Path.Combine(_directory, "virtual-copy.satsavi");
+        CliResult setup = RunCli(null, "--batch", source, "-e",
+            "CREATE VIRTUAL TABLE boxes USING rtree(id, x0, x1); INSERT INTO boxes VALUES (1, -2, 3.5), (7, 4, 5); " +
+            "CREATE VIRTUAL TABLE docs USING fts5(body); INSERT INTO docs VALUES ('hello world'); " +
+            "CREATE TABLE docs_rowid(a); INSERT INTO docs_rowid VALUES (5);");
+        Assert.True(setup.ExitCode == 0, setup.StandardError);
+
+        CliResult dump = RunCli(null, "--batch", source, "-e", ".dump");
+        Assert.Equal(0, dump.ExitCode);
+        CliResult replay = RunCli(dump.StandardOutput, "--batch", copy);
+        Assert.True(replay.ExitCode == 0, replay.StandardError);
+        CliResult rows = RunCli(null, "--list", "--no-header", copy,
+            "-e", "SELECT id, x0, x1 FROM boxes WHERE x0 >= -10 ORDER BY id;",
+            "-e", "SELECT body FROM docs WHERE docs MATCH 'world';",
+            "-e", "SELECT a FROM docs_rowid;");
+        Assert.True(rows.ExitCode == 0, rows.StandardError);
+        Assert.Equal("1|-2|3.5\n7|4|5\nhello world\n5", rows.StandardOutput.Replace("\r\n", "\n").Trim());
+    }
+
+    [Fact]
     public void MultiLineTriggerFromStandardInput_IsNotSplitInsideBody()
     {
         string script = string.Join('\n',

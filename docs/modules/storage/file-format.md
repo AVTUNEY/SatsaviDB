@@ -135,7 +135,7 @@ Row kinds (ADR-0005): `table` (rootpage of its b-tree; 0 when `sql` is
 `CREATE VIRTUAL TABLE`), `index`, `view` (rootpage ignored on load; 0 for new
 views), `trigger` (rootpage 0), `satsavi_rowid_rule` (name and tbl_name = the
 table, rootpage 0, sql `INTEGER PRIMARY KEY`; ADR-0022). FTS5 tables add a regular `<name>_content`
-table. UNIQUE autoindexes have no row. Other types are ignored on load.
+table, R-tree tables `<name>_rowid` (ADR-0030). UNIQUE autoindexes have no row. Other types are ignored on load.
 Schema changes increment the schema cookie (header offset 40).
 
 ## Rollback journal (`<db>-journal`)
@@ -210,6 +210,6 @@ an immutable fixture under `tests/SatsaviDB.Tests/Fixtures/<release>/`
 
 - No fixture pins schema formats 5, 6 or 7 yet: the only fixture is `v1.0/basic.satsavi`
   (format 4). The next release fixture must include a trigger, an FTS5 table and an
-  `INT PRIMARY KEY` table, plus a collated UNIQUE index and integer/real keys near 2^53 (format 7).
+  `INT PRIMARY KEY` table, an R-tree table, plus a collated UNIQUE index and integer/real keys near 2^53 (format 7).
 - The WAL header checksum is written but not verified by
   `Wal.RecoverFromExistingWal`.

@@ -152,7 +152,8 @@ assert `PagerCrashInjectionException`, then in `finally` call
 `PagerCrashRecoveryTests`, `WalCrashRecoveryTests`, `StorageRecoveryTests`,
 `RollbackJournalDurabilityTests`, `JournalPlaybackDurabilityTests` and
 `MultiDatabaseCommitRecoveryTests` (two-file commits through ATTACH) and
-`IndexKeyOrderUpgradeCrashTests` (format-7 index rebuild, crash at the Nth hit of a point).
+`IndexKeyOrderUpgradeCrashTests` (format-7 index rebuild, crash at the Nth hit of a point),
+`RTreeCrashRecoveryTests` (R-tree rows and catalog rows, crash points and failed commits).
 
 ### Fault-injecting VFS
 
