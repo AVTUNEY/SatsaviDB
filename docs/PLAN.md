@@ -9,7 +9,7 @@ done, deferred (needs approval).
 | Check | State |
 |---|---|
 | `dotnet build SatsaviDB.slnx -c Release` | 0 errors; test project warning-free after W2.4 |
-| Full test suite | 1,695 / 1,699 at `9b42b06`; 2,684 / 2,684 on `integration/plan-wave1` (all wave 1 + wave 2 storage, SQL surface, coordination) |
+| Full test suite | 1,695 / 1,699 at `9b42b06`; 2,758 / 2,758 on `integration/plan-wave1` (all wave 1 + wave 2 storage, SQL surface, coordination, DML) |
 | CI (`production-gates`) | Disabled on GitHub (`disabled_manually`); last run 2026-07-18. PRs #10–#21 merged without CI |
 | CI (`powerloss-qualification`) | Active, manual dispatch |
 | License | None. Package publication blocked |
@@ -35,7 +35,7 @@ done, deferred (needs approval).
 | W1b.1 | Unknown column compiles to column 0 (`CompileContext.ResolveColumnFull` returns `(0,0,null)`); `SELECT nosuchcol FROM d` returns `a`. Verified with the CLI | done (wave 1) |
 | W1b.2 | `JOIN … USING` and `NATURAL JOIN` return the cross product (`Binder.BindFrom` binds only `JoinOn`); untested | done (wave 1) |
 | W1b.3 | `StatementSerializer` is lossy (`CAST(x AS )`, drops NOT in NOT LIKE/IN/BETWEEN, drops CTEs, drops SELECT of INSERT…SELECT); breaks views, subqueries, compound branches, trigger bodies | done (wave 1) |
-| W1b.4 | FK actions do not parse: `ON DELETE CASCADE` → parse error (keywords matched as identifiers in `ParseInlineConstraint`/`ParseTableConstraint`); `PRAGMA foreign_keys` always reports 1 | partial: actions parse, `PRAGMA foreign_keys` works; CASCADE/SET NULL/SET DEFAULT/RESTRICT not enforced (W5.9) |
+| W1b.4 | FK actions do not parse: `ON DELETE CASCADE` → parse error (keywords matched as identifiers in `ParseInlineConstraint`/`ParseTableConstraint`); `PRAGMA foreign_keys` always reports 1 | done (wave 2, enforcement in ADR-0014) |
 | W1b.5 | `CREATE TABLE … AS SELECT` ignores aggregates, DISTINCT, ORDER BY, LIMIT; FROM-subquery throws `NullReferenceException` and leaves the table in the schema | done (wave 1) |
 | W1b.6 | Parser: trailing garbage accepted (`ParseOne` no EOF check); `VACUUM INTO` does a plain VACUUM; `x BETWEEN 1+1 AND 9` parse error; integers beyond `long` become 0; `END TRANSACTION` rejected | done (wave 1) |
 | W1b.8 | Identifiers are case-folded to lower case everywhere (`SELECT 1 AS Qz` returns column `qz`; SQLite keeps `Qz`); error messages and result column names differ in case. `SchemaNameCollisionTests` compares messages case-insensitively via `IdentifierCaseFoldingGap` until fixed | not started |
@@ -118,17 +118,17 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | ID | Item | Found by | Status |
 |---|---|---|---|
 | W5.1 | WAL mode: `BEGIN; INSERT; ROLLBACK` kept the rolled-back pages in the connection's cache and the next commit persisted them (also on `main`). Fixed: WAL rollback discards the page cache | schema review | done (`integration/plan-wave1`) |
-| W5.2 | A failed UNIQUE insert still persists its row (not reproduced with a failing multi-row INSERT in WAL or DELETE mode; get the exact repro first) | schema review | in progress (wave 2 DML) |
+| W5.2 | A failed UNIQUE insert still persists its row (not reproduced with a failing multi-row INSERT in WAL or DELETE mode; get the exact repro first) | schema review | done (wave 2, ADR-0018: a failed statement rolls back only itself) |
 | W5.3 | PERSIST failed with "Corrupt" after any commit; TRUNCATE/PERSIST transactions after the first wrote no journal header at offset 0 (crash recovery impossible); a second connection could not open a persisted journal. Fixed | storage review | done (`integration/plan-wave1`) |
 | W5.18 | `journal_mode=MEMORY` writes a disk journal but `RecoverFromJournalIfNeeded` skips recovery for it: a crash leaves the database torn | storage doc | done (wave 2, ADR-0013) |
 | W5.19 | Journal replay (recovery and rollback) is not followed by a database fsync before the journal is deleted | storage doc | done (wave 2, ADR-0013); also fixed: a failed journal delete at commit kept the rows of a commit reported as failed |
 | W5.4 | Rollback-journal mode: a second connection keeps a stale schema (`no such table` after another connection's CREATE; its `CREATE TABLE IF NOT EXISTS` then writes a duplicate). `SatsaviConnection.RefreshReadSnapshot` detects changes only through the WAL snapshot version; rollback mode needs the header change counter (offset 24) plus cache invalidation. WAL-switch case fixed in `0a4b161` | schema review | done (wave 2, ADR-0012) |
 | W5.20 | After a DDL or non-local PRAGMA, a connection keeps the writer role (`retainForConnection: !_isDmlStatement`) until it next runs a reader (`SatsaviCommand.ExecuteReader` → `YieldWriterOwnership`) or closes; every other connection's writes fail Busy meanwhile. Release the role at the end of each autocommit statement | coordinator | done (wave 2, ADR-0013) |
 | W5.21 | Planner: `SELECT t2.* FROM t1 JOIN t2 ON …` returns NULLs; a three-table ON chain loses rows; non-inlined correlated subqueries ignore the outer row; TableAgg `count`/`sum` fast path ignores ADD COLUMN defaults | front-end review | not started (after planner wave) |
-| W5.22 | DML: single-column UPDATE fails on rows older than ADD COLUMN; `DELETE … LIMIT n OFFSET m` ignores OFFSET; `INSERT INTO t(rowid, …)` drops the rowid | front-end review | in progress (wave 2 DML) |
+| W5.22 | DML: single-column UPDATE fails on rows older than ADD COLUMN; `DELETE … LIMIT n OFFSET m` ignores OFFSET; `INSERT INTO t(rowid, …)` drops the rowid | front-end review | done (wave 2) |
 | W5.23 | FTS column reads shifted by one (`SELECT title` returns body); `DEFAULT -3` does not parse in DDL | front-end review | done (wave 2; FTS hidden match column was exposed, not shifted) |
 | W5.24 | View SQL and run-time re-prepared subqueries are not name-checked at prepare | front-end review | not started |
-| W5.25 | DML (verified on `main` too): `INSERT INTO nosuch …` succeeds silently; NULL into an INTEGER PRIMARY KEY fails UNIQUE instead of allocating a rowid; `'abc'` accepted into an INTEGER PRIMARY KEY; `INSERT … SELECT` overwrites an existing key; constraint failures report `Error` not `Constraint`; parameters in a CTE of `INSERT … SELECT` bind NULL | public API review | in progress (wave 2 DML) |
+| W5.25 | DML (verified on `main` too): `INSERT INTO nosuch …` succeeds silently; NULL into an INTEGER PRIMARY KEY fails UNIQUE instead of allocating a rowid; `'abc'` accepted into an INTEGER PRIMARY KEY; `INSERT … SELECT` overwrites an existing key; constraint failures report `Error` not `Constraint`; parameters in a CTE of `INSERT … SELECT` bind NULL | public API review | done (wave 2; constraint errors now code 19 + extended code) |
 | W5.26 | Concurrent `Open` can fail "Cannot validate database: Busy" | public API review | done (wave 2; .NET implicit Unix file lock, empty-file init deadlock, mid-load schema reload) |
 | W5.27 | Now unused: `BindLiteralValue`, `SqlNormalizer.ComputeSqlHash`, some `SatsaviLimits` constants | public API review | done (wave 2; 15 unused public `SatsaviLimits` constants kept — public API) |
 | W5.28 | Planner review: LEFT JOIN followed by another join returns wrong rows; DISTINCT/GROUP BY treat 12 and 12.0 as different; `count(*)` over a DISTINCT/grouped subquery ignores the inner DISTINCT/GROUP BY; `*` over an aliased subquery shows base-table columns; `EXISTS (SELECT 1 FROM t WHERE t.id > 5)` binds `t.id` to the outer table; `t.*` compiles to NULL outside RIGHT JOIN queries; subqueries cannot see outer CTEs | planner review | not started |
@@ -138,7 +138,7 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.32 | Performance check: parameterized ranges (`amount >= ?2 AND amount < ?3`) no longer use the `IndexCountRange` count path; re-run `ScaleQualification` | planner review | not started |
 | W5.33 | Multi-statement scripts (`TryExecuteScriptNonQuery`) skip the snapshot refresh, so a read-only script can use a stale schema | storage wave 2 | done (wave 2) |
 | W5.34 | Rollback mode re-reads every page on each read lock; keep the cache when the change counter is unchanged (measure first) | storage wave 2 | not started |
-| W5.35 | Data integrity: `UPDATE` on an FTS table opens root page 1 and overwrites a `satsavi_master` row; FTS INSERT ignores an explicit rowid; INSERT with the wrong number of values is accepted | SQL surface wave 2 | in progress (wave 2 DML) |
+| W5.35 | Data integrity: `UPDATE` on an FTS table opens root page 1 and overwrites a `satsavi_master` row; FTS INSERT ignores an explicit rowid; INSERT with the wrong number of values is accepted | SQL surface wave 2 | done (wave 2) |
 | W5.36 | Arithmetic/CAST: text operands treated as 0 (`1 + '1'` = 1); `MIN / -1` throws; `CAST(2.5 AS INTEGER)` stays 2.5; `CAST(x AS NUMERIC)` gives REAL; `CAST('abc' AS INTEGER)` stays text; `sum(x) OVER ()` = 0; `typeof(sum(x))` NULL | SQL surface wave 2 | in progress (wave 2 planner) |
 | W5.37 | `like()`/`glob()` as functions do not parse; `likelihood` constant unchecked; `json_extract` accepts bad paths; `json_array_length(number)` NULL (SQLite 0); date functions reject Julian days below 1,000,000; sum/total/avg use naive (not compensated) summation | SQL surface wave 2 | not started |
 | W5.38 | Test robustness: `GroupCommitCoordinatorTests.FileBackedConcurrentCommitsUseFewerDurabilityBarriersThanCommits` fails under heavy host load (passes 8/8 alone); make the assertion independent of scheduler timing | coordinator | not started |
@@ -146,11 +146,12 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.40 | ATTACH is unsafe: data written to an attached database is never committed (lost on close; no cross-file atomic commit); attached databases lose indexes and triggers; index/trigger names are shared across schemas; `DROP TABLE aux.x` removes `main.x` from memory; unqualified names do not search attached databases; `ATTACH ':memory:'` creates `database.satsavi` in the working directory; `PRAGMA database_list` shows only main. Blocks TEMP (W0.7). Qualified `aux.x` no longer resolves to `main.x` (fixed) | coordination wave 2 | not started |
 | W5.41 | `sum(b)`/`count(b)` ignore an `ALTER TABLE ADD COLUMN … DEFAULT` value (W5.21 TableAgg item) | coordination wave 2 | in progress (wave 2 planner) |
 | W5.42 | Load-sensitive tests: `BackgroundWalCheckpoint_MultipleWritersShareSchedulerAndPreserveCommits` ("commit failed: Busy" twice under load, 20+ clean reruns), an allocation-limit test and a multi-process test (with W5.38) | coordination wave 2 | not started |
-| W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | in progress (wave 2 DML) |
-| W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | in progress (wave 2 DML) |
-| W5.7 | A subquery that fails at run time returns partial results without an error | schema review | in progress (wave 2 DML) |
+| W5.43 | DML review: `c.rowid` wrong in joins and correlated subqueries; FTS column filters (`title:a`) return nothing; `WITH c AS (SELECT y …) SELECT * FROM c` returns extra columns; a non-integer PRIMARY KEY gets no unique index (duplicates accepted); `integrity_check` reports FK violations (SQLite does not); `Copy` opcode gave a wrong index key in upsert (worked around); AUTOINCREMENT does not fail with SQLITE_FULL at the max rowid; `INT PRIMARY KEY` treated as a rowid alias (SQLite: only `INTEGER`) | DML wave 2 | not started |
+| W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | done (wave 2) |
+| W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | done (wave 2, ADR-0019: `satsavi_sequence`; main database only) |
+| W5.7 | A subquery that fails at run time returns partial results without an error | schema review | done (wave 2) |
 | W5.8 | `SELECT * FROM view` returns all base-table columns; `count(*)` on FTS returns 0 | schema review | done (wave 2) |
-| W5.9 | FK actions (CASCADE, SET NULL, SET DEFAULT, RESTRICT) not enforced; FKs default ON (SQLite: OFF); `PRAGMA foreign_key_list` reports `NOACTION` | schema, tooling | in progress (wave 2 DML) |
+| W5.9 | FK actions (CASCADE, SET NULL, SET DEFAULT, RESTRICT) not enforced; FKs default ON (SQLite: OFF); `PRAGMA foreign_key_list` reports `NOACTION` | schema, tooling | done (wave 2, ADR-0014; FKs default OFF like SQLite) |
 | W5.10 | `quote(2.0)` returns `2`; `sum()` overflow returns REAL (SQLite: "integer overflow"); `abs(-9223372036854775808)` returns max (SQLite: error); `substr()` with no args throws `IndexOutOfRangeException` | tooling, execution | done (wave 2; sweep also fixed printf, math, string functions, CAST(NULL AS TEXT)) |
 | W5.11 | Stored schema SQL keeps a trailing `;` and `IF NOT EXISTS` (verify after W0.2) | tooling | done (wave 2) |
 | W5.12 | A reader whose WAL snapshot is re-taken (W1c.2) runs a statement compiled against the schema it saw before | storage review | done (wave 2) |
@@ -161,7 +162,9 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.17 | Owner decision: bump the schema format so older builds refuse files with trigger/FTS catalog rows (ADR-0005) | schema review | done (wave 2, ADR-0016: schema format 5 when trigger/virtual-table rows exist) |
 
 Behavior changes to note in release notes: leaving WAL needs sole access (ADR-0003); TEMP is rejected;
-after an exception the next `Step` restarts the statement from the beginning (ADR-0009).
+after an exception the next `Step` restarts the statement from the beginning (ADR-0009); commands are not
+pooled and a disposed command throws (ADR-0010); foreign keys default OFF and constraint failures raise
+code 19 (ADR-0014); a failed statement rolls back only itself (ADR-0018); schema format 5 (ADR-0016).
 
 ## W2 — Agent readiness and repo hygiene
 
