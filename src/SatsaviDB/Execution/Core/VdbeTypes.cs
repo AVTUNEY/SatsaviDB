@@ -382,7 +382,7 @@ internal sealed class VdbeCursor
     public bool NativeCompositeMaterializationAttempted;
     public SatsaviDB.Compiler.FtsIndex? FtsTable;
     public IEnumerator<long>? FtsScanEnum;
-    public HashSet<long>? FtsMatchRows;
+    public SatsaviDB.Compiler.FtsMatches? FtsMatchRows;
     public long FtsCurrentRowid;
     public SatsaviDB.Compiler.RTreeIndex? RTreeTable;
     public IEnumerator<long>? RTreeScanEnum;

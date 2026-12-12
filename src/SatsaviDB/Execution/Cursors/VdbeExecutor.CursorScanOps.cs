@@ -29,8 +29,7 @@ internal sealed partial class VdbeExecutor
             if (cur.FtsTable != null)
             {
                 cur.FtsScanEnum?.Dispose();
-                long[] ftsRows = cur.FtsMatchRows?.ToArray() ?? cur.FtsTable.Rowids();
-                Array.Sort(ftsRows);
+                long[] ftsRows = cur.FtsMatchRows?.Rowids ?? cur.FtsTable.Rowids();
                 cur.FtsScanEnum = ((IEnumerable<long>)ftsRows).GetEnumerator();
                 if (!cur.FtsScanEnum.MoveNext())
                 {

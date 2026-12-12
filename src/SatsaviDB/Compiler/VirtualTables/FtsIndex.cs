@@ -114,7 +114,12 @@ internal sealed class FtsIndex
         return _lastQuery;
     }
 
-    public HashSet<long> Match(string query) => Rows(Parse(query).Root);
+    public FtsMatches Match(string query)
+    {
+        long[] rowids = Rows(Parse(query).Root).ToArray();
+        Array.Sort(rowids);
+        return new FtsMatches(rowids);
+    }
 
     private HashSet<long> Rows(FtsNode node)
     {

@@ -122,7 +122,7 @@ public sealed partial class SatsaviConnection
             if (rc == ResultCode.OK)
             {
                 AutoCheckpointWalIfNeeded();
-            _deferredForeignKeys.Clear();
+                _deferredForeignKeys.Clear();
                 _transactionContext?.ClearIndexUndo();
                 _transactionContext?.MarkCommitted();
                 return;

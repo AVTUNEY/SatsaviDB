@@ -75,9 +75,8 @@ helpers via `Match`, `ParseQueryTerms`, `Docs`).
   upper case. A phrase without tokens is dropped beside other phrases and
   matches nothing alone (`FtsNodeKind.Nothing`).
 - `FtsIndex.Rows` evaluates the tree as rowid sets; `Matches` evaluates it for
-  one row and collects phrase positions. `KeepNearPositions` ports
-  `fts5ExprNearIsMatch`. Rows are scanned in rowid order (`FtsRows` sorting in
-  `ExecuteRewind`).
+  one row and collects phrase positions. `Match` returns ascending rowids (`FtsMatches`), which the connection caches. `KeepNearPositions` ports
+  `fts5ExprNearIsMatch`. Rows are scanned in rowid order.
 - `Rank` is FTS5's bm25: per phrase `ln((N - n + 0.5) / (n + 0.5))`, at least
   1e-6, with column weights. The weights of the last query are cached until the
   index changes (`ForgetDerivedState`).
