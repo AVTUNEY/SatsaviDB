@@ -78,7 +78,7 @@ public sealed class AttachedDatabaseTransactionTests : IDisposable
     }
 
     [Fact]
-    public void ConcurrentWritersThroughAttach_DoNotLoseUpdates()
+    public async Task ConcurrentWritersThroughAttach_DoNotLoseUpdates()
     {
         string mainA = _runner.PathFor("t", "main-a");
         string mainB = _runner.PathFor("t", "main-b");
@@ -110,7 +110,7 @@ public sealed class AttachedDatabaseTransactionTests : IDisposable
 
         Task first = Task.Run(() => Work(mainA));
         Task second = Task.Run(() => Work(mainB));
-        Task.WaitAll(first, second);
+        await Task.WhenAll(first, second);
 
         using var check = DbHelper.OpenFile(auxPath);
         Assert.Equal((2 * iterations).ToString(), DbHelper.Scalar(check, "SELECT n FROM counter WHERE id = 1"));

@@ -72,7 +72,7 @@ public sealed class JsonStreamingCursorTests
 
         using var reader = command.ExecuteReader();
         Assert.True(reader.Read());
-        Assert.Equal(expected, reader.IsDBNull(0) ? null : reader.GetValue(0).ToString());
+        Assert.Equal(expected, reader.IsDBNull(0) ? null : reader.GetValue(0)?.ToString());
         Assert.True(reader.IsDBNull(1));
         Assert.Equal("$", reader.GetString(2));
         Assert.False(reader.Read());

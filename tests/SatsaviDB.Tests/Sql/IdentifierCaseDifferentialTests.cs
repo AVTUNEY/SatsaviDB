@@ -343,7 +343,7 @@ public sealed class IdentifierCaseDifferentialTests
         }
     }
 
-    private static string FormatRow(int count, Func<int, bool> isNull, Func<int, object> value)
+    private static string FormatRow(int count, Func<int, bool> isNull, Func<int, object?> value)
     {
         var cells = new string[count];
         for (int i = 0; i < count; i++)
