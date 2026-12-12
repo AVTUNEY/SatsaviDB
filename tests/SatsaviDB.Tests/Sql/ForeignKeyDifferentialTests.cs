@@ -34,6 +34,21 @@ public sealed class ForeignKeyDifferentialTests
     }
 
     [Fact]
+    public void IntegrityCheck_DoesNotReportForeignKeyViolations()
+    {
+        SqliteScriptDifferential.AssertSameTranscript(
+            "PRAGMA foreign_keys = OFF",
+            "CREATE TABLE p(id INTEGER PRIMARY KEY)",
+            "CREATE TABLE c(x REFERENCES p(id))",
+            "INSERT INTO c VALUES(5)",
+            "PRAGMA integrity_check",
+            "PRAGMA quick_check",
+            "PRAGMA foreign_key_check",
+            "PRAGMA foreign_keys = ON",
+            "PRAGMA integrity_check");
+    }
+
+    [Fact]
     public void ParentDeleteAndUpdate_RunTheDeclaredActions()
     {
         var script = new System.Collections.Generic.List<string>(Schema)

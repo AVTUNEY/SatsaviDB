@@ -86,54 +86,6 @@ internal sealed partial class VdbeExecutor
         {
             var schema = connection.Schema;
             var errors = new StringBuilder(512);
-            foreach (var table in schema.AllTables())
-            {
-                for (int foreignKeyIndex = 0; foreignKeyIndex < table.ForeignKeys.Count; foreignKeyIndex++)
-                {
-                    var foreignKey = table.ForeignKeys[foreignKeyIndex];
-                    var parentTable = schema.FindTable(foreignKey.ParentTable);
-                    string parentPrimaryKey;
-                    if (foreignKey.ParentColName != null)
-                    {
-                        parentPrimaryKey = foreignKey.ParentColName;
-                    }
-                    else if (parentTable != null)
-                    {
-                        var primaryKeyColumn = parentTable.PkColumnIndex >= 0
-                            ? parentTable.Columns[parentTable.PkColumnIndex]
-                            : parentTable.Columns.Count > 0
-                                ? parentTable.Columns[0]
-                                : null;
-                        parentPrimaryKey = primaryKeyColumn?.Name ?? "rowid";
-                    }
-                    else
-                    {
-                        parentPrimaryKey = "rowid";
-                    }
-
-                    string childColumn = table.Columns.Count > foreignKey.LocalColIndex
-                        ? table.Columns[foreignKey.LocalColIndex].Name
-                        : "rowid";
-                    string sql =
-                        $"SELECT 1 FROM \"{table.Name}\" AS child WHERE child.\"{childColumn}\" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM \"{foreignKey.ParentTable}\" AS parent WHERE parent.\"{parentPrimaryKey}\" = child.\"{childColumn}\") LIMIT 1";
-                    try
-                    {
-                        using var check = connection.Prepare(sql);
-                        check.Vdbe.NoAutoCommit = true;
-                        if (check.Step() == StepResult.Row)
-                        {
-                            if (errors.Length > 0)
-                                errors.Append('\n');
-                            errors.Append(
-                                $"FOREIGN KEY constraint violation in table \"{table.Name}\" referencing \"{foreignKey.ParentTable}\"");
-                        }
-                    }
-                    catch
-                    {
-                    }
-                }
-            }
-
             connection.AppendIndexIntegrityErrors(errors);
             AppendUniqueIndexErrors(schema, errors);
             connection.AppendBTreeIntegrityErrors(errors);
