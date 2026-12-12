@@ -32,13 +32,27 @@ internal static class SqlCompilationPipeline
         }
         catch (SatsaviParseException exception)
         {
-            throw new SatsaviException(
-                $"Parse error: {exception.Message}", exception.ResultCode);
+            throw ToSatsaviException(exception);
         }
 
         syntax.OriginalSql = originalSql;
         return syntax;
     }
+
+    internal static List<Statement> ParseScript(string sql, SatsaviResourceLimits resourceLimits)
+    {
+        try
+        {
+            return new Parser(sql, limits: resourceLimits).ParseAll();
+        }
+        catch (SatsaviParseException exception)
+        {
+            throw ToSatsaviException(exception);
+        }
+    }
+
+    private static SatsaviException ToSatsaviException(SatsaviParseException exception)
+        => new($"Parse error: {exception.Message}", exception.ResultCode);
 
     internal static SatsaviStatement Generate(
         Statement syntax,

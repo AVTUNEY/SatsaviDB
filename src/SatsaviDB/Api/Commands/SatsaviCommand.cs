@@ -280,8 +280,7 @@ public sealed class SatsaviCommand : IDisposable
             return false;
 
         EnsureConnection();
-        var parser = new Parser(_commandText, limits: Connection!.ResourceLimits);
-        var statements = parser.ParseAll();
+        List<Statement> statements = SqlCompilationPipeline.ParseScript(_commandText, Connection!.ResourceLimits);
         if (statements.Count <= 1)
             return false;
 

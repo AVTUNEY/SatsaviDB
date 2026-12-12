@@ -130,7 +130,7 @@ internal sealed class Tokenizer
             while (_pos < _sql.Length && (char.IsLetterOrDigit(_sql[_pos]) || _sql[_pos] == '_' || _sql[_pos] == ':'))
                 _pos++;
             if (_pos == nameStart)
-                return new Token(TokenType.Illegal, c.ToString(), start);
+                throw Unrecognized(start);
             return new Token(TokenType.Variable, _sql[start.._pos], start);
         }
 
@@ -165,12 +165,14 @@ internal sealed class Tokenizer
             char c = _sql[_pos++];
             if (c == q)
             {
-                if (_pos < _sql.Length && _sql[_pos] == q) { sb.Append(q); _pos++; }
-                else break;
+                if (_pos >= _sql.Length || _sql[_pos] != q)
+                    return new Token(TokenType.String, sb.ToString(), start);
+                sb.Append(q);
+                _pos++;
             }
             else sb.Append(c);
         }
-        return new Token(TokenType.String, sb.ToString(), start);
+        throw Unrecognized(start);
     }
 
     private Token ReadNumber(int start)
@@ -196,14 +198,14 @@ internal sealed class Tokenizer
             _pos += 2;
             int hexStart = _pos;
             while (_pos < _sql.Length && (IsHexDigit(_sql[_pos]) || _sql[_pos] == '_')) _pos++;
-            if (_pos == hexStart)
-                return new Token(TokenType.Illegal, _sql[start.._pos], start);
-
-            if (_pos < _sql.Length && (char.IsLetterOrDigit(_sql[_pos]) || _sql[_pos] == '_'))
+            bool hasHexDigits = _pos > hexStart;
+            while (_pos < _sql.Length && (char.IsLetterOrDigit(_sql[_pos]) || _sql[_pos] == '_'))
             {
-                while (_pos < _sql.Length && (char.IsLetterOrDigit(_sql[_pos]) || _sql[_pos] == '_')) _pos++;
-                return new Token(TokenType.Illegal, _sql[start.._pos], start);
+                hasHexDigits = false;
+                _pos++;
             }
+            if (!hasHexDigits)
+                throw Unrecognized(start);
             return new Token(TokenType.Integer, _sql[start.._pos], start);
         }
 
@@ -237,7 +239,7 @@ internal sealed class Tokenizer
         if (_pos < _sql.Length && (char.IsLetter(_sql[_pos]) || _sql[_pos] == '_'))
         {
             while (_pos < _sql.Length && (char.IsLetterOrDigit(_sql[_pos]) || _sql[_pos] == '_')) _pos++;
-            return new Token(TokenType.Illegal, _sql[start.._pos], start);
+            throw Unrecognized(start);
         }
         string text = _sql[start.._pos];
         return new Token(isFloat ? TokenType.Float : TokenType.Integer, text, start);
@@ -283,17 +285,18 @@ internal sealed class Tokenizer
             char c = _sql[_pos++];
             if (c == close)
             {
-                if (close != ']' && _pos < _sql.Length && _sql[_pos] == close)
-                {
-                    sb.Append(c);
-                    _pos++;
-                }
-                else break;
+                if (close == ']' || _pos >= _sql.Length || _sql[_pos] != close)
+                    return new Token(TokenType.Id, sb.ToString(), start);
+                sb.Append(c);
+                _pos++;
             }
             else sb.Append(c);
         }
-        return new Token(TokenType.Id, sb.ToString(), start);
+        throw Unrecognized(start);
     }
+
+    private SatsaviParseException Unrecognized(int start)
+        => new($"unrecognized token: \"{_sql[start.._pos]}\"", start);
 
     private Token ReadOperator(int start)
     {
@@ -317,7 +320,6 @@ internal sealed class Tokenizer
             case '%': return new Token(TokenType.Percent, "%", start);
             case '&': return new Token(TokenType.Ampersand, "&", start);
             case '~': return new Token(TokenType.Tilde, "~", start);
-            case '^': return new Token(TokenType.Caret, "^", start);
             case '(': return new Token(TokenType.LParen, "(", start);
             case ')': return new Token(TokenType.RParen, ")", start);
             case ',': return new Token(TokenType.Comma, ",", start);
@@ -335,7 +337,7 @@ internal sealed class Tokenizer
 
             case '!':
                 if (next == '=') { _pos++; return new Token(TokenType.Ne, "!=", start); }
-                return new Token(TokenType.Illegal, "!", start);
+                throw Unrecognized(start);
 
             case '<':
                 if (next == '<') { _pos++; return new Token(TokenType.LShift, "<<", start); }
@@ -349,7 +351,7 @@ internal sealed class Tokenizer
                 return new Token(TokenType.Gt, ">", start);
 
             default:
-                return new Token(TokenType.Illegal, c.ToString(), start);
+                throw Unrecognized(start);
         }
     }
 
