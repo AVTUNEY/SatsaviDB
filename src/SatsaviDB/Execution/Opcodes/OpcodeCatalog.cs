@@ -32,10 +32,6 @@ internal readonly record struct OpcodeMetadata(
     internal bool Supported => (Traits & OpcodeTraits.Unsupported) == 0;
 }
 
-/// <summary>
-/// Single source of runtime metadata for every VDBE opcode. Dispatch stays in
-/// the executor switch; validation and diagnostics consume this catalog.
-/// </summary>
 internal static class OpcodeCatalog
 {
     private static readonly OpcodeMetadata?[] s_byValue = Build();

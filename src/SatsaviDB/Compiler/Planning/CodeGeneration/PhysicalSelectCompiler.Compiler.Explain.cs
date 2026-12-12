@@ -5,7 +5,6 @@ using VdbeType = SatsaviDB.Execution.Vdbe;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     internal static SatsaviStatement CompileExplain(

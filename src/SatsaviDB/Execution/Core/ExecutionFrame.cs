@@ -111,9 +111,6 @@ internal sealed class ExecutionFrame
         }
 
         ReleaseScratchBuffers();
-        // Plan-cache clones return to a template-specific object pool. Keeping their
-        // fixed-size buffers attached avoids three synchronized pool round trips on
-        // every short command while preserving exclusive ownership of the arrays.
         if (program.OwnerObjectPool == null)
         {
             program.ReturnRegistersToPool();

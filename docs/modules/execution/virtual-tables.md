@@ -20,7 +20,7 @@
 Cursors over FTS5, fts5vocab and R-tree tables are opened by `OpenRead` (`ExecuteBtreeCursorOpen`), which looks the table up by name in `connection.Schema` and sets `FtsTable`, `Fts5VocabRows` (`FtsIndex.GetSortedVocab()`) or `RTreeTable` instead of opening a B-tree cursor. `Rewind` / `Next` / `Column` then iterate `FtsMatchRows` or `FtsTable.Docs`, `Fts5VocabRows`, `RTreeMatchRowids` or `RTreeTable.Entries` (see `CursorScanOps`, `ColumnOps`).
 
 ## JSON cursors
-`JsonTableCursorState` (stored in `VdbeCursor.PVCur`, `IDisposable`):
+`JsonTableCursorState` (stored in `VdbeCursor.PVCur`, `IDisposable`) is owned by the statement cursor. Its current `JsonElement` is valid only while the `JsonDocument` it owns stays open:
 - `TryOpen(byte[], length, basePath, isTree)` first tries a streaming fast path (`TryInitializeStreamingArray`) for non-tree calls with a simple `$.name` path pointing at an array; otherwise it parses a `JsonDocument` (`Initialize`, `NavigateJsonPath`).
 - Iteration: `Rewind`, `MoveNext` (depth-first stack of `Frame`s for `json_tree`), `CountRows`.
 - Columns (`VdbeExecutor.ReadJsonTableColumn`, `JsonOps.cs`): 0 key (array index or name), 1 value, 2 type (`JsonTypeName`), 3 atom, 4 id, 5 parent (NULL for 0), 6 fullkey, 7 path; anything else NULL. Returns NULL for all columns when `HasCurrent` is false.

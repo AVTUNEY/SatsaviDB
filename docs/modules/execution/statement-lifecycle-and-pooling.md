@@ -85,7 +85,7 @@ SatsaviStatement ── _v ──────────────► Vdbe (p
 | `AMem[i]`, `AVar[i]` | `Release()` + `ReleaseTransientCollections()`. `Release` drops `Z` whatever the type flags (it returns the buffer only when `Dyn` is set) |
 | `ApCsr[i]` | `VdbeCursor.ResetTransientState(CursorPool)` (see below) |
 | `PResultRow` | Returned to `MemArrayPool` (cleared), set `null` |
-| Register and cursor arrays | Fresh programs (`OwnerObjectPool == null`): returned to the template's `RegPool` (`Array.Clear`) and `CursorArrayPool`. Clones: **kept attached** to the `Vdbe` object |
+| Register and cursor arrays | Fresh programs (`OwnerObjectPool == null`): returned to the template's `RegPool` (`Array.Clear`) and `CursorArrayPool`. Clones: **kept attached** to the `Vdbe` object. A plan-cache clone returns to its template's object pool anyway, so keeping its fixed-size buffers attached saves three synchronized pool round trips per short command while the arrays stay owned by exactly one clone |
 | `EVdbeState` | `Halt` |
 | Clone object | `ReturnObjectToPool` → `VdbeObjectPool.Return`, which nulls `Db`, `Btree`, `ApArg`, `PResultRow`, `ZErrMsg`, `PFrame`, `PDelFrame`, `TriggerParams`, `OwnerObjectPool`. It does **not** clear `AMem`, `AVar`, `ApCsr`, `CacheCtr`, `NChange`, `Pc`, `Rc` |
 

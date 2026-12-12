@@ -2,10 +2,6 @@ using System.Text.Json;
 
 namespace SatsaviDB.Execution;
 
-/// <summary>
-/// Statement-cursor-owned traversal state for json_each/json_tree. The current
-/// JsonElement is valid only while the owned JsonDocument remains open.
-/// </summary>
 internal sealed class JsonTableCursorState : IDisposable
 {
     private struct Frame
