@@ -171,6 +171,7 @@ internal sealed class VdbeBuilder
         Opcode.If => true,
         Opcode.IfNot => true,
         Opcode.AggSkipsBareColumns => true,
+        Opcode.IfTriggerIgnoredRow => true,
         Opcode.IfNullRow => true,
         Opcode.IfPos => true,
         Opcode.MustBeInt => true,

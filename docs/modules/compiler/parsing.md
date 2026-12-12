@@ -177,7 +177,7 @@ Items marked "observed" were reproduced against the built library.
 
 - `StatementSerializer` cannot express what the parser drops (see the
   items below: window `EXCLUDE`, INSERT alias, CAST type arguments,
-  explicit `NULLS FIRST`), and `RAISE(ROLLBACK, ...)` does not re-parse.
+  explicit `NULLS FIRST`).
 - `x NOT NULL` (two words): `ParseBinaryExpr` consumes NOT, then breaks
   without restoring it; the result is `x` (observed `SELECT 1 NOT NULL`
   returns 1).

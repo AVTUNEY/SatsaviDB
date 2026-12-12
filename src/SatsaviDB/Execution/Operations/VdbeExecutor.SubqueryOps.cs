@@ -6,6 +6,7 @@ namespace SatsaviDB.Execution;
 internal sealed partial class VdbeExecutor
 {
     private TriggerProgramState _triggerProgram;
+    private bool _triggerIgnoredRow;
 
     private void ExecuteTriggerStatement(in VdbeOp op, Mem[] aMem)
     {
@@ -25,7 +26,7 @@ internal sealed partial class VdbeExecutor
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
         try
         {
-            RunTriggerStatement(in op, aMem);
+            RunTriggerStatement(in op, aMem, connection);
         }
         catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
         {
@@ -47,8 +48,8 @@ internal sealed partial class VdbeExecutor
         {
             if ((op.P5 & VdbeOpFlags.TriggerProgramStart) != 0)
                 BeginTriggerProgram(connection, GetOrCreateTriggerCommands(connection, op.P4.Z!).ProgramKey);
-            if (!_triggerProgram.Skipped)
-                RunTriggerStatement(in op, aMem);
+            if (!_triggerProgram.Skipped && !_triggerProgram.IgnoresRow)
+                RunTriggerStatement(in op, aMem, connection);
         }
         catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
         {
@@ -99,6 +100,7 @@ internal sealed partial class VdbeExecutor
             connection.PopTriggerProgram();
         connection.LastInsertRowid = _triggerProgram.SavedLastInsertRowid;
         connection.Changes = _triggerProgram.SavedChanges;
+        _triggerIgnoredRow = _triggerProgram.IgnoresRow;
         _triggerProgram = default;
     }
 
@@ -107,117 +109,88 @@ internal sealed partial class VdbeExecutor
         internal bool Active;
         internal bool Skipped;
         internal bool Pushed;
+        internal bool IgnoresRow;
         internal long SavedLastInsertRowid;
         internal long SavedChanges;
     }
 
-    private void RunTriggerStatement(in VdbeOp op, Mem[] aMem)
+    private void RunTriggerStatement(in VdbeOp op, Mem[] aMem, global::SatsaviDB.SatsaviConnection connection)
     {
-        do
+        if (string.IsNullOrEmpty(op.P4.Z))
+            return;
+        var commands = GetOrCreateTriggerCommands(connection, op.P4.Z);
+        if (commands.ReadsRowValues && op.P2 > 0)
         {
-            var encoded = op.P4.Z;
-            if (!string.IsNullOrEmpty(encoded) && _v.Db is global::SatsaviDB.SatsaviConnection trigConn)
+            commands.WhenCommand?.DiscardCompiledStatement();
+            commands.BodyCommand?.DiscardCompiledStatement();
+        }
+
+        bool evaluatesWhen = (op.P5 & VdbeOpFlags.TriggerStatement) == 0 ||
+                             (op.P5 & VdbeOpFlags.TriggerProgramStart) != 0;
+        if (op.P2 <= 0 || string.IsNullOrEmpty(commands.TableName))
+        {
+            RunTriggerCommands(commands, evaluatesWhen, connection);
+            return;
+        }
+
+        var schema = connection.Schema;
+        var table = schema.FindTableByKey(commands.TableName);
+        if (table == null)
+            return;
+        var outerTable = schema.TriggerTableInfo;
+        var outerNewRow = schema.TriggerNewRow;
+        var outerOldRow = schema.TriggerOldRow;
+        using var newRow = op.P1 > 0 ? MemArrayPool.RentRaii(op.P2) : default;
+        using var oldRow = op.P3 > 0 ? MemArrayPool.RentRaii(op.P2) : default;
+        try
+        {
+            schema.TriggerTableInfo = table;
+            schema.TriggerNewRow = op.P1 > 0 ? ShareTriggerRow(aMem, op.P1, op.P2, newRow.Array) : null;
+            schema.TriggerOldRow = op.P3 > 0 ? ShareTriggerRow(aMem, op.P3, op.P2, oldRow.Array) : null;
+            RunTriggerCommands(commands, evaluatesWhen, connection);
+        }
+        finally
+        {
+            schema.TriggerNewRow = outerNewRow;
+            schema.TriggerOldRow = outerOldRow;
+            schema.TriggerTableInfo = outerTable;
+        }
+    }
+
+    private static Mem[] ShareTriggerRow(Mem[] registers, int firstRegister, int columnCount, Mem[] row)
+    {
+        for (int i = 0; i < columnCount; i++)
+        {
+            int register = firstRegister + i;
+            if (register < registers.Length)
+                ShallowCopy(registers[register], ref row[i]);
+            else
+                row[i].SetNull();
+        }
+
+        return row;
+    }
+
+    private void RunTriggerCommands(
+        TriggerCommandSet commands, bool evaluatesWhen, global::SatsaviDB.SatsaviConnection connection)
+    {
+        connection.EnterNestedStatement();
+        try
+        {
+            if (evaluatesWhen && commands.WhenCommand != null && commands.WhenCommand.ExecuteScalar() is not 1L)
             {
-                var commands = GetOrCreateTriggerCommands(trigConn, encoded);
-                if (commands.ReadsRowValues && op.P2 > 0)
-                {
-                    commands.WhenCommand?.DiscardCompiledStatement();
-                    commands.BodyCommand?.DiscardCompiledStatement();
-                }
-                string tableName = commands.TableName;
-
-                int newBase = op.P1;
-                int nCols2 = op.P2;
-                int oldBase = op.P3;
-
-                if (nCols2 > 0 && !string.IsNullOrEmpty(tableName))
-                {
-                    var trigTable = trigConn.Schema.FindTableByKey(tableName);
-                    if (trigTable != null)
-                    {
-                        trigConn.Schema.TriggerTableInfo = trigTable;
-                        using var newRowRented = newBase > 0 ? MemArrayPool.RentRaii(nCols2) : default;
-                        using var oldRowRented = oldBase > 0 ? MemArrayPool.RentRaii(nCols2) : default;
-
-                        if (newBase > 0)
-                        {
-                            var newRow = newRowRented.Array;
-                            for (int ni = 0; ni < nCols2; ni++)
-                            {
-                                int ri = newBase + ni;
-                                if (ri < aMem.Length)
-                                    ShallowCopy(aMem[ri], ref newRow[ni]);
-                                else
-                                    newRow[ni].SetNull();
-                            }
-                            trigConn.Schema.TriggerNewRow = newRow;
-                        }
-
-                        if (oldBase > 0)
-                        {
-                            var oldRow = oldRowRented.Array;
-                            for (int oi = 0; oi < nCols2; oi++)
-                            {
-                                int ri = oldBase + oi;
-                                if (ri < aMem.Length)
-                                    ShallowCopy(aMem[ri], ref oldRow[oi]);
-                                else
-                                    oldRow[oi].SetNull();
-                            }
-                            trigConn.Schema.TriggerOldRow = oldRow;
-                        }
-
-                        bool shouldFire = true;
-                        if (commands.WhenCommand != null)
-                        {
-                            var whenResult = commands.WhenCommand.ExecuteScalar();
-                            shouldFire = whenResult switch
-                            {
-                                null => false,
-                                long l => l != 0,
-                                int iv => iv != 0,
-                                double d => d != 0.0,
-                                _ => whenResult.ToString() != "0"
-                            };
-                        }
-
-                        try
-                        {
-                            if (shouldFire && commands.BodyCommand != null)
-                                commands.BodyCommand.ExecuteNonQuery();
-                        }
-                        finally
-                        {
-                            trigConn.Schema.TriggerNewRow = null;
-                            trigConn.Schema.TriggerOldRow = null;
-                            trigConn.Schema.TriggerTableInfo = null;
-                        }
-                    }
-                }
-                else
-                {
-                    bool shouldFire = true;
-                    if (commands.WhenCommand != null)
-                    {
-                        var whenResult = commands.WhenCommand.ExecuteScalar();
-                        shouldFire = whenResult switch
-                        {
-                            null => false,
-                            long l => l != 0,
-                            int iv => iv != 0,
-                            double d => d != 0.0,
-                            _ => whenResult.ToString() != "0"
-                        };
-                    }
-
-                    if (shouldFire && commands.BodyCommand != null)
-                        commands.BodyCommand.ExecuteNonQuery();
-                }
+                _triggerProgram.Skipped = true;
+                return;
             }
 
-            break;
-
-        } while (false);
+            commands.BodyCommand?.ExecuteNonQuery();
+            if (connection.TakeRowIgnoreRequest())
+                _triggerProgram.IgnoresRow = true;
+        }
+        finally
+        {
+            connection.LeaveNestedStatement();
+        }
     }
 
     private TriggerCommandSet GetOrCreateTriggerCommands(

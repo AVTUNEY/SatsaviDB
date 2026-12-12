@@ -153,14 +153,13 @@ internal static partial class DmlCompiler
                 ExprCompiler.EmitStorageAffinity(_b, _table, _baseReg, _columnCount);
             if (_table.IsStrict)
                 EmitStrictTypeChecks(_table, _baseReg, _b);
+            EmitBeforeTriggers(rowDone);
             EmitRowid();
             EmitGeneratedColumns(_table, _baseReg, _ins.Table, Context, virtualOnly: false);
             EmitNotNullAndCheckConstraints(rowDone);
             EmitPrimaryKeyConflict(rowDone, upsertLabel);
             EmitUniqueConflicts(rowDone, upsertLabel);
 
-            TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.Before, _schema, _b,
-                newRowBase: _baseReg, nCols: _columnCount);
             EmitStoredRecord(_table, _baseReg, _columnCount, _recordReg, Context);
             int insertAddr = _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
             _b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertSetsLastRowid;
@@ -170,7 +169,7 @@ internal static partial class DmlCompiler
                 new ForeignKeyEmitter(_b, Context, _schema).EmitChildChecks(_table, _baseReg, null);
             if (_ins.Returning is { Count: > 0 })
                 EmitReturningFromRegs(_ins.Returning, _baseReg, _columnCount, _rowidReg, _table, Context, _b);
-            TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.After, _schema, _b,
+            TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.After, _schema, _b, rowDone,
                 newRowBase: _baseReg, nCols: _columnCount);
 
             if (HasUpsertUpdate)
@@ -205,6 +204,31 @@ internal static partial class DmlCompiler
             };
             rowCtx.Tables.Add((_ins.Table, _table, InsertTableCursor));
             return rowCtx;
+        }
+
+        private void EmitBeforeTriggers(int rowDone)
+        {
+            if (!_schema.TriggersForTable(_table, TriggerEvent.Insert, TriggerTiming.Before).Any())
+                return;
+
+            int triggerRow = Context.AllocTemp(_columnCount);
+            for (int i = 0; i < _columnCount; i++)
+                _b.AddOp2(Opcode.SCopy, _baseReg + i, triggerRow + i);
+            if (_rowidAlias >= 0)
+                EmitTriggerRowid(triggerRow + _rowidAlias);
+            EmitGeneratedColumns(_table, triggerRow, _ins.Table, Context, virtualOnly: false);
+            TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.Before, _schema, _b, rowDone,
+                newRowBase: triggerRow, nCols: _columnCount);
+        }
+
+        private void EmitTriggerRowid(int aliasReg)
+        {
+            int supplied = _b.MakeLabel();
+            if (_explicitRowidPosition >= 0)
+                _b.AddOp2(Opcode.SCopy, _explicitRowidReg, aliasReg);
+            _b.AddOp2(Opcode.NotNull, aliasReg, supplied);
+            _b.AddOp2(Opcode.Integer, -1, aliasReg);
+            _b.ResolveLabel(supplied);
         }
 
         private bool RowidComesFromValue => _explicitRowidPosition >= 0 || _rowidAlias >= 0;
@@ -414,99 +438,43 @@ internal static partial class DmlCompiler
         private void EmitUpsertUpdate(int rowDone)
         {
             _b.AddOp3(Opcode.NotExists, InsertTableCursor, rowDone, _existingRowidReg);
-            if (_ins.UpsertConflictWhere != null)
+            EmitSkipUnlessTrue(_ins.UpsertConflictWhere, Context, rowDone);
+            var excludedCtx = new CompileContext(Context)
             {
-                int whereReg = Context.AllocTemp();
-                ExprCompiler.Compile(_ins.UpsertConflictWhere, whereReg, Context);
-                _b.AddOp2(Opcode.IfNot, whereReg, rowDone);
-            }
+                RowBaseReg = _baseReg,
+                RowTable = _table,
+                RowTableName = "excluded",
+                RowRequiresQualifier = true,
+            };
+            EmitSkipUnlessTrue(_ins.UpsertDoUpdateWhere, excludedCtx, rowDone);
 
-            int updateBase = Context.AllocTemp(_columnCount);
-            int updateRecord = Context.AllocTemp();
-            EmitStoredRowRead(updateBase, _existingRowidReg);
-
-            var excludedCtx = new CompileContext(Context) { RowBaseReg = _baseReg, RowTable = _table, RowTableName = "excluded", RowRequiresQualifier = true };
-            if (_ins.UpsertDoUpdateWhere != null)
+            var update = new UpdateStmt
             {
-                int whereReg = excludedCtx.AllocTemp();
-                ExprCompiler.Compile(_ins.UpsertDoUpdateWhere, whereReg, excludedCtx);
-                _b.AddOp2(Opcode.IfNot, whereReg, rowDone);
-            }
+                Table = _ins.Table,
+                Schema = _ins.Schema,
+                Sets = _ins.UpsertSetClauses!,
+                Returning = _ins.Returning,
+            };
+            var updatedColumns = new string[update.Sets.Count];
+            for (int i = 0; i < updatedColumns.Length; i++)
+                updatedColumns[i] = update.Sets[i].Col;
+            int setValues = Context.AllocTemp(update.Sets.Count);
+            for (int i = 0; i < update.Sets.Count; i++)
+                ExprCompiler.Compile(update.Sets[i].Val, setValues + i, excludedCtx);
 
-            var sets = _ins.UpsertSetClauses!;
-            int valuesReg = Context.AllocTemp(sets.Count);
-            for (int i = 0; i < sets.Count; i++)
-                ExprCompiler.Compile(sets[i].Val, valuesReg + i, excludedCtx);
-            int rowidSet = -1;
-            for (int i = 0; i < sets.Count; i++)
-            {
-                int column = _table.ColumnIndex(sets[i].Col);
-                if ((column >= 0 && column == _rowidAlias) || (column < 0 && IsRowidName(sets[i].Col)))
-                    rowidSet = i;
-            }
-
-            int updatedRowid = _existingRowidReg;
-            if (rowidSet >= 0)
-                updatedRowid = EmitUpsertNewRowid(valuesReg + rowidSet, rowDone);
-            EmitIndexWrites(Opcode.IdxDelete, updateBase, _existingRowidReg);
-            for (int i = 0; i < sets.Count; i++)
-            {
-                int column = _table.ColumnIndex(sets[i].Col);
-                if (column >= 0)
-                    _b.AddOp2(Opcode.SCopy, valuesReg + i, updateBase + column);
-            }
-            ExprCompiler.EmitStorageAffinity(_b, _table, updateBase, _columnCount);
-
-            if (_rowidAlias >= 0)
-                _b.AddOp2(Opcode.SCopy, updatedRowid, updateBase + _rowidAlias);
-            EmitGeneratedColumns(_table, updateBase, _ins.Table, Context, virtualOnly: false);
-            EmitStoredRecord(_table, updateBase, _columnCount, updateRecord, Context);
-            if (rowidSet >= 0)
-                EmitUpsertMove(updatedRowid, updateRecord);
-            else
-                EmitUpsertRewrite(updateRecord);
-            EmitIndexWrites(Opcode.IdxInsert, updateBase, updatedRowid);
-            if (_ins.Returning is { Count: > 0 })
-                EmitReturningFromRegs(_ins.Returning, updateBase, _columnCount, updatedRowid, _table, Context, _b);
+            var row = new UpdateRowCompilation(update, _table, _b, Context, _schema, updatedColumns,
+                new SharedRowCursors(InsertTableCursor, InsertIndexCursorBase, Indexes));
+            row.AllocateRegisters();
+            row.EmitRow(rowDone, setValues);
         }
 
-        private int EmitUpsertNewRowid(int valueReg, int rowDone)
+        private void EmitSkipUnlessTrue(Expr? condition, CompileContext context, int skipLabel)
         {
-            int newRowid = Context.AllocTemp();
-            int isInteger = _b.MakeLabel();
-            int noConflict = _b.MakeLabel();
-            _b.AddOp2(Opcode.SCopy, valueReg, newRowid);
-            int check = _b.AddOp2(Opcode.MustBeInt, newRowid, 0);
-            _b.AddOp2(Opcode.Goto, 0, isInteger);
-            _b.JumpHere(check);
-            _b.AddOp4Str(Opcode.Halt, (int)ResultCode.Mismatch, 0, 0, "datatype mismatch");
-            _b.ResolveLabel(isInteger);
-            _b.AddOp3(Opcode.Eq, newRowid, noConflict, _existingRowidReg);
-            _b.AddOp3(Opcode.NotExists, InsertTableCursor, noConflict, newRowid);
-            string keyName = _rowidAlias >= 0 ? _table.Columns[_rowidAlias].Name : "rowid";
-            int code = _rowidAlias >= 0 ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintRowId;
-            _b.AddOp4Str(Opcode.Halt, code, ConstraintAction.Abort, 0, $"UNIQUE constraint failed: {_table.Name}.{keyName}");
-            _b.ResolveLabel(noConflict);
-            _b.AddOp3(Opcode.NotExists, InsertTableCursor, rowDone, _existingRowidReg);
-            return newRowid;
-        }
-
-        private void EmitUpsertMove(int newRowid, int record)
-        {
-            int inPlace = _b.MakeLabel();
-            int written = _b.MakeLabel();
-            _b.AddOp3(Opcode.Eq, newRowid, inPlace, _existingRowidReg);
-            int delete = _b.AddOp2(Opcode.Delete, InsertTableCursor, 0);
-            int insert = _b.AddOp3(Opcode.Insert, InsertTableCursor, record, newRowid);
-            _b.AddOp2(Opcode.Goto, 0, written);
-            _b.ResolveLabel(inPlace);
-            EmitUpsertRewrite(record);
-            _b.ResolveLabel(written);
-        }
-
-        private void EmitUpsertRewrite(int record)
-        {
-            int insert = _b.AddOp3(Opcode.Insert, InsertTableCursor, record, _existingRowidReg);
+            if (condition == null)
+                return;
+            int conditionReg = context.AllocTemp();
+            ExprCompiler.Compile(condition, conditionReg, context);
+            _b.AddOp2(Opcode.IfNot, conditionReg, skipLabel);
         }
     }
 }

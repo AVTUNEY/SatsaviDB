@@ -385,7 +385,7 @@ internal sealed partial class Parser
             if (raiseT.Type == TokenType.Abort || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "ABORT"))) { _tok.Next(); raiseHow = RaiseType.Abort; }
             else if (raiseT.Type == TokenType.Fail || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "FAIL"))) { _tok.Next(); raiseHow = RaiseType.Fail; }
             else if (raiseT.Type == TokenType.Ignore || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "IGNORE"))) { _tok.Next(); raiseHow = RaiseType.Ignore; }
-            else if (raiseT.Type == TokenType.Rollback2 || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "ROLLBACK"))) { _tok.Next(); raiseHow = RaiseType.Rollback; }
+            else if (raiseT.Type is TokenType.Rollback or TokenType.Rollback2 || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "ROLLBACK"))) { _tok.Next(); raiseHow = RaiseType.Rollback; }
             string? raiseMsg = null;
             if (_tok.TryConsume(TokenType.Comma))
             {

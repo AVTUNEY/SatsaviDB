@@ -91,6 +91,7 @@ internal static class VdbeInvariantValidator
             case Opcode.If:
             case Opcode.IfNot:
             case Opcode.AggSkipsBareColumns:
+            case Opcode.IfTriggerIgnoredRow:
             case Opcode.IfNullRow:
             case Opcode.IfPos:
             case Opcode.MustBeInt:

@@ -34,6 +34,12 @@ explicit transaction is kept. Decision record: `docs/adr/0018-statement-level-ro
   `EndFailedStatementScope`): `Fail` keeps the statement's earlier changes (releases the savepoint; in
   autocommit commits them), `Rollback` rolls back the whole transaction (`RollbackTransactionDirect` inside an
   explicit transaction), `Abort` (default, and every exception) undoes the statement as above.
+- A nested statement (`SatsaviConnection.IsRunningNestedStatement`: trigger body or foreign-key action) never rolls
+  back the transaction itself. It leaves its action in `PendingConstraintAction`, and the outermost statement
+  applies it (`TakeFailureAction`, `EndStatementScopeAfterException`), so `RAISE(FAIL)`, `RAISE(ROLLBACK)` and
+  `OR ROLLBACK` inside a trigger act on the statement that fired it. RAISE errors use SQLITE_CONSTRAINT_TRIGGER
+  (1811). `RAISE(IGNORE)` is a successful `Halt` with `ConstraintAction.IgnoreRow`: the rest of the trigger and the
+  current row are skipped, earlier changes stay (`Sql/TriggerRaiseDifferentialTests.cs`).
 - Every storage rollback clears the connection's next-rowid cache (`ReloadIndexesAfterStorageRollback`,
   `RollbackIndexChanges`), so a rolled-back insert does not leave a rowid gap.
 - A `PagerCrashInjectionException` (simulated crash) leaves `Step` without any rollback, so the crash leaves

@@ -108,9 +108,7 @@ internal sealed partial class VdbeExecutor
             }
             else if (result != StepResult.Row)
             {
-                bool keepsChanges = _haltConstraintAction == ConstraintAction.Fail;
                 EndFailedStatementScope();
-                PublishRowChanges(keepsChanges ? _v.NChange : 0);
             }
             return result;
         }
@@ -128,8 +126,7 @@ internal sealed partial class VdbeExecutor
         }
         catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
         {
-            AbortStatementScopeAfterException();
-            PublishRowChanges(0);
+            EndStatementScopeAfterException();
             ReleaseExecutionState();
             _frame.ResetProgram();
             throw;

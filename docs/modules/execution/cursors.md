@@ -28,8 +28,8 @@ Handlers test fields in a fixed order rather than switching on `ECurType`: `PVCu
 - `ExecuteBtreeCursorOpen` and `ExecuteIndexCursorOpen` go through `OpenOrRewindBtreeCursor`. It rewinds the existing `PBtCursor` (`BTree.MoveToRootPub`) only when it belongs to the same `BTree`, root page, write flag and `KeyInfo`, is not faulted, and the B-tree's `Pager.ContentVersion` equals `BtCursorContentVersion` recorded when the cursor was opened. Otherwise it closes the old cursor into `Vdbe.CursorPool` and opens a new one. A `BtCursor` kept across a statement reset therefore never walks pages that changed after it was positioned.
 - For `schema.table` names, `ResolveCursorBtree` picks `SatsaviConnection.GetAttachedBtree(schemaPrefix)` instead of `Vdbe.Btree`; the same open/rewind rule applies, so the cursor it replaces is closed.
 - `OpenIndex` uses the materialised `IndexInfo.Entries` (`UseMaterializedIndex`) only when the connection is not in a write transaction and `IndexInfo.StorageCurrent` is true; otherwise it seeks the persistent index B-tree natively. `ExecuteSeekGreaterOrEqual` switches to `PersistentIndexStore.LoadBounded` after 32 two-column integer seeks.
-- `NewRowid` on a table b-tree takes the connection's next-rowid cache (`SatsaviConnection.TryTakeCachedNextRowid`),
-  or reads `Last` and seeds the cache with `NoteInsertedRowid`. It records the value in `AllocatedRowid`; `Insert`
+- `NewRowid` on a table b-tree takes the connection's next-rowid cache (`SatsaviConnection.TryGetCachedNextRowid`),
+  or reads `Last`. Allocating does not advance the cache, so a row that is then ignored leaves no gap. It records the value in `AllocatedRowid`; `Insert`
   advances the cache only for that rowid and drops it (`InvalidateRowidCache`) for any other, so an explicit rowid
   never seeds the cache below the table's maximum (it used to, and later `NewRowid`s overwrote existing rows). When
   the largest rowid is 2^63-1 it tries 100 random rowids in 1..2^62 like SQLite (`TryChooseUnusedRowid`) and then

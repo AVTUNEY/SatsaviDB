@@ -50,7 +50,8 @@ Several handlers inspect the *following* ops and, when they match a fixed shape,
 ### Sub-programs and nested SQL
 - `Program` (`ExecuteProgram`) builds a new `Vdbe` and `VdbeExecutor` for `P4.PProgram`, sharing `Db` and `Btree`, and steps it to completion. The nested executor's resources (cursors, `BtCursor`s) are never released explicitly.
 - `SqlExec` runs `P4.Z` through `connection.CreateCommand().ExecuteNonQuery()` (with `BypassOperationLease`) and swallows all exceptions on purpose: a nested SQL failure never halts the parent program.
-- `VCallStmt` runs trigger bodies via cached `SatsaviCommand`s (`ExecutionFrame.TriggerCommands`), passing NEW/OLD rows through `Schema.TriggerNewRow` / `TriggerOldRow`.
+- `VCallStmt` runs trigger bodies via cached `SatsaviCommand`s (`ExecutionFrame.TriggerCommands`), passing NEW/OLD rows through `Schema.TriggerNewRow` / `TriggerOldRow`, which are restored to the outer trigger's rows afterwards. WHEN is evaluated once, on the first statement of the program.
+- `IfTriggerIgnoredRow` jumps to `P2` when the trigger program that just ended ran `RAISE(IGNORE)`.
 
 ### Schema opcodes (`Operations/VdbeExecutor.SchemaOps.cs`)
 

@@ -95,6 +95,8 @@ internal sealed partial class VdbeExecutor
                     if (!string.IsNullOrEmpty(op.P4.Z)) _v.ZErrMsg = op.P4.Z;
                     if (op.P1 == 0)
                     {
+                        if (op.P2 == ConstraintAction.IgnoreRow)
+                            (_v.Db as global::SatsaviDB.SatsaviConnection)?.RequestRowIgnore();
                         bool inExplicit = _v.Db is global::SatsaviDB.SatsaviConnection hc && hc.InExplicitTransaction;
                         if (!_v.NoAutoCommit && !inExplicit && !_statementJoinedWriteTransaction)
                         {
@@ -128,6 +130,15 @@ internal sealed partial class VdbeExecutor
 
                 case Opcode.Noop:
                 case Opcode.Explain:
+                    break;
+
+                case Opcode.IfTriggerIgnoredRow:
+                    if (_triggerIgnoredRow)
+                    {
+                        _triggerIgnoredRow = false;
+                        pc = op.P2;
+                        continue;
+                    }
                     break;
 
                 case Opcode.VCallStmt:

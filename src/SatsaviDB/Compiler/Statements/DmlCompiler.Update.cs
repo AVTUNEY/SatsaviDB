@@ -27,48 +27,7 @@ internal static partial class DmlCompiler
             if (schema.TriggersForTable(table, TriggerEvent.Update, TriggerTiming.InsteadOf,
                 updatedColNames).Any())
             {
-                var ctx2 = new CompileContext { Builder = b, Schema = schema };
-                int nCols2 = table.Columns.Count > 0 ? table.Columns.Count : upd.Sets.Count;
-                int viewCur = 50;
-                b.AllocCursor(viewCur + 1);
-                b.AddOp2(Opcode.OpenEphemeral, viewCur, 0);
-                b.AddOp4Str(Opcode.SubQueryEval, viewCur, 0, 0, table.ViewSql);
-                b.AddOp2(Opcode.Rewind, viewCur, b.MakeLabel());
-                int viewLoopTop = b.Vdbe.NOp;
-                int oldReg = ctx2.AllocTemp(nCols2);
-                int newReg = ctx2.AllocTemp(nCols2);
-                var updColToIdx = new System.Collections.Generic.Dictionary<string, int>(SqlIdentifier.Comparer);
-                for (int ci = 0; ci < table.Columns.Count; ci++)
-                    updColToIdx[table.Columns[ci].Name] = ci;
-                for (int ci = 0; ci < nCols2; ci++)
-                    b.AddOp3(Opcode.Column, viewCur, ci, oldReg + ci);
-                ctx2.Tables.Add((upd.Alias ?? upd.Table, table, viewCur));
-                for (int ci = 0; ci < nCols2; ci++)
-                    b.AddOp2(Opcode.SCopy, oldReg + ci, newReg + ci);
-                for (int si = 0; si < upd.Sets.Count; si++)
-                {
-                    ExprCompiler.Compile(upd.Sets[si].Val, newReg + si, ctx2);
-                    if (updColToIdx.TryGetValue(upd.Sets[si].Col, out int ci2) && ci2 < nCols2)
-                        b.AddOp2(Opcode.SCopy, newReg + si, newReg + ci2);
-                }
-                if (upd.Where != null)
-                {
-                    int condReg = ctx2.AllocTemp();
-                    ExprCompiler.Compile(upd.Where, condReg, ctx2);
-                    int skipLbl = b.MakeLabel();
-                    b.AddOp2(Opcode.IfNot, condReg, skipLbl);
-                    TriggerCompiler.EmitTriggers(table!, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
-                        newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
-                        updatedCols: updatedColNames);
-                    b.ResolveLabel(skipLbl);
-                }
-                else
-                {
-                    TriggerCompiler.EmitTriggers(table!, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
-                        newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
-                        updatedCols: updatedColNames);
-                }
-                b.AddOp2(Opcode.Next, viewCur, viewLoopTop);
+                CompileUpdateOfView(upd, table, updatedColNames, b, schema);
                 b.AddOp0(Opcode.Halt);
                 b.SetNumCols(0);
                 return;
@@ -618,6 +577,54 @@ internal static partial class DmlCompiler
         ExprCompiler.EmitStorageAffinity(b, table, newRowBase, nUpdCols);
         b.AddOp3(Opcode.MakeRecord, newRowBase, nUpdCols, recReg);
         EmitPositionedUpdateInsert(b, cursor, recReg, rowidReg);
+    }
+
+    private static void CompileUpdateOfView(
+        UpdateStmt upd, TableInfo view, string[] updatedColumns, VdbeBuilder b, DatabaseSchema schema)
+    {
+        const int viewCursor = 50;
+        var setColumns = new int[upd.Sets.Count];
+        for (int i = 0; i < setColumns.Length; i++)
+        {
+            setColumns[i] = view.ColumnIndex(upd.Sets[i].Col);
+            if (setColumns[i] < 0)
+                throw new SatsaviException($"no such column: {upd.Sets[i].Col}");
+        }
+
+        var ctx = new CompileContext { Builder = b, Schema = schema };
+        ctx.Tables.Add((upd.Alias ?? upd.Table, view, viewCursor));
+        int columnCount = view.Columns.Count;
+        int oldBase = ctx.AllocTemp(columnCount);
+        int newBase = ctx.AllocTemp(columnCount);
+        int valueBase = ctx.AllocTemp(Math.Max(setColumns.Length, 1));
+        b.AllocCursor(viewCursor + 1);
+        b.AddOp2(Opcode.OpenEphemeral, viewCursor, 0);
+        b.AddOp4Str(Opcode.SubQueryEval, viewCursor, 0, 0, view.ViewSql!);
+        int scanEnd = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, viewCursor, scanEnd);
+        int loopTop = b.Vdbe.NOp;
+        int rowDone = b.MakeLabel();
+        if (upd.Where != null)
+        {
+            int conditionReg = ctx.AllocTemp();
+            ExprCompiler.Compile(upd.Where, conditionReg, ctx);
+            b.AddOp2(Opcode.IfNot, conditionReg, rowDone);
+        }
+
+        for (int i = 0; i < columnCount; i++)
+        {
+            b.AddOp3(Opcode.Column, viewCursor, i, oldBase + i);
+            b.AddOp2(Opcode.SCopy, oldBase + i, newBase + i);
+        }
+        for (int i = 0; i < setColumns.Length; i++)
+            ExprCompiler.Compile(upd.Sets[i].Val, valueBase + i, ctx);
+        for (int i = 0; i < setColumns.Length; i++)
+            b.AddOp2(Opcode.SCopy, valueBase + i, newBase + setColumns[i]);
+        TriggerCompiler.EmitTriggers(view, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b, rowDone,
+            newRowBase: newBase, nCols: columnCount, oldRowBase: oldBase, updatedCols: updatedColumns);
+        b.ResolveLabel(rowDone);
+        b.AddOp2(Opcode.Next, viewCursor, loopTop);
+        b.ResolveLabel(scanEnd);
     }
 
     private static void EmitPositionedUpdateInsert(

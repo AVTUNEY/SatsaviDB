@@ -279,7 +279,7 @@ internal sealed partial class VdbeExecutor
         {
             var connection = ReferenceEquals(cursor.PBtCursor.Pbtree, _v.Btree) ? _v.Db as SatsaviConnection : null;
             if (connection != null &&
-                connection.TryTakeCachedNextRowid(cursor.PgnoRoot, out var cachedRowid) &&
+                connection.TryGetCachedNextRowid(cursor.PgnoRoot, out var cachedRowid) &&
                 cachedRowid != long.MinValue)
             {
                 rowid = cachedRowid;
@@ -303,7 +303,6 @@ internal sealed partial class VdbeExecutor
                 {
                     if (hasRows)
                         rowid = cursor.PBtCursor.IntegerKey() + 1;
-                    connection?.NoteInsertedRowid(cursor.PgnoRoot, rowid);
                 }
             }
 

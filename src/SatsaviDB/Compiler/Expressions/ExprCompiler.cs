@@ -841,15 +841,7 @@ internal static partial class ExprCompiler
 
             case ExprKind.Raise:
 
-                int raiseCode = expr.RaiseHow switch
-                {
-                    RaiseType.Ignore => 0,
-                    RaiseType.Rollback => 1,
-                    RaiseType.Abort => 2,
-                    RaiseType.Fail => 3,
-                    _ => 2
-                };
-                b.AddOp4Str(Opcode.Halt, raiseCode, 0, 0, expr.StrVal ?? "");
+                EmitRaise(expr, ctx);
                 b.AddOp2(Opcode.Null, 0, targetReg);
                 break;
 
@@ -859,6 +851,25 @@ internal static partial class ExprCompiler
         }
 
         return targetReg;
+    }
+
+    private static void EmitRaise(Expr expr, CompileContext ctx)
+    {
+        if (ctx.Schema.TriggerTableInfo == null)
+            throw new SatsaviException("RAISE() may only be used within a trigger-program");
+        if (expr.RaiseHow == RaiseType.Ignore)
+        {
+            ctx.Builder.AddOp2(Opcode.Halt, 0, ConstraintAction.IgnoreRow);
+            return;
+        }
+
+        int action = expr.RaiseHow switch
+        {
+            RaiseType.Fail => ConstraintAction.Fail,
+            RaiseType.Rollback => ConstraintAction.Rollback,
+            _ => ConstraintAction.Abort,
+        };
+        ctx.Builder.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintTrigger, action, 0, expr.StrVal ?? "");
     }
 
     private static bool TryCompileLikePrefix(Expr expr, int targetReg, CompileContext ctx)

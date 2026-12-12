@@ -159,7 +159,10 @@ Called by `SqlStatementCompiler.Compile`.
   are compiled into the body as literals, discards its compiled statement
   before every row when the SQL mentions `NEW.`/`OLD.`
   (`TriggerCommandSet.ReadsRowValues`); before this a multi-row statement ran
-  every row's trigger with the first row's values.
+  every row's trigger with the first row's values. `EmitTriggers` takes the label of the next row and emits
+  `IfTriggerIgnoredRow` after a trigger whose body contains `RAISE(IGNORE)`.
+- DML on a view (`CompileInsertIntoView`, `CompileUpdateOfView`) maps targets, value counts and SELECT sources
+  like a table and runs only the INSTEAD OF triggers (`Sql/InsteadOfTriggerDifferentialTests.cs`).
 - TCL: `BEGIN` -> `Transaction` (mode 0/1/2) + `AutoCommit 0`; `COMMIT` ->
   `AutoCommit 1`; `ROLLBACK` -> `AutoCommit 1,1` or `Savepoint 2 name`;
   `SAVEPOINT` -> `Savepoint 0`; `RELEASE` -> `Savepoint 1`. The `Savepoint` op calls
