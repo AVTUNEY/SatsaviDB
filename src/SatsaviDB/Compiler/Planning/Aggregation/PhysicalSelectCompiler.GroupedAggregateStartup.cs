@@ -357,23 +357,7 @@ internal static partial class PhysicalSelectCompiler
             }
         }
 
-        for (int i = 1; i < cursorMap.Count; i++)
-        {
-            if (startup.HashJoinKey[i] == null) continue;
-            if (startup.IndexProbe[i] != null || startup.RowidProbeExpr[i] != null) continue;
-
-            var spec = new HashJoinSpec(cursorMap[i].cursor, 0, 0, startup.HashJoinHtId[i]);
-            b.AddOp4(Opcode.BuildHashTable, 0, 0, 0, new P4Union { P = spec }, P4Type.HashTableSpec);
-            int endBuildLabel = b.MakeLabel();
-            b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, endBuildLabel);
-            int buildTop = b.Vdbe.NOp;
-            int innerKeyReg = ctx.AllocTemp();
-            ExprCompiler.Compile(startup.HashJoinKey[i]!.Value.InnerKey, innerKeyReg, ctx);
-            b.AddOp3(Opcode.AddRowToHashTable, startup.HashJoinHtId[i], cursorMap[i].cursor, innerKeyReg);
-            b.AddOp2(Opcode.Next, cursorMap[i].cursor, buildTop);
-            b.ResolveLabel(endBuildLabel);
-        }
-
+        EmitHashJoinStart(startup.HashJoins, b);
         EmitGroupedAggregateOuterAccessStart(startup.OuterAccess, cursorMap, ctx, b);
         startup.LoopTops.Add(b.Vdbe.NOp);
         EmitGroupedAggregateOuterAccessCurrentRow(startup.OuterAccess, cursorMap, startup.OuterAdvanceLabel, ctx, b);

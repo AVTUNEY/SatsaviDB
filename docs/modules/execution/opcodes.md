@@ -28,6 +28,7 @@ Conventions follow SQLite loosely: `P2` is usually a jump target or destination 
 | `Operations/VdbeExecutor.ResultOps.cs`, `FastResultOps.cs` | `ResultRow*`, fused result paths |
 | `Operations/VdbeExecutor.FunctionOps.cs` | `Function`, `PureFunc*`, `AggStep`, `AggFinal` |
 | `Operations/VdbeExecutor.SubqueryOps.cs` | `SubQueryEval`, `VCallStmt` (triggers), ephemeral set ops |
+| `Operations/VdbeExecutor.RecursionOps.cs` | `EphTakeNext` (next row of an ordered recursion, `RecursionQueue`), rows read on demand |
 | `Operations/VdbeExecutor.DmlOps.cs` | `Insert`, `Delete`, patching |
 | `Operations/VdbeExecutor.TransactionOps.cs`, `SchemaOps.cs`, `StorageControlOps.cs`, `StorageCounterOps.cs`, `DatabaseSettingOps.cs`, `MaintenanceOps.cs`, `CollectionOps.cs` | transactions, DDL, pragmas, integrity check, journal mode |
 | `Cursors/*` | open, seek, scan, column, rowid caches (see [cursors.md](cursors.md)) |

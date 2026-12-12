@@ -21,9 +21,7 @@ internal static partial class PhysicalSelectCompiler
             InnerIndexInfo = new IndexInfo?[cursorCount];
             InnerTableInfo = new TableInfo?[cursorCount];
             InnerIndexCoversJoinBody = new bool[cursorCount];
-            HashJoinKey = new (Expr InnerKey, Expr OuterKey)?[cursorCount];
-            HashJoinHtId = new int[cursorCount];
-            HashJoinMatchReg = new int[cursorCount];
+            HashJoins = new HashJoinPlan?[cursorCount];
 
             for (int i = 0; i < cursorCount; i++)
             {
@@ -44,10 +42,7 @@ internal static partial class PhysicalSelectCompiler
         public IndexInfo?[] InnerIndexInfo { get; }
         public TableInfo?[] InnerTableInfo { get; }
         public bool[] InnerIndexCoversJoinBody { get; }
-        public (Expr InnerKey, Expr OuterKey)?[] HashJoinKey { get; }
-        public int[] HashJoinHtId { get; }
-        public int[] HashJoinMatchReg { get; }
-        public int NextHashTableId { get; set; }
+        public HashJoinPlan?[] HashJoins { get; }
     }
 
     private sealed class PhysicalOuterAccess
@@ -126,19 +121,15 @@ internal static partial class PhysicalSelectCompiler
         int nextHashTableId = 0;
         for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
         {
-            if (i >= physicalJoinStrategies.Count || physicalJoinStrategies[i] != PhysicalPlanKind.HashJoin) continue;
             if (analysis.RowidProbeExpr[i] != null || analysis.IndexProbe[i] != null) continue;
             if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
             if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
 
-            var hashKey = TryGetHashJoinKey(analysis.JoinOnConds[i], cursorMap[i].cursor, ctx);
-            if (hashKey != null)
-            {
-                analysis.HashJoinKey[i] = hashKey;
-                analysis.HashJoinHtId[i] = nextHashTableId++;
-            }
+            analysis.HashJoins[i] = TryPlanHashJoin(
+                analysis.JoinOnConds[i], cursorMap[i].cursor, analysis.InnerTableInfo[i], nextHashTableId, ctx);
+            if (analysis.HashJoins[i] != null)
+                nextHashTableId++;
         }
-        analysis.NextHashTableId = nextHashTableId;
 
         return analysis;
     }
@@ -160,30 +151,6 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp4Str(Opcode.OpenIndex, analysis.IdxProbeCursor[i], 0, 0, analysis.IndexProbe[i]!.Value.IndexName);
             analysis.IdxProbeKeyCols[i] = Math.Max(1, analysis.IndexProbe[i]!.Value.KeyColumnCount);
             analysis.IdxProbeKeyReg[i] = ctx.AllocTemp(analysis.IdxProbeKeyCols[i]);
-        }
-    }
-
-    private static void EmitPhysicalHashJoinBuilds(
-        PhysicalJoinAnalysis analysis,
-        List<(int cursor, int endLabel)> cursorMap,
-        CompileContext ctx,
-        VdbeBuilder b)
-    {
-        for (int i = 1; i < cursorMap.Count; i++)
-        {
-            if (analysis.HashJoinKey[i] == null) continue;
-            if (analysis.IndexProbe[i] != null || analysis.RowidProbeExpr[i] != null) continue;
-
-            var spec = new HashJoinSpec(cursorMap[i].cursor, 0, 0, analysis.HashJoinHtId[i]);
-            b.AddOp4(Opcode.BuildHashTable, 0, 0, 0, new P4Union { P = spec }, P4Type.HashTableSpec);
-            int endBuildLabel = b.MakeLabel();
-            b.AddOp2(Opcode.Rewind, cursorMap[i].cursor, endBuildLabel);
-            int buildTop = b.Vdbe.NOp;
-            int innerKeyReg = ctx.AllocTemp();
-            ExprCompiler.Compile(analysis.HashJoinKey[i]!.Value.InnerKey, innerKeyReg, ctx);
-            b.AddOp3(Opcode.AddRowToHashTable, analysis.HashJoinHtId[i], cursorMap[i].cursor, innerKeyReg);
-            b.AddOp2(Opcode.Next, cursorMap[i].cursor, buildTop);
-            b.ResolveLabel(endBuildLabel);
         }
     }
 

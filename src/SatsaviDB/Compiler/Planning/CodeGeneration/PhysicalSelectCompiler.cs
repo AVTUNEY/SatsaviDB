@@ -278,9 +278,6 @@ internal static partial class PhysicalSelectCompiler
             var innerIndexInfo = joinAnalysis.InnerIndexInfo;
             var innerTableInfo = joinAnalysis.InnerTableInfo;
             var innerIndexCoversJoinBody = joinAnalysis.InnerIndexCoversJoinBody;
-            var hashJoinKey = joinAnalysis.HashJoinKey;
-            var hashJoinHtId = joinAnalysis.HashJoinHtId;
-            var hashJoinMatchReg = joinAnalysis.HashJoinMatchReg;
 
             int baseReg = hasOrderBy ? -1 : ctx.AllocTemp(Math.Max(nCols, 1));
 
@@ -378,9 +375,7 @@ internal static partial class PhysicalSelectCompiler
                 InnerIndexInfo = innerIndexInfo,
                 InnerTableInfo = innerTableInfo,
                 InnerIndexCoversJoinBody = innerIndexCoversJoinBody,
-                HashJoinKey = hashJoinKey,
-                HashJoinHtId = hashJoinHtId,
-                HashJoinMatchReg = hashJoinMatchReg,
+                HashJoins = joinAnalysis.HashJoins,
                 TvfJoinInfo = tvfJoinInfo,
                 RTreeCursors = rTreeCursors,
                 RTreeWhere = sel.Where,
@@ -390,7 +385,7 @@ internal static partial class PhysicalSelectCompiler
             if (cursorMap.Count > 0)
             {
                 OpenPhysicalJoinIndexProbes(joinAnalysis, cursorMap, ctx, b, ref cursorCount);
-                EmitPhysicalHashJoinBuilds(joinAnalysis, cursorMap, ctx, b);
+                EmitHashJoinStart(joinAnalysis.HashJoins, b);
 
                 EmitRTreeFilterIfNeeded(cursorMap[0].cursor, rTreeCursors, sel.Where, ctx, b);
                 if (ftsScanQuery != null && FindTableForCursor(ctx, cursorMap[0].cursor) is { } ftsTable)

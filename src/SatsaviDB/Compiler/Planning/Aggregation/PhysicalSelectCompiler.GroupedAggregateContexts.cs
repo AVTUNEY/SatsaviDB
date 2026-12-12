@@ -148,8 +148,7 @@ internal static partial class PhysicalSelectCompiler
         public int[] IdxProbeCursor = [];
         public int[] IdxProbeKeyReg = [];
         public int[] IdxProbeKeyCols = [];
-        public (Expr InnerKey, Expr OuterKey)?[] HashJoinKey = [];
-        public int[] HashJoinHtId = [];
+        public HashJoinPlan?[] HashJoins = [];
     }
 
     private sealed class GroupedAggregateRowQualificationContext
@@ -172,9 +171,7 @@ internal static partial class PhysicalSelectCompiler
         public IndexInfo?[] InnerIndexInfo = [];
         public TableInfo?[] InnerTableInfo = [];
         public bool[] InnerIndexCoversJoinBody = [];
-        public (Expr InnerKey, Expr OuterKey)?[] HashJoinKey = [];
-        public int[] HashJoinHtId = [];
-        public int[] HashJoinMatchReg = [];
+        public HashJoinPlan?[] HashJoins = [];
         public Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> TvfJoinInfo = [];
         public List<(int ci, string fn, int na, bool star, int slot)> AggInfoList = [];
         public List<(int ci, int slot)> NonAggInfoList = [];

@@ -14,6 +14,8 @@
 | `JoinOrderPlanner` | `JoinOrderPlanner.cs` | Cost-based inner-join permutation (bitmask DP), run by `SelectPlanBuilder` |
 | `PhysicalJoinAnalysis`, `AnalyzePhysicalJoins` | `PhysicalSelectCompiler.JoinPlanning.cs` | Per-inner-cursor arrays: ON condition, LEFT/FULL matched register, rowid probe, index probe, hash key |
 | `PlanPhysicalOuterAccess`, `EmitPhysicalOuterAccessStart/CurrentRow` | `PhysicalSelectCompiler.JoinPlanning.cs` | How the outermost table is read |
+| `JoinPredicatePlacement` | `JoinPredicatePlacement.cs` | Moves WHERE conditions into the ON clause of the last table they read |
+| `TryPlanHashJoin`, `EmitHashJoinBuild`, `EmitInnerScanStart` | `PhysicalSelectCompiler.InnerAccessPlanning.cs` | Lookup tables and rowid ranges for inner tables |
 | `TryGetIndexJoinProbe`, `TryGetHashJoinKey`, `RowidPayloadCacheMode` | `PhysicalSelectCompiler.JoinProbePlanning.cs` | Probe extraction and `NotExists` payload-cache flags |
 | `EmitPhysicalDirectJoinLoopTail`, `EmitPhysicalOrderedJoinLoopTail` | `PhysicalSelectCompiler.JoinTailCompilation.cs` | Loop closing, LEFT JOIN null rows |
 
@@ -31,16 +33,23 @@
 - Search: DP over subsets (`SearchBestOrder`) where each table must attach through a probe-able predicate (`AttachRequirement.AnyProbe`). Extending cost = `rows * (log2(baseRows) + rowsPerProbe)` when probed, else `rows * filteredRows`.
 - The best order is used only if it is cheaper than the identity order (costed with `AnyJoin`). `ApplyBestOrder` re-plans, then rebuilds `From` assigning each ON predicate to the first position where all its tables are placed (`FindAttachPredicate`).
 
+### 2b. Conditions in WHERE (`JoinPredicatePlacement.Apply`)
+After the order is final, a WHERE comparison, IN list, BETWEEN, IS NULL or LIKE that names a column of an inner-joined
+item moves into that item's ON clause when the item is the last one it reads, so `FROM a, b WHERE a.x = b.x` is planned
+like `a JOIN b ON a.x = b.x`. Nothing moves when the FROM list has a RIGHT or FULL JOIN, into a LEFT JOIN item, into
+FTS5, R-tree or table-function items, or when the condition has a subquery or function call.
+
 ### 3. Strategy labels (`SelectPlanBuilder.ChooseJoinKind`)
 RowidLookupJoin > IndexedJoin > HashJoin > NestedLoopJoin, decided from the first `=` conjunct that names an inner column. See [core-models.md](core-models.md).
 
 ### 4. Emission (`AnalyzePhysicalJoins`, `EmitInnerJoinLoopHeads`, `EmitInnerJoinLoopTails`)
 - `AnalyzePhysicalJoins` (and `AnalyzePhysicalAggregateJoinState` for aggregates) picks, per inner FROM item, a rowid probe, an index probe, a hash key or a plain scan. LEFT and FULL items get a matched register (`MatchedRegs`).
 - `PhysicalSelectCompiler.JoinLoopEmission.cs` emits the inner loops for all three consumers (plain projection and sorter in `EmitSelect`, `EmitGroupedAggregateRowQualification`, `EmitNoGroupAggregatePredicates`). For each item `i`, in FROM order, one block: reset matched/null-mode registers, TVF open, R-tree filter, open and position the cursor, check the rest of the ON clause (failure jumps to `next_i`), set matched, then the continue label `cont_i`. Every probe key is compiled after all earlier items are positioned, so a key may reference any earlier item.
-  - `RowidLookupJoin`: `TryGetRowidJoinProbe` requires the whole ON to be a single `=` between the inner IPK/rowid and an outer-only expression; `MustBeInt` + `NotExists`, no loop.
+  - `RowidLookupJoin`: `TryGetRowidJoinProbe` finds one `=` conjunct between the inner IPK/rowid and an outer-only expression; `MustBeInt` + `NotExists`, no loop. The other conjuncts are checked afterwards (`RowidProbeResidual`); the opcode-level aggregate fast paths are used only when there are none.
   - `IndexedJoin`: `TryGetIndexJoinProbe` (skips partial indexes) builds a key; NULL key parts skip the item (`=` never matches NULL); `SeekGE` + `IdxGT`, then either a covered-column cache or `IdxRowid` + `NotExists`; the residual ON is checked.
-  - `HashJoin`: `EmitPhysicalHashJoinBuilds` fills the table once before the outer loop; the probe uses `ProbeHashTable` and `NextHashMatch`, and the full ON is re-checked.
-  - Otherwise `Rewind`/`Next` with the ON as a filter.
+  - Hash table (`HashJoinPlan`): the key is an `=` conjunct whose inner side is a column. Without one, a constant key is used when the conditions on the inner table alone keep few rows (`KeepsFewRows`: IN, BETWEEN, IS NULL, LIKE, `=`, or a lower and an upper bound). Only inner rows that pass those conditions enter the table. It is built at the first probe (`BuiltReg`), so an outer side without rows reads nothing; the full ON is re-checked.
+  - Otherwise a scan with the ON as a filter. Bounds on the inner rowid that read only earlier items limit the scan (`FindRowidBounds`: `SeekGE`/`SeekGT` and a stop test).
+- "Earlier" is decided by position in `CompileContext.Tables`, not by cursor number: CTE cursors are allocated after table cursors.
 - The caller emits the body (WHERE, result row, sorter insert or aggregate step) once, then `EmitInnerJoinLoopTails` closes the loops innermost first. At the end of a LEFT/FULL item that matched nothing it runs `NullRow`, sets the null-mode register and jumps back to `cont_i`, so the NULL-extended row flows through the later items, the WHERE clause and the body like any other row; `next_i` leaves the item when null mode is set. This is SQLite's `iLeftJoin` scheme.
 - Column caches are keyed by `(cursor, column)` from `ResolveColumnFull`, which returns `(0, 0, null)` for a name it cannot resolve; `TryCopyCachedColumn` therefore refuses a null column, so `u.rowid` (no real `rowid` column) is read with `Rowid` instead of copying the cached first column of cursor 0 (it returned the outer key on LEFT JOIN NULL rows). FTS5 match terms (`f MATCH 'q'`, `f = 'q'`, `FtsMatchTarget.IsMatchTerm`) are never hash-join keys (`TryGetHashJoinKey`).
 - Column caches: a LEFT/FULL item compiles its block with a copy of the column-register dictionary and never caches its own columns (index-covered caches, `IndexProbeRowidOnly`, `NotExistsExistsOnly` are disabled), because the jump to `cont_i` skips the code that would fill them.
@@ -62,7 +71,7 @@ None in this folder. Hash tables are rented at runtime from `HashTablePool` (Exe
 
 ## Tests
 
-`Sql/RightJoinRewriteTests.cs` (RIGHT JOIN after other joins, LEFT JOIN with FTS MATCH or rowid terms in ON), `Sql/PlannerJoinDifferentialTests.cs` (join chains, LEFT JOIN followed by joins, aggregates over joins, `t.*`, with and without indexes), `Sql/JoinTests.cs`, `Execution/HashJoinTests.cs`, `Sql/CoreGapProbeTests.cs` (JoinOrderPlanner), `Sql/FeatureProbeTests.cs` (RIGHT JOIN), `Compiler/PlanInvariantValidatorTests.cs`, `Sql/SqliteDifferentialTests.cs`.
+`Sql/RightJoinRewriteTests.cs` (RIGHT JOIN after other joins, LEFT JOIN with FTS MATCH or rowid terms in ON), `Sql/PlannerJoinDifferentialTests.cs` (join chains, LEFT JOIN followed by joins, aggregates over joins, `t.*`, with and without indexes), `Sql/JoinAccessDifferentialTests.cs` (ranges, conditions on the inner table, WHERE placement), `Sql/JoinTests.cs`, `Execution/HashJoinTests.cs`, `Sql/CoreGapProbeTests.cs` (JoinOrderPlanner), `Sql/FeatureProbeTests.cs` (RIGHT JOIN), `Compiler/PlanInvariantValidatorTests.cs`, `Sql/SqliteDifferentialTests.cs`.
 
 ## How to change it
 

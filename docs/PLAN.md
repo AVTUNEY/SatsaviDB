@@ -197,7 +197,7 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.91 | Sorts larger than memory split groups (spilled rows share a buffer, `CopyFromSortedRow`); rows served by the rowid cache gave other rows' values to fast column readers (`ReadPayload`) | `compare.py` with `ROWS=240` | done |
 | W5.92 | Pages of dropped tables and of promoted index keys were never reused (`BTree.TreeRelease.cs`) | W5.89 follow-up | done |
 | W5.93 | Full-text search followed none of FTS5's tokenizer, query, ranking or option rules; every random run differed | `compare_fts.py` | done |
-| W5.94 | A join whose inner table has only a constant range (`FROM a JOIN b ON b.id < 9`) scans the whole inner table for every outer row; a correlated EXISTS over a join without indexes repeats the whole join (over 70 s for 240-row tables, SQLite under 1 s) | W5.91 follow-up | not started |
+| W5.94 | Joins read the whole inner table for every outer row when the condition was in WHERE (`FROM a, b WHERE a.x = b.x`), only a range, or the query was an aggregate without GROUP BY (no hash table, first-table filter applied last) | W5.91 follow-up | done: `JoinPredicatePlacement`, `InnerAccessPlanning`, `JoinAccessDifferentialTests`; the worst case went from over 40 s to 0.7 s |
 | W5.95 | `DISTINCT` with OFFSET over a derived table, VALUES or table function skipped duplicates instead of rows (`EmitProjectedColumns`) | W1d.9 follow-up | done |
 | W5.96 | Result aliases were unknown in ON and in subqueries; `x IN table` did not parse; scalar and IN subqueries with several columns used the first | `compare.py` | done |
 | W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | done (wave 2) |
@@ -209,7 +209,7 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.11 | Stored schema SQL keeps a trailing `;` and `IF NOT EXISTS` (verify after W0.2) | tooling | done (wave 2) |
 | W5.12 | A reader whose WAL snapshot is re-taken (W1c.2) runs a statement compiled against the schema it saw before | storage review | done (wave 2) |
 | W5.13 | `ExecuteOpenDuplicate` shares one B-tree cursor between two slots; cached scalar-subquery value aliases the nested result row; trigger writes do not invalidate cursor caches | execution review | not started |
-| W5.14 | RENAME COLUMN rewrites view/trigger SQL with token heuristics, not name resolution | schema review | not started |
+| W5.14 | RENAME COLUMN rewrote view and trigger SQL by token rules and changed equally named columns of other tables | schema review | done: uses come from the name resolver (`NameResolver.FindColumnUses`, `RenameColumnDifferentialTests`) |
 | W5.15 | Strict benchmark gate: 8 concurrent writers allocate 1,371 B/commit vs 1,350 limit (macOS arm64; noisy host) — confirm on a quiet machine before deciding | tooling | not started |
 | W5.16 | Cleanup: drop `InternalsVisibleTo("SatsaviDB.Desktop")`; `SatsaviConnection.DataChangeVersion` no longer read | tooling, execution | done (wave 2) |
 | W5.17 | Owner decision: bump the schema format so older builds refuse files with trigger/FTS catalog rows (ADR-0005) | schema review | done (wave 2, ADR-0016: schema format 5 when trigger/virtual-table rows exist) |

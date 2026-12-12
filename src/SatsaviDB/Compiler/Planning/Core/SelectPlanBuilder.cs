@@ -20,6 +20,7 @@ internal static class SelectPlanBuilder
                 throw new SatsaviException("join order planner requested reorder, but reordering could not be applied");
         }
 
+        JoinPredicatePlacement.Apply(plannedSelect, schema);
         QueryPlan? singleTableAccessPath = null;
         if (TryBuildSingleTableAccessPath(plannedSelect, schema, caseSensitiveLike, out var accessPath))
             singleTableAccessPath = accessPath;

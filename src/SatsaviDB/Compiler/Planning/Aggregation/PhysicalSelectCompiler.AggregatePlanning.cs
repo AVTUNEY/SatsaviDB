@@ -32,9 +32,7 @@ internal static partial class PhysicalSelectCompiler
         public IndexInfo?[] InnerIndexInfo = [];
         public TableInfo?[] InnerTableInfo = [];
         public bool[] InnerIndexCoversJoinBody = [];
-        public (Expr InnerKey, Expr OuterKey)?[] HashJoinKey = [];
-        public int[] HashJoinHtId = [];
-        public int[] HashJoinMatchReg = [];
+        public HashJoinPlan?[] HashJoins = [];
     }
 
     private sealed class PhysicalAggregateExecutionModes
@@ -68,9 +66,7 @@ internal static partial class PhysicalSelectCompiler
             InnerIndexInfo = new IndexInfo?[cursorMap.Count],
             InnerTableInfo = new TableInfo?[cursorMap.Count],
             InnerIndexCoversJoinBody = new bool[cursorMap.Count],
-            HashJoinKey = new (Expr InnerKey, Expr OuterKey)?[cursorMap.Count],
-            HashJoinHtId = new int[cursorMap.Count],
-            HashJoinMatchReg = new int[cursorMap.Count]
+            HashJoins = new HashJoinPlan?[cursorMap.Count],
         };
 
         for (int i = 0; i < cursorMap.Count; i++)
@@ -140,17 +136,14 @@ internal static partial class PhysicalSelectCompiler
         int nextHashTableId = 100;
         for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
         {
-            if (i >= physicalJoinStrategies.Count || physicalJoinStrategies[i] != PhysicalPlanKind.HashJoin) continue;
             if (state.RowidProbeExpr[i] != null || state.IndexProbe[i] != null) continue;
             if (tvfJoinInfo.ContainsKey(cursorMap[i].cursor)) continue;
             if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
 
-            var hashJoinKey = TryGetHashJoinKey(state.JoinOnConds[i], cursorMap[i].cursor, ctx);
-            if (hashJoinKey != null)
-            {
-                state.HashJoinKey[i] = hashJoinKey;
-                state.HashJoinHtId[i] = nextHashTableId++;
-            }
+            state.HashJoins[i] = TryPlanHashJoin(
+                state.JoinOnConds[i], cursorMap[i].cursor, state.InnerTableInfo[i], nextHashTableId, ctx);
+            if (state.HashJoins[i] != null)
+                nextHashTableId++;
         }
 
         return state;
