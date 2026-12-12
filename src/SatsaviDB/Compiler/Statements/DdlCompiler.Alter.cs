@@ -94,6 +94,9 @@ internal static partial class DdlCompiler
         renamedTable.Name = newName;
         renamedTable.CatalogName = null;
         plan.Update(kind, CatalogWriter.NameOf(table), newName, newName, tableSql);
+        if (table.RowidRule == RowidAliasRule.IntegerPrimaryKey)
+            plan.Update(CatalogWriter.RowidRuleRowType, CatalogWriter.NameOf(table), newName, newName,
+                CatalogWriter.RowidRuleRowSql);
 
         var indexes = new List<IndexInfo>(schema.IndexesForTable(table));
         var indexSql = new List<(IndexInfo Index, string Sql)>();
@@ -465,7 +468,7 @@ internal static partial class DdlCompiler
         if (ParseSchemaStatement(sql, kind, current.Name) is not CreateTableStmt definition)
             throw new SatsaviException($"error in {kind} {current.Name}: not a CREATE statement", ResultCode.Error);
         definition.Schema = current.Schema;
-        var rebuilt = SchemaObjectFactory.CreateTable(definition, schema, sql);
+        var rebuilt = SchemaObjectFactory.CreateTable(definition, schema, sql, current.RowidRule);
         rebuilt.Name = current.Name;
         rebuilt.Schema = current.Schema;
         rebuilt.RootPage = current.RootPage;

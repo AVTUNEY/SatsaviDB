@@ -9,7 +9,7 @@ triggers, UPSERT and RETURNING.
 (`DdlCompiler.cs`, `DdlCompiler.Alter.cs`, `DdlCompiler.CreateAsSelect.cs`,
 `CatalogWriter.cs`,
 `DmlCompiler.cs`, `DmlCompiler.Insert.cs`, `DmlCompiler.Constraints.cs`,
-`DmlCompiler.Update.cs`, `DmlCompiler.Delete.cs`, `PragmaCompiler.cs`,
+`DmlCompiler.Update.cs`, `DmlCompiler.UpdateRow.cs`, `DmlCompiler.Delete.cs`, `PragmaCompiler.cs`,
 `TclCompiler.cs`, `TriggerCompiler.cs`, `MetadataCompiler.cs`); plus the
 inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
 
@@ -114,6 +114,7 @@ Called by `SqlStatementCompiler.Compile`.
   (`CompileVirtualTableUpdate`) collects the new rows (columns plus rowid) into ephemeral cursor 91 and
   then writes each with `Insert` at its rowid, which replaces the document; the FTS5 hidden column cannot
   be assigned.
+- UPDATE: see [update.md](update.md) (rowid changes move the row, conflict clauses, two-pass loops).
 - UPDATE/DELETE `LIMIT n OFFSET m` follow SQLite built with SQLITE_ENABLE_UPDATE_DELETE_LIMIT (the
   `sqlite3` CLI; the test reference library rejects the syntax): rows are counted after WHERE, the first
   `m` are skipped (`IfPos`), then `n` are changed; a negative LIMIT means no limit

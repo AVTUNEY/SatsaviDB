@@ -54,7 +54,8 @@ internal static partial class DdlCompiler
             string sqlText = SchemaSqlRewriter.CatalogStatementText(ct.OriginalSql ?? ReconstructCreateTableSql(ct));
             bool isNonMainSchema = !DatabaseSchema.IsMainSchema(targetSchema);
             ct.Schema = targetSchema;
-            var ti = SchemaObjectFactory.CreateTable(ct, schema, sqlText);
+            var rowidRule = SchemaObjectFactory.RowidRuleForNewTable(ct);
+            var ti = SchemaObjectFactory.CreateTable(ct, schema, sqlText, rowidRule);
             if (ct.OriginalSql != null)
                 SchemaObjectFactory.UseCheckNamesFromSource(ti, sqlText);
             var autoIndexes = SchemaObjectFactory.CreateAutoIndexes(ct, ti, requireColumns: true);
@@ -74,6 +75,8 @@ internal static partial class DdlCompiler
             }
 
             CatalogWriter.InsertRow(b, 0, ct.IsView ? "view" : "table", ct.Table, ct.Table, rootReg, sqlText, targetSchema);
+            if (rowidRule == RowidAliasRule.IntegerPrimaryKey)
+                CatalogWriter.InsertRowidRuleRow(b, 0, ct.Table, targetSchema);
             if (ti.Autoincrement && AutoincrementSequence.EmitCreateIfMissing(b, schema) is { } sequence)
                 schema.AddTable(sequence);
 
@@ -115,6 +118,8 @@ internal static partial class DdlCompiler
 
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
         CatalogWriter.DeleteRow(b, 0, table.IsView ? "view" : "table", CatalogWriter.NameOf(table), tableSchema);
+        if (table.RowidRule == RowidAliasRule.IntegerPrimaryKey)
+            CatalogWriter.DeleteRow(b, 0, CatalogWriter.RowidRuleRowType, CatalogWriter.NameOf(table), tableSchema);
         foreach (var index in indexes)
         {
             if (index.IsAutoIndex)

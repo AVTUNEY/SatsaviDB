@@ -73,11 +73,12 @@ internal static partial class PhysicalSelectCompiler
         var matches = new List<Expr>(1);
         var remaining = new List<Expr>();
         SplitAndConjuncts(where, matches, remaining, expr =>
-            matches.Count == 0 && IsFtsMatchForCursor(expr, cursor, table, ctx));
+            matches.Count == 0 && IsFtsMatchForCursor(expr, cursor, table, ctx, out _));
         if (matches.Count == 0)
             return false;
 
-        query = matches[0].Args![1];
+        IsFtsMatchForCursor(matches[0], cursor, table, ctx, out string? column);
+        query = FtsMatchTarget.Query(matches[0], column);
         residual = CombineAndConjuncts(remaining);
         return true;
     }
@@ -86,24 +87,15 @@ internal static partial class PhysicalSelectCompiler
         Expr expr,
         int cursor,
         TableInfo table,
-        CompileContext ctx)
+        CompileContext ctx,
+        out string? column)
     {
-        if (expr.Kind != ExprKind.Binary ||
-            !string.Equals(expr.Name, "MATCH", StringComparison.OrdinalIgnoreCase) ||
-            expr.Args?.Count != 2 ||
-            expr.Args[0].Kind != ExprKind.Column)
-        {
-            return false;
-        }
-
-        var lhs = expr.Args[0];
+        column = null;
         foreach (var (alias, candidate, candidateCursor) in ctx.Tables)
         {
             if (candidateCursor != cursor || !ReferenceEquals(candidate, table))
                 continue;
-            return string.Equals(candidate.Name, lhs.Name, StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(alias, lhs.Name, StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(candidate.Name, lhs.TableName, StringComparison.OrdinalIgnoreCase);
+            return FtsMatchTarget.IsMatchTerm(expr, alias, candidate, out column);
         }
 
         return false;

@@ -306,9 +306,7 @@ internal static class QueryPlanningHelpers
         => e.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String
                    or ExprKind.Lit_Blob or ExprKind.Lit_Null or ExprKind.Variable;
 
-    public static bool IsIntegerPrimaryKey(ColumnInfo col)
-        => col.PrimaryKey &&
-           (col.TypeName ?? "").StartsWith("INT", StringComparison.OrdinalIgnoreCase);
+    public static bool IsIntegerPrimaryKey(ColumnInfo col) => col.IsRowidAlias;
 
     public static bool ExprRefsOnlyOuterCursors(Expr? e, int innerCursor, CompileContext ctx)
     {

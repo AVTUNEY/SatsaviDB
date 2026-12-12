@@ -358,9 +358,19 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp1(Opcode.SorterSort, wSorterCur);
 
         var windowAggRegs = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
+        var sumAccumulators = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
+        var frameSumStates = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
         foreach (var (aggExpr, aggFn, _) in aggWinFuncs)
         {
             string fn = aggFn.ToUpperInvariant();
+            if (fn is "SUM" or "TOTAL" or "AVG")
+            {
+                sumAccumulators[aggExpr] = ctx.AllocTemp();
+                int frameState = ctx.AllocTemp(3);
+                b.AddOp2(Opcode.Integer, -1, frameState);
+                b.AddOp2(Opcode.Integer, -1, frameState + 1);
+                frameSumStates[aggExpr] = frameState;
+            }
             if (fn == "AVG")
             {
                 int sumR = ctx.AllocTemp();
@@ -601,6 +611,8 @@ internal static partial class PhysicalSelectCompiler
                 if (!IsDefaultFrame(wAggExpr.Over)) continue;
                 int runReg = windowAggRegs[wAggExpr];
                 string wFn = wAggFn.ToUpperInvariant();
+                if (sumAccumulators.TryGetValue(wAggExpr, out int resetAccumulator))
+                    EmitSumAccumulatorReset(resetAccumulator, wFn, ctx, b);
                 if (wFn is "COUNT" or "SUM" or "TOTAL")
                     b.AddOp2(Opcode.Integer, 0, runReg);
                 else if (wFn == "AVG")
@@ -608,9 +620,14 @@ internal static partial class PhysicalSelectCompiler
                 else if (wFn is "MIN" or "MAX")
                     b.AddOp2(Opcode.Null, 0, runReg);
             }
-            foreach (var (wAggExpr2, _, _) in aggWinFuncs)
-                if (rangeRunningRegs.TryGetValue(wAggExpr2, out int rr))
-                    b.AddOp2(Opcode.Integer, 0, rr);
+            foreach (var (wAggExpr2, wAggFn2, _) in aggWinFuncs)
+            {
+                if (!rangeRunningRegs.TryGetValue(wAggExpr2, out int rr))
+                    continue;
+                b.AddOp2(Opcode.Integer, 0, rr);
+                if (sumAccumulators.TryGetValue(wAggExpr2, out int rangeAccumulator))
+                    EmitSumAccumulatorReset(rangeAccumulator, wAggFn2.ToUpperInvariant(), ctx, b);
+            }
             for (int k = 0; k < nSortKey; k++)
                 b.AddOp2(Opcode.SCopy, curKeyBase + k, prevKeyBase + k);
             if (needsPartEnd)
@@ -671,9 +688,9 @@ internal static partial class PhysicalSelectCompiler
                     if (argDataCol >= 0 && aggArgBase >= 0)
                     {
                         int argReg = aggArgBase + (argDataCol - nNonWin);
+                        EmitSumAccumulatorStep(sumAccumulators[aggExpr], argReg, runReg, "AVG", b);
                         int skipNullL = b.MakeLabel();
                         b.AddOp2(Opcode.IsNull, argReg, skipNullL);
-                        b.AddOp3(Opcode.Add, runReg, argReg, runReg);
                         b.AddOp2(Opcode.AddImm, runReg + 1, 1);
                         b.ResolveLabel(skipNullL);
                     }
@@ -683,10 +700,7 @@ internal static partial class PhysicalSelectCompiler
                     if (argDataCol >= 0 && aggArgBase >= 0)
                     {
                         int argReg = aggArgBase + (argDataCol - nNonWin);
-                        int skipNullL = b.MakeLabel();
-                        b.AddOp2(Opcode.IsNull, argReg, skipNullL);
-                        b.AddOp3(Opcode.Add, runReg, argReg, runReg);
-                        b.ResolveLabel(skipNullL);
+                        EmitSumAccumulatorStep(sumAccumulators[aggExpr], argReg, runReg, fn, b);
                     }
                 }
                 else if (fn == "MIN")
@@ -749,13 +763,12 @@ internal static partial class PhysicalSelectCompiler
                         else
                             b.AddOp2(Opcode.AddImm, rangeRunReg, 1);
                     }
-                    else if (fn is "SUM" or "TOTAL" && argDataCol >= 0 && aggArgBase >= 0)
+                    else if (fn is "SUM" or "TOTAL")
                     {
-                        int argReg = aggArgBase + (argDataCol - nNonWin);
-                        int skipNullL = b.MakeLabel();
-                        b.AddOp2(Opcode.IsNull, argReg, skipNullL);
-                        b.AddOp3(Opcode.Add, rangeRunReg, argReg, rangeRunReg);
-                        b.ResolveLabel(skipNullL);
+                        EmitRangePeerGroupSum(wSorterCur, wAbsRowIdxReg, wPartEndReg, wTotalRowsReg,
+                            orderBySorterKeyIdx, argDataCol, frameSumStates[aggExpr] + 1, sumAccumulators[aggExpr],
+                            resultReg, SumAccumulatorFunction(fn), ctx, b);
+                        continue;
                     }
 
                     int peerExtraReg = ctx.AllocTemp();
@@ -781,6 +794,8 @@ internal static partial class PhysicalSelectCompiler
                 spec.FrameStart, spec.FrameEnd,
                 spec.FrameType, orderBySorterKeyIdx,
                 windowAggRegs[aggExpr],
+                sumAccumulators.TryGetValue(aggExpr, out int frameAccumulator) ? frameAccumulator : -1,
+                frameSumStates.TryGetValue(aggExpr, out int frameState) ? frameState : -1,
                 ctx, b);
         }
 
@@ -909,4 +924,16 @@ internal static partial class PhysicalSelectCompiler
         }
         return true;
     }
+
+    private static string SumAccumulatorFunction(string fn) => fn == "SUM" ? "sum" : "total";
+
+    private static void EmitSumAccumulatorStep(int accumulatorReg, int argReg, int resultReg, string fn, VdbeBuilder b)
+    {
+        string function = SumAccumulatorFunction(fn);
+        b.AddOp4Str(Opcode.AggStep, 1, argReg, accumulatorReg, function);
+        b.AddOp4Str(Opcode.AggValue, accumulatorReg, resultReg, 0, function);
+    }
+
+    private static void EmitSumAccumulatorReset(int accumulatorReg, string fn, CompileContext ctx, VdbeBuilder b)
+        => b.AddOp4Str(Opcode.AggFinal, accumulatorReg, ctx.AllocTemp(), 0, SumAccumulatorFunction(fn));
 }

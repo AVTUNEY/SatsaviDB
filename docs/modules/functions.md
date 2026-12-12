@@ -184,7 +184,7 @@ the public API.
 | `AggregateFunctions` | `AggregateFunctions.cs` | count/sum/total/avg/min/max, group_concat/string_agg, json_group_*, median/percentile*, first/last |
 | `DateTimeFunctions`, `SqliteDateTime` | `DateTimeFunctions.cs`, `SqliteDateTime.cs` | date, time, datetime, julianday, unixepoch, strftime, timediff, current_* over SQLite's date.c algorithms |
 | `JsonFunctions` | `JsonFunctions.cs` | json/jsonb families (jsonb names alias the text-JSON implementations) |
-| `JsonValueWriter` | `JsonValueWriter.cs` | `Utf8JsonWriter`-based serialisation helpers |
+| `JsonValueWriter` | `JsonValueWriter.cs` | Writes the closed set of CLR values the JSON functions produce (null, bool, integers, reals as round-trip text, strings, lists, string-keyed maps) without reflection metadata (trim/AOT safe). Strings are escaped like SQLite's `jsonAppendString`: `\"`, `\\`, `\b \f \n \r \t`, other controls as lower-case `\u00xx`, everything else verbatim |
 | `SqlNumericText` | `SqlNumericText.cs` | SQLite text-to-number rules for function arguments |
 | `SqlPrintf` | `SqlPrintf.cs` | SQLite `printf` formatter over UTF-8 bytes |
 | `SumAccumulator` | `SumAccumulator.cs` | sum/total/avg state: exact integer sum, then compensated REAL sum |
@@ -253,10 +253,16 @@ Per-connection (not static): the last parsed `JsonDocument`
   arity in `BuiltinFunctions.RegisterAll` (the second replaces the first).
 - Functions that SQLite does not have (`first`, `last`, `char_length`,
   `soundex`, `charindex`, `lpad`, ...) are accepted as extensions.
-- **SQLite divergences found by `ScalarFunctionDifferentialTests` and not yet
-  fixed.** Malformed JSON gives NULL (SQLite: "malformed JSON"; it also
-  accepts JSON5, which `System.Text.Json` rejects). Window frames
-  computed by the planner (not through `AggInverse`) still add naively.
+- **JSON input.** Text that `System.Text.Json` cannot parse fails with
+  `malformed JSON` in every function that reads JSON (`TryParseJsonOrFail`,
+  `IsWellFormedJson` before the reader fast paths, `json_each`/`json_tree` in
+  `OpenJsonTableCursor`); `json_valid`, `json_error_position` and `json_quote`
+  do not fail. JSON text results are minified outside strings (`MinifyJson`),
+  as SQLite returns them. SQLite also accepts JSON5 input, which is still
+  rejected here. `json_each`/`json_tree` over a scalar return no rows (SQLite
+  returns one row).
+- Window SUM/TOTAL/AVG use `SumAccumulator` like the plain aggregates
+  (planning/windows.md); the streaming window fast paths still add naively.
 - `round` clamps digits to 0..30 (as SQLite does).
 - **Shared `Random`.** `BuiltinFunctions._rng` is a static `System.Random`
   used from any thread (`FnRandom`, `RandomBlob`); `System.Random` instances

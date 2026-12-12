@@ -29,6 +29,7 @@ SQL is re-prepared through `SatsaviConnection.GetOrPrepareSubquery`).
 | [schema.md](schema.md) | `DatabaseSchema`, `TableInfo`, `IndexInfo`, triggers, versions, statistics |
 | [statements.md](statements.md) | DDL, DML (INSERT/UPSERT/UPDATE/DELETE), PRAGMA, TCL, triggers, metadata |
 | [insert.md](insert.md) | INSERT targets, per-row body, rowid allocation, conflict clauses, UPSERT |
+| [update.md](update.md) | UPDATE per-row body, rowid changes, conflict clauses, two-pass loops, legacy alias records |
 | [expressions.md](expressions.md) | `ExprCompiler`, `CompileContext`, NULL/affinity/collation, subqueries |
 | [select.md](select.md) | `Select/` folder: `CompoundSelectCompiler`, facades, window pool |
 | [virtual-tables.md](virtual-tables.md) | `FtsIndex` (FTS5 emulation) and the R-tree stub type |

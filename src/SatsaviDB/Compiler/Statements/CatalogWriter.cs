@@ -6,6 +6,8 @@ namespace SatsaviDB.Compiler;
 internal static class CatalogWriter
 {
     internal const string MasterTable = "satsavi_master";
+    internal const string RowidRuleRowType = "satsavi_rowid_rule";
+    internal const string RowidRuleRowSql = "INTEGER PRIMARY KEY";
     private const int TypeColumn = 0;
     private const int NameColumn = 1;
     private const int RootPageColumn = 3;
@@ -26,7 +28,9 @@ internal static class CatalogWriter
         else
             b.AddOp2(Opcode.Integer, 0, baseReg + 3);
         b.AddOp4Str(Opcode.String8, 0, baseReg + 4, 0, sql);
-        if (RequiresTriggerAndVirtualTableFormat(type, sql))
+        if (string.Equals(type, RowidRuleRowType, StringComparison.Ordinal))
+            EmitMinimumFileFormat(b, FileFormatVersion.IntegerPrimaryKeyRowidRule, schema);
+        else if (RequiresTriggerAndVirtualTableFormat(type, sql))
             EmitMinimumFileFormat(b, FileFormatVersion.TriggersAndVirtualTables, schema);
         b.AddOp4Str(Opcode.OpenWrite, cursor, 1, 0, SchemaRouting.MasterTag(schema));
         b.AddOp3(Opcode.NewRowid, cursor, rowidReg, 0);
@@ -34,6 +38,9 @@ internal static class CatalogWriter
         b.AddOp3(Opcode.Insert, cursor, recordReg, rowidReg);
         b.AddOp1(Opcode.Close, cursor);
     }
+
+    internal static void InsertRowidRuleRow(VdbeBuilder b, int cursor, string tableName, string? schema = null)
+        => InsertRow(b, cursor, RowidRuleRowType, tableName, tableName, 0, RowidRuleRowSql, schema);
 
     internal static void DeleteRow(VdbeBuilder b, int cursor, string type, string name, string? schema = null)
     {

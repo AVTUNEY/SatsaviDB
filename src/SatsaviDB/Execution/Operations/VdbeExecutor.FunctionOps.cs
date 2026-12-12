@@ -410,11 +410,12 @@ internal sealed partial class VdbeExecutor
         }
         var context = aggregate!;
 
+        bool keepsState = op.Opcode == Opcode.AggValue;
         if (TryFinalAggFast(function.AggFastKind, context, ref registers[resultRegister]))
         {
             if (rentedForFinalOnly)
                 AggregateContextPool.Return(context);
-            else
+            else if (!keepsState)
                 RemoveAgg(accumulatorRegister);
             return;
         }
@@ -424,7 +425,7 @@ internal sealed partial class VdbeExecutor
 
         if (rentedForFinalOnly)
             AggregateContextPool.Return(context);
-        else
+        else if (!keepsState)
             RemoveAgg(accumulatorRegister);
     }
 }

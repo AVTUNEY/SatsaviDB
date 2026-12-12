@@ -51,7 +51,7 @@ internal static class MetadataCompiler
                 throw new SatsaviException($"table {table.FtsContentTable} already exists", ResultCode.Error);
             string contentSql = SchemaObjectFactory.FtsContentTableSql(table.FtsContentTable!, table.Columns.Count - 1);
             content = new TableInfo { Name = table.FtsContentTable!, Sql = contentSql, PkColumnIndex = 0 };
-            content.Columns.Add(new ColumnInfo { Name = "id", TypeName = "INTEGER", PrimaryKey = true, Index = 0 });
+            content.Columns.Add(new ColumnInfo { Name = "id", TypeName = "INTEGER", PrimaryKey = true, IsRowidAlias = true, Index = 0 });
             for (int i = 1; i < table.Columns.Count; i++)
                 content.Columns.Add(new ColumnInfo { Name = "c" + (i - 1), Index = i });
         }

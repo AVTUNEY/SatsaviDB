@@ -98,9 +98,15 @@ cross-connection refresh), `PersistentIndexStore` and the executor
   for such tables). They cannot be dropped with DROP INDEX. Files written by
   builds that had no key index may hold duplicate keys: they open unchanged and
   `PRAGMA integrity_check` reports `non-unique entry in index <name>`.
-- The rowid alias is `SchemaObjectFactory.RowidAliasColumn`: the first column
-  flagged PRIMARY KEY when its type starts with `INT`, for rowid and WITHOUT
-  ROWID tables alike (ADR-0022 explains why `INT` stays an alias).
+- The rowid alias is the column with `ColumnInfo.IsRowidAlias`
+  (`SchemaObjectFactory.RowidAliasColumn`, `QueryPlanningHelpers.IsIntegerPrimaryKey`), set once when the
+  table is built from `TableInfo.RowidRule` (ADR-0022). `IntegerPrimaryKey` (tables with a
+  `satsavi_rowid_rule` catalog row): SQLite's rule, a column-level `PRIMARY KEY` of type exactly `INTEGER`
+  without `DESC`, or a one-column `PRIMARY KEY(a)` constraint on an `INTEGER` column. `LegacyIntegerPrefix`
+  (every other table, WITHOUT ROWID tables included): the first column-level `PRIMARY KEY`
+  whose type starts with `INT`. New tables in any schema (main, attached, TEMP) get the marker, in their own
+  schema's catalog, only when the two rules disagree (`RowidRuleForNewTable`). For the alias the rowid is authoritative; records that disagree are reported by
+  `PRAGMA integrity_check` (update.md).
 
 ## Key types
 
@@ -166,6 +172,8 @@ schema refresh in `tests/SatsaviDB.Tests/Concurrency/`.
 
 ## How to change it
 
+- Code that builds a `TableInfo` by hand must set `IsRowidAlias` (or call
+  `SchemaObjectFactory.MarkLegacyRowidAlias`); the type name alone no longer makes a column the alias.
 - New per-table property: add the field to `TableInfo`, set it in
   `SchemaObjectFactory.CreateTable` (and `TryParseSimpleCreateTable` if the
   fast path can see it, otherwise make the fast path reject that syntax), and

@@ -9,6 +9,7 @@ internal class ColumnInfo
     public int Index;
     public bool NotNull;
     public bool PrimaryKey;
+    public bool IsRowidAlias;
     public string? Collation;
     public Expr? GeneratedExpr;
     public bool IsStored;
@@ -49,6 +50,7 @@ internal class TableInfo
     public bool IsStrict;
     public int PkColumnIndex = -1;
     public List<int> PrimaryKeyColumns = new();
+    public RowidAliasRule RowidRule;
     public bool Autoincrement;
     public bool IsFts5;
     public bool IsRTree;
@@ -92,6 +94,12 @@ internal class TableInfo
         _colIndexCache = null;
         _colCacheVersion = -1;
     }
+}
+
+internal enum RowidAliasRule
+{
+    LegacyIntegerPrefix,
+    IntegerPrimaryKey,
 }
 
 internal class RTreeIndex
