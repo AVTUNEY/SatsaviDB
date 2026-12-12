@@ -113,7 +113,7 @@ internal sealed partial class VdbeExecutor
                             if (commitRc != ResultCode.OK)
                             {
                                 _v.Btree?.Rollback((int)commitRc, 0);
-                                (_v.Db as global::SatsaviDB.SatsaviConnection)?.MarkFtsIndexesStale();
+                                (_v.Db as global::SatsaviDB.SatsaviConnection)?.MarkVirtualTablesStale();
                                 _v.Rc = (int)commitRc;
                                 _v.ZErrMsg = $"commit failed: {commitRc}";
                                 return StepResult.Error;

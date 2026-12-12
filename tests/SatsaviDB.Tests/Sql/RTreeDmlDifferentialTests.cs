@@ -69,6 +69,28 @@ public sealed class RTreeDmlDifferentialTests
     }
 
     [Fact]
+    public void ConflictClauses_KeepOrUndoRowsLikeSqlite()
+    {
+        SqliteScriptDifferential.AssertSameTranscript(
+            "CREATE VIRTUAL TABLE r USING rtree(id, x0, x1)",
+            "INSERT INTO r VALUES (1, 0, 1), (2, 5, 6)",
+            "INSERT OR FAIL INTO r VALUES (3, 7, 8), (1, 7, 8), (4, 7, 8)",
+            AllRows,
+            "INSERT OR ABORT INTO r VALUES (5, 7, 8), (1, 7, 8)",
+            AllRows,
+            "UPDATE OR IGNORE r SET id = 2 WHERE id = 1",
+            AllRows,
+            "UPDATE OR REPLACE r SET id = 2 WHERE id = 1",
+            AllRows,
+            "UPDATE r SET id = NULL WHERE id = 3",
+            AllRows,
+            "BEGIN",
+            "INSERT INTO r VALUES (8, 0, 1)",
+            "INSERT OR ROLLBACK INTO r VALUES (9, 0, 1), (8, 0, 1)",
+            AllRows);
+    }
+
+    [Fact]
     public void UpdateAndDelete_WithRangePredicatesMatchSqlite()
     {
         SqliteScriptDifferential.AssertSameTranscript(

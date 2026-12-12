@@ -35,22 +35,16 @@ internal static class MetadataCompiler
         var table = SchemaObjectFactory.CreateVirtualTable(cvt, sql)
             ?? throw new SatsaviException($"no such module: {cvt.ModuleName}", ResultCode.Error);
 
-        if (table.IsRTree)
-        {
-            table.Sql = null;
-            schema.AddTable(table);
-            b.AddOp0(Opcode.Halt);
-            b.SetNumCols(0);
-            return;
-        }
-
         TableInfo? content = null;
-        if (table.IsFts5)
+        if (table.ContentTable != null)
         {
-            if (schema.FindTable(table.FtsContentTable!) != null || schema.FindIndex(table.FtsContentTable!, "main") != null)
-                throw new SatsaviException($"table {table.FtsContentTable} already exists", ResultCode.Error);
-            string contentSql = SchemaObjectFactory.FtsContentTableSql(table.FtsContentTable!, table.Columns.Count - 1);
-            content = new TableInfo { Name = table.FtsContentTable!, Sql = contentSql, PkColumnIndex = 0 };
+            if (schema.FindTable(table.ContentTable) != null || schema.FindIndex(table.ContentTable, "main") != null)
+            {
+                string shownName = table.IsRTree ? $"\"{table.ContentTable}\"" : table.ContentTable;
+                throw new SatsaviException($"table {shownName} already exists", ResultCode.Error);
+            }
+            string contentSql = SchemaObjectFactory.ContentTableSql(table.ContentTable, table.Columns.Count - 1);
+            content = new TableInfo { Name = table.ContentTable, Sql = contentSql, PkColumnIndex = 0 };
             content.Columns.Add(new ColumnInfo { Name = "id", TypeName = "INTEGER", PrimaryKey = true, IsRowidAlias = true, Index = 0 });
             for (int i = 1; i < table.Columns.Count; i++)
                 content.Columns.Add(new ColumnInfo { Name = "c" + (i - 1), Index = i });

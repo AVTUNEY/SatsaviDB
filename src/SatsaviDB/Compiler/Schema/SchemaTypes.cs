@@ -58,9 +58,9 @@ internal class TableInfo
     public bool IsFts5Vocab;
     public string? Fts5VocabSource;
     public FtsIndex? FtsIndex;
-    public string? FtsContentTable;
-    internal bool FtsIndexStale;
     public RTreeIndex? RTreeIndex;
+    public string? ContentTable;
+    internal bool ContentCacheStale;
     internal TableStatistics? Statistics;
 
     private Dictionary<string, int>? _colIndexCache;
@@ -113,6 +113,7 @@ internal class RTreeIndex
 
     public string IdColumn = "id";
     public List<string> CoordColumns = new();
+    public string? ContentTable;
     public Dictionary<long, double[]> Entries { get; private set; } = new();
     public int NumDimensions => CoordColumns.Count / 2;
 

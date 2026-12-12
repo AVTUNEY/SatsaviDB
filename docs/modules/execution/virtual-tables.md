@@ -2,7 +2,7 @@
 
 **Purpose.** Run-time support for the built-in virtual sources: `json_each` / `json_tree` (and `jsonb_*`), `generate_series`, `pragma_table_info` / `pragma_table_xinfo`, FTS5 tables, `fts5vocab` tables and R-tree tables. There is no pluggable virtual-table module API: the `V*` opcodes are no-ops.
 **Folder / namespace.** `Execution/VirtualTables/*` (`VdbeExecutor.TableFunctionOps.cs`, `VdbeExecutor.VirtualTableOps.cs`, `VdbeExecutor.JsonOps.cs`, `JsonTableCursorState`). Namespace `SatsaviDB.Execution`.
-**Depends on / used by.** `System.Text.Json` (`JsonDocument`, `Utf8JsonReader`), schema objects `TableInfo.FtsIndex` (`FtsIndex`), `TableInfo.RTreeIndex` (`RTreeIndex`), `DatabaseSchema`, `SatsaviConnection` FTS match cache (`TryGetCachedFtsMatch`, `CacheFtsMatch`, `LastFtsRowid`). Cursor plumbing is shared with [cursors.md](cursors.md).
+**Depends on / used by.** `System.Text.Json` (`JsonDocument`, `Utf8JsonReader`), schema objects `TableInfo.FtsIndex` (`FtsIndex`), `TableInfo.RTreeIndex` (`RTreeIndex`), `DatabaseSchema`, the content-table cache (`SatsaviConnection.EnsureVirtualTableCurrent`), `SatsaviConnection` FTS match cache (`TryGetCachedFtsMatch`, `CacheFtsMatch`, `LastFtsRowid`). Cursor plumbing is shared with [cursors.md](cursors.md).
 
 ## Opcodes
 | Opcode | Handler | Effect |
@@ -10,14 +10,16 @@
 | `JsonEachOpen` | `ExecuteJsonEachOpen` | Opens `JsonTableCursorState` on cursor `P1` with JSON in register `P2`, arg count `P3`; tree mode when `P4.Z` ends with `_tree` |
 | `TvfOpen` (function name in `P4.Z`) | `ExecuteTableFunctionOpen` | JSON functions as above; otherwise materialises rows into the cursor's ephemeral row list: `pragma_table_info`/`xinfo` (columns of a `main` table), `generate_series(start, stop, step)` (step 0 becomes 1) |
 | `CreateVirtualTable` | `ExecuteCreateVirtualTable`; `P4.Z` holds table name, module name and module arguments separated by triple pipes | Adds an in-memory FTS5, fts5vocab or R-tree table to `connection.Schema` if no table of that name exists |
-| `RTreeFilter` | `ExecuteRTreeFilter` | Fills `RTreeMatchRowids` (pooled list) with entries whose boxes overlap the `P2`-dimensional bounds in registers `P3...` |
+| `RTreeFilter` | `ExecuteRTreeFilter` | Fills `RTreeMatchRowids` (pooled list) with entries whose boxes overlap the `P2`-dimensional bounds in registers `P3...`, in ascending id order |
 | `FtsScan` | `ExecuteFtsScan` | Runs `FtsIndex.Match(query)` (or the connection's cached match for the same table and UTF-8 query) and stores the rowid set in `FtsMatchRows` |
 | `VOpen`, `VFilter`, `VNext`, `VColumn`, `VUpdate`, `VCreate`, `VDestroy`, `VBegin`, `VCheck`, `VInitIn`, `VRename` | `ExecuteVirtualTableMarker` | No-op |
 | `FtsInsert`, `FtsDelete`, `RTreeInsert`, `RTreeDelete`, `RTreeScan` | none | Marked Unsupported in `OpcodeCatalog`; programs using them fail validation |
 
 `Count` (`ReadCount`) answers FTS5 cursors from `FtsMatchRows` or `FtsIndex.Docs`, fts5vocab cursors from `Fts5VocabRows` and unfiltered R-tree cursors from `RTreeTable.Entries`.
 
-Cursors over FTS5, fts5vocab and R-tree tables are opened by `OpenRead` (`ExecuteBtreeCursorOpen`), which looks the table up by name in `connection.Schema` and sets `FtsTable`, `Fts5VocabRows` (`FtsIndex.GetSortedVocab()`) or `RTreeTable` instead of opening a B-tree cursor. `Rewind` / `Next` / `Column` then iterate `FtsMatchRows` or `FtsTable.Docs`, `Fts5VocabRows`, `RTreeMatchRowids` or `RTreeTable.Entries` (see `CursorScanOps`, `ColumnOps`).
+`Insert` and `Delete` on an FTS5 or R-tree cursor (`DmlOps`) first write the content table (`WriteVirtualTableContent`), then the in-memory index. `NotFound`, `NotExists` and `NewRowid` answer R-tree cursors from `RTreeIndex` (`SeekRTreeRow`, `TryGetUnusedRowid`); `SeekGE`, `SeekGT` and `SeekRowid` do not support them, so the planner must not emit those.
+
+Cursors over FTS5, fts5vocab and R-tree tables are opened by `OpenRead` (`ExecuteBtreeCursorOpen`), which looks the table up by name in `connection.Schema` and sets `FtsTable`, `Fts5VocabRows` (`FtsIndex.GetSortedVocab()`) or `RTreeTable` instead of opening a B-tree cursor. `Rewind` / `Next` / `Column` then iterate `FtsMatchRows` or `FtsTable.Docs`, `Fts5VocabRows`, `RTreeMatchRowids` or `RTreeIndex.EnumerateRowids` (`Rewind` starts a new enumeration, so inner join loops rescan) (see `CursorScanOps`, `ColumnOps`).
 
 ## JSON cursors
 `JsonTableCursorState` (stored in `VdbeCursor.PVCur`, `IDisposable`) is owned by the statement cursor. Its current `JsonElement` is valid only while the `JsonDocument` it owns stays open:
@@ -34,10 +36,10 @@ Cursors over FTS5, fts5vocab and R-tree tables are opened by `OpenRead` (`Execut
 ## Process-wide state
 - `VdbeExecutor.s_utf8Cache` (via `StringMem`) is process-wide and unbounded; filled with column and type names here.
 - FTS match results are cached per connection (`SatsaviConnection.CacheFtsMatch`; outside this folder). Invalidation: `SatsaviConnection.InvalidateFtsCaches` is called from `SatsaviCommand.InvalidateCachesAfterExecution` for INSERT/UPDATE/DELETE command text.
-- FTS / R-tree data lives in `DatabaseSchema` objects (`TableInfo.FtsIndex`, `RTreeIndex`) owned by the connection's schema.
+- FTS / R-tree data lives in `DatabaseSchema` objects (`TableInfo.FtsIndex`, `RTreeIndex`) owned by the connection's schema; both are caches of the content table (compiler/virtual-tables.md, ADR-0030). Nothing is shared between connections.
 
 ## Tests
-`tests/SatsaviDB.Tests/Sql/VirtualTableTests.cs`, `tests/SatsaviDB.Tests/Sql/JsonStreamingCursorTests.cs`, `tests/SatsaviDB.Tests/Sql/CoreGapProbeTests.cs`.
+`tests/SatsaviDB.Tests/Sql/VirtualTableTests.cs`, `tests/SatsaviDB.Tests/Sql/JsonStreamingCursorTests.cs`, `tests/SatsaviDB.Tests/Sql/CoreGapProbeTests.cs`, `tests/SatsaviDB.Tests/Sql/RTreeDmlDifferentialTests.cs`, `tests/SatsaviDB.Tests/Durability/RTreePersistenceTests.cs`.
 
 ## How to change it
 - New table-valued function: add a branch in `ExecuteTableFunctionOpen` that fills `cursor.EphRows` with serialised records (`AddSerializedEphRow`), or give it a dedicated `PVCur` state object implementing `IDisposable`, handled in `ExecuteRewind`, `ExecuteNext` and `ExecuteColumn`.

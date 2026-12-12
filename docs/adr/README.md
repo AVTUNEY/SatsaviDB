@@ -49,6 +49,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0026](0026-wal-open-reconciliation-under-writer-lock.md) | Reconcile `-shm` on WAL open only under the writer lock | accepted |
 | [0028](0028-persisted-autoindexes.md) | Autoindexes for UNIQUE and PRIMARY KEY stay in memory until a format gate exists | proposed |
 | [0029](0029-identifier-spelling-and-ascii-case-folding.md) | Identifiers keep their spelling; names compare with ASCII case folding | accepted |
+| [0030](0030-persistent-rtree-tables.md) | R-tree tables keep their definition and rows in the database file | accepted |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 

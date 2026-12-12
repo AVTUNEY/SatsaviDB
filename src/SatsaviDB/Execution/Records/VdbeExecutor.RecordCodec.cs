@@ -71,7 +71,7 @@ internal sealed partial class VdbeExecutor
         return results;
     }
 
-    private static double[] DecodeRecordDoubles(ReadOnlySpan<byte> data)
+    internal static double[] DecodeRecordDoubles(ReadOnlySpan<byte> data)
     {
         if (data.IsEmpty) return Array.Empty<double>();
         int pos = 0;

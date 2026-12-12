@@ -124,8 +124,13 @@ internal static partial class DdlCompiler
 
         string tableSchema = table.Schema;
         var indexes = new List<IndexInfo>(schema.IndexesForTable(table));
-        var triggers = schema.TriggersOnTable(table);
-        var contentTable = table.FtsContentTable != null ? schema.FindTable(table.FtsContentTable, tableSchema) : null;
+        var triggers = new List<TriggerInfo>(schema.TriggersOnTable(table));
+        var contentTable = table.ContentTable != null ? schema.FindTable(table.ContentTable, tableSchema) : null;
+        if (contentTable != null)
+        {
+            indexes.AddRange(schema.IndexesForTable(contentTable));
+            triggers.AddRange(schema.TriggersOnTable(contentTable));
+        }
 
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
         CatalogWriter.DeleteRow(b, 0, table.IsView ? "view" : "table", CatalogWriter.NameOf(table), tableSchema);

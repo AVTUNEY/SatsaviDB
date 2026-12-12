@@ -218,7 +218,7 @@ public sealed partial class SatsaviConnection
     {
         _nextRowidCache.Clear();
         _transactionContext?.RollbackIndexChanges();
-        MarkFtsIndexesStale();
+        MarkVirtualTablesStale();
     }
 
     private SatsaviException CompleteFailedCommit(SatsaviException commitFailure)

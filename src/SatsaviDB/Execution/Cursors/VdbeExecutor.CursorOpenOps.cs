@@ -64,13 +64,14 @@ internal sealed partial class VdbeExecutor
                     var vtTbl = vtOpenConn.Schema.FindTable(tblName);
                     if (vtTbl?.IsFts5 == true)
                     {
-                        vtOpenConn.EnsureFtsIndexCurrent(vtTbl);
+                        vtOpenConn.EnsureVirtualTableCurrent(vtTbl);
                         cur.FtsTable = vtTbl.FtsIndex;
                         break;
                     }
 
                     if (vtTbl?.IsRTree == true)
                     {
+                        vtOpenConn.EnsureVirtualTableCurrent(vtTbl);
                         cur.RTreeTable = vtTbl.RTreeIndex;
                         break;
                     }

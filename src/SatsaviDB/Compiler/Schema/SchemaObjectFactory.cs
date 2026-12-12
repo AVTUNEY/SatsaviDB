@@ -7,6 +7,7 @@ namespace SatsaviDB.Compiler;
 internal static class SchemaObjectFactory
 {
     internal const string FtsContentSuffix = "_content";
+    internal const string RTreeContentSuffix = "_rowid";
 
     private static List<ColumnDef>? SourceColumnDefinitions(CreateTableStmt ct, string? sql)
     {
@@ -273,7 +274,7 @@ internal static class SchemaObjectFactory
         return table;
     }
 
-    internal static string FtsContentTableSql(string contentTable, int contentColumnCount)
+    internal static string ContentTableSql(string contentTable, int contentColumnCount)
     {
         var sql = new System.Text.StringBuilder("CREATE TABLE ");
         sql.Append(SchemaSqlRewriter.QuoteIdentifier(contentTable)).Append("(id INTEGER PRIMARY KEY");
@@ -299,12 +300,12 @@ internal static class SchemaObjectFactory
         {
             Name = tableName,
             IsFts5 = true,
-            FtsContentTable = tableName + FtsContentSuffix,
+            ContentTable = tableName + FtsContentSuffix,
         };
         table.Columns.Add(new ColumnInfo { Name = tableName, TypeName = "TEXT" });
         foreach (string column in columns)
             table.Columns.Add(new ColumnInfo { Name = column, TypeName = "TEXT", Index = table.Columns.Count });
-        table.FtsIndex = new FtsIndex { ContentColumns = columns, ContentTable = table.FtsContentTable };
+        table.FtsIndex = new FtsIndex { ContentColumns = columns, ContentTable = table.ContentTable };
         return table;
     }
 
@@ -331,7 +332,12 @@ internal static class SchemaObjectFactory
         foreach (string argument in moduleArguments)
             columnNames.Add(argument.Trim().Trim('\'', '"'));
 
-        var table = new TableInfo { Name = tableName, IsRTree = true };
+        var table = new TableInfo
+        {
+            Name = tableName,
+            IsRTree = true,
+            ContentTable = tableName + RTreeContentSuffix,
+        };
         for (int i = 0; i < columnNames.Count; i++)
         {
             table.Columns.Add(new ColumnInfo
@@ -344,7 +350,7 @@ internal static class SchemaObjectFactory
             });
         }
 
-        var index = new RTreeIndex();
+        var index = new RTreeIndex { ContentTable = table.ContentTable };
         if (columnNames.Count > 0)
             index.IdColumn = columnNames[0];
         index.CoordColumns = columnNames.Count > 1

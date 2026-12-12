@@ -153,21 +153,9 @@ public sealed partial class SatsaviConnection
         StorageGeneration++;
         if (StorageOnly)
             return;
-        var memoryOnlyTables = new List<TableInfo>();
-        foreach (var table in Schema.AllTables())
-        {
-            if (table.IsRTree && SqlIdentifier.Equals(table.Schema, "main"))
-                memoryOnlyTables.Add(table);
-        }
-
         Schema.ResetMainSchema();
         ClearQueryPlanCache();
         LoadSchemaAndStatistics();
-        foreach (var table in memoryOnlyTables)
-        {
-            if (Schema.FindTable(table.Name) == null)
-                Schema.AddTable(table);
-        }
     }
 
     internal void SetForeignKeysEnabled(bool enabled)
@@ -198,7 +186,7 @@ public sealed partial class SatsaviConnection
         StorageGeneration++;
         _nextRowidCache.Clear();
         InvalidateFtsCaches();
-        MarkFtsIndexesStale();
+        MarkVirtualTablesStale();
         foreach (var index in Schema.AllIndexes().ToArray())
         {
             if (!DatabaseSchema.IsMainSchema(index.Schema))
@@ -338,7 +326,7 @@ public sealed partial class SatsaviConnection
     {
         if (_btree == null) return;
         _nextRowidCache.Clear();
-        MarkFtsIndexesStale();
+        MarkVirtualTablesStale();
         if (_schemaChangedInTransaction)
         {
             RestoreSchemaAfterFailedDdl();
