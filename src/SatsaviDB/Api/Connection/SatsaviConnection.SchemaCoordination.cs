@@ -137,6 +137,7 @@ public sealed partial class SatsaviConnection
 
     private void ReloadMainSchema()
     {
+        StorageGeneration++;
         var memoryOnlyTables = new List<TableInfo>();
         foreach (var table in Schema.AllTables())
         {
@@ -178,6 +179,7 @@ public sealed partial class SatsaviConnection
 
     private void RebaseLogicalStorageState()
     {
+        StorageGeneration++;
         _nextRowidCache.Clear();
         InvalidateFtsCaches();
         MarkFtsIndexesStale();

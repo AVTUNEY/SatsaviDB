@@ -107,7 +107,9 @@ internal sealed partial class VdbeExecutor
                                 return StepResult.Error;
                             }
                             bool wasWrite = _v.Btree?.TxnState() == (int)TransactionStatePublic.Write;
-                            var commitRc = _v.Btree?.Commit() ?? ResultCode.OK;
+                            var commitRc = _v.Db is global::SatsaviDB.SatsaviConnection commitConnection
+                                ? commitConnection.CommitDatabases()
+                                : _v.Btree?.Commit() ?? ResultCode.OK;
                             if (commitRc != ResultCode.OK)
                             {
                                 _v.Btree?.Rollback((int)commitRc, 0);

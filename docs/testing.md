@@ -150,7 +150,8 @@ crash points (`PagerCrashPoint` per journal mode).
 assert `PagerCrashInjectionException`, then in `finally` call
 `PagerCrashInjection.Clear()`. Recovery assertions live in
 `PagerCrashRecoveryTests`, `WalCrashRecoveryTests`, `StorageRecoveryTests`,
-`RollbackJournalDurabilityTests` and `JournalPlaybackDurabilityTests`.
+`RollbackJournalDurabilityTests`, `JournalPlaybackDurabilityTests` and
+`MultiDatabaseCommitRecoveryTests` (two-file commits through ATTACH).
 
 ### Fault-injecting VFS
 

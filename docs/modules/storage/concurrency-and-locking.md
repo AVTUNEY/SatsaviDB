@@ -71,7 +71,8 @@ another connection held PENDING or EXCLUSIVE failed in `DefaultVfs.Open` with
   `SatsaviConnection.AcquireWriterGate` and `DatabaseEnvironment.FreezeWriters`
   (ticket first, released on failure), and `Pager.Begin`/`CommitPhaseOne`.
   `Wal.Checkpoint` holds RESERVED and only *tries* the writer lock
-  (`AcquireWriter(0, ...)` -> `Busy`), so it cannot invert L1.
+  (`AcquireWriter(0, ...)` -> `Busy`), so it cannot invert L1. Attached databases add their own
+  writer gates after main's, in attach order ([../api/attached-databases.md](../api/attached-databases.md), A2).
 - **L2. One writer per database in WAL mode** comes from the writer gate, not
   the file lock (`Pager.Begin` skips RESERVED when `_wal != null`: a RESERVED
   lock would be held until phase two and keep the next writer from staging into

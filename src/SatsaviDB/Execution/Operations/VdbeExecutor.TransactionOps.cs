@@ -12,10 +12,86 @@ internal sealed partial class VdbeExecutor
         {
             if (op.P1 == 0)
                 BeginStatementScope(op.P2 != 0, stateBefore);
-            return true;
+            return JoinReferencedAttachedDatabases();
         }
 
         SetExecutionError(rc, $"cannot begin transaction: {rc}");
+        return false;
+    }
+
+    private bool JoinReferencedAttachedDatabases()
+    {
+        if (_v.Db is not SatsaviConnection { HasAttachedDatabases: true } connection)
+            return true;
+        IReadOnlyList<AttachedDatabase> databases = connection.AttachedDatabases;
+        Span<byte> access = stackalloc byte[databases.Count];
+        var ops = _v.AOp;
+        for (int i = 0; i < _v.NOp; i++)
+        {
+            ref readonly VdbeOp candidate = ref ops[i];
+            if (!TryGetAttachedReference(connection, in candidate, out AttachedDatabase? database, out bool write))
+                continue;
+            for (int d = 0; d < databases.Count; d++)
+            {
+                if (ReferenceEquals(databases[d], database))
+                    access[d] = (byte)Math.Max(access[d], write ? 2 : 1);
+            }
+        }
+        for (int d = 0; d < databases.Count; d++)
+        {
+            if (access[d] != 0 && !JoinAttachedDatabase(connection, databases[d], access[d] == 2))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool TryGetAttachedReference(SatsaviConnection connection, in VdbeOp op,
+        out AttachedDatabase? database, out bool write)
+    {
+        database = null;
+        write = false;
+        switch (op.Opcode)
+        {
+            case Opcode.OpenRead:
+            case Opcode.OpenWrite:
+                write = op.Opcode == Opcode.OpenWrite;
+                database = AttachedDatabaseOfQualifiedName(connection, op.P4.Z);
+                break;
+            case Opcode.CreateBtree:
+                write = true;
+                database = AttachedDatabaseOfQualifiedName(connection, op.P4.Z);
+                break;
+        }
+        return database != null;
+    }
+
+    private static AttachedDatabase? AttachedDatabaseOfQualifiedName(SatsaviConnection connection, string? name)
+    {
+        if (name == null)
+            return null;
+        int dot = name.IndexOf('.');
+        return dot > 0 ? connection.FindAttachedDatabase(name[..dot]) : null;
+    }
+
+    private bool JoinAttachedDatabase(SatsaviConnection connection, AttachedDatabase database, bool write)
+    {
+        ResultCode rc;
+        try
+        {
+            rc = connection.JoinAttachedTransaction(database, write);
+        }
+        catch (SatsaviException exception)
+        {
+            _v.ZErrMsg = exception.Message;
+            _v.Rc = exception.SatsaviErrorCode;
+            _v.EVdbeState = VdbeState.Halt;
+            return false;
+        }
+        if (rc == ResultCode.OK)
+            return true;
+        SetExecutionError(rc, rc == ResultCode.Schema
+            ? "database schema has changed"
+            : $"cannot begin transaction on database {database.Name}: {rc}");
         return false;
     }
 
@@ -25,24 +101,28 @@ internal sealed partial class VdbeExecutor
         if (name == null || _v.Btree == null)
             return true;
 
+        var attachedConnection = _v.Db as SatsaviConnection;
         switch (op.P1)
         {
             case 0:
                 _v.Btree.BeginSavepoint(name);
+                attachedConnection?.BeginAttachedSavepoint(name);
                 return true;
             case 1:
                 _v.Btree.ReleaseSavepoint(name);
+                attachedConnection?.ReleaseAttachedSavepoint(name);
                 return true;
             case 2:
                 var rc = _v.Btree.RollbackSavepoint(name);
+                if (rc == ResultCode.OK && attachedConnection != null)
+                    rc = attachedConnection.RollbackAttachedSavepoint(name);
                 if (rc != ResultCode.OK)
                 {
                     SetExecutionError(rc, $"cannot roll back savepoint: {rc}");
                     return false;
                 }
 
-                if (_v.Db is SatsaviConnection connection)
-                    connection.ReloadIndexesAfterStorageRollback();
+                attachedConnection?.ReloadIndexesAfterStorageRollback();
                 return true;
             default:
                 return true;

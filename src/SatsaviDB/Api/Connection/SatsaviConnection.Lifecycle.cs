@@ -217,6 +217,7 @@ public sealed partial class SatsaviConnection
         if (!_open) return;
         InvalidateFtsCaches();
         _currentTransaction?.Dispose();
+        CloseAttachedDatabases(simulateCrash: false);
         try
         {
             _writerOwnership?.Dispose();
@@ -252,6 +253,7 @@ public sealed partial class SatsaviConnection
     {
         if (!_open) return;
         InvalidateFtsCaches();
+        CloseAttachedDatabases(simulateCrash: true);
         _databaseEnvironment?.SimulateCrashClose();
         _writerOwnership?.Dispose();
         _writerOwnership = null;

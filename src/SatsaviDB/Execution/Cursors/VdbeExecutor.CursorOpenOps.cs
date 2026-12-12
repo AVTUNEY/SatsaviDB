@@ -14,7 +14,7 @@ internal sealed partial class VdbeExecutor
             var cur = _v.ApCsr[csr];
             uint rootPage = (uint)op.P2;
             bool isTable = op.P4Type != P4Type.KeyInfo;
-            BTree? sourceBtree = ResolveCursorBtree(op.P4.Z);
+            BTree? sourceBtree = ResolveCursorBtree(op.P4.Z, op.Opcode == Opcode.OpenWrite);
             long contentVersion = sourceBtree?.Bt?.Pager?.ContentVersion ?? -1;
             bool preserveReadCaches = op.Opcode == Opcode.OpenRead &&
                                       contentVersion >= 0 &&
@@ -136,16 +136,19 @@ internal sealed partial class VdbeExecutor
         return ResultCode.OK;
     }
 
-    private BTree? ResolveCursorBtree(string? tableName)
+    private BTree? ResolveCursorBtree(string? tableName, bool write)
     {
-        if (tableName != null && _v.Db is SatsaviConnection connection)
+        if (tableName != null && _v.Db is SatsaviConnection { HasAttachedDatabases: true } connection)
         {
             int dot = tableName.IndexOf('.');
-            if (dot > 0)
+            if (dot > 0 && connection.FindAttachedDatabase(tableName[..dot]) is { } database)
             {
-                BTree? attached = connection.GetAttachedBtree(tableName[..dot]);
-                if (attached != null)
-                    return attached;
+                var rc = connection.JoinAttachedTransaction(database, write);
+                if (rc != ResultCode.OK)
+                    throw new SatsaviException(rc == ResultCode.Schema
+                        ? "database schema has changed"
+                        : $"cannot begin transaction on database {database.Name}: {rc}", rc);
+                return database.Btree;
             }
         }
         return _v.Btree;

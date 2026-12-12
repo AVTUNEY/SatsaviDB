@@ -234,6 +234,7 @@ internal sealed class DefaultFile : IVirtualFile
     private readonly CrossProcessFileLock? _crossProcessLock;
     private LockType _lockLevel = LockType.None;
     private bool _disposed;
+    private bool _directorySynced;
 
     internal DefaultFile(string path, FileStream stream, OpenFlags flags, CrossProcessFileLock? crossProcessLock = null)
     {
@@ -289,9 +290,20 @@ internal sealed class DefaultFile : IVirtualFile
                 VfsErrorState.CaptureNative();
                 return ResultCode.IoErr;
             }
-            return ResultCode.OK;
+            return SyncCreatedSuperJournalDirectory();
         }
         catch (IOException ex) { VfsErrorState.Capture(ex); return ResultCode.IoErr; }
+    }
+
+    private ResultCode SyncCreatedSuperJournalDirectory()
+    {
+        if (_directorySynced || (_flags & (OpenFlags.SuperJournal | OpenFlags.Create)) !=
+            (OpenFlags.SuperJournal | OpenFlags.Create))
+            return ResultCode.OK;
+        if (!DirectoryMetadataSync.Flush(Path.GetDirectoryName(Path.GetFullPath(_path))!))
+            return ResultCode.IoErr;
+        _directorySynced = true;
+        return ResultCode.OK;
     }
 
     public ResultCode FileSize(out long size)

@@ -114,6 +114,8 @@ internal sealed class SatsaviStatement : IDisposable
         if (_v.Btree?.TxnState() == (int)TransactionStatePublic.Read)
             _v.Btree.Commit();
         _v.Btree?.ReleaseIdleReadSnapshot();
+        if (!_v.NoAutoCommit && _v.Db is SatsaviConnection connection)
+            connection.EndAttachedReadTransactions();
     }
 
     public void BindNull(int index)

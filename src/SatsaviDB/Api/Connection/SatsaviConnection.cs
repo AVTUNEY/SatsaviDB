@@ -126,7 +126,6 @@ public sealed partial class SatsaviConnection : IDisposable
     }
 
     internal DatabaseSchema Schema { get; } = new();
-    private Dictionary<string, SatsaviConnection> _attached = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Gets or sets last insert rowid.
@@ -873,7 +872,10 @@ public sealed partial class SatsaviConnection : IDisposable
         if (lease == 0 || Volatile.Read(ref _activeOperation) != lease)
             return;
         if (!InExplicitTransaction)
+        {
             _btree?.ReleaseIdleReadSnapshot();
+            EndAttachedAutocommitState();
+        }
         _executionMemory.EndQuery();
         Interlocked.CompareExchange(ref _activeOperation, 0, lease);
     }
@@ -1292,32 +1294,41 @@ public sealed partial class SatsaviConnection : IDisposable
 
     internal void AttachDatabase(string filename, string schemaName)
     {
-        if (_attached.ContainsKey(schemaName))
-            throw new InvalidOperationException($"Schema '{schemaName}' is already attached.");
-        if (_attached.Count >= ResourceLimits.MaxAttached)
+        if (FindAttachedDatabase(schemaName) != null ||
+            string.Equals(schemaName, "main", StringComparison.OrdinalIgnoreCase))
+            throw new SatsaviException($"database {schemaName} is already in use", ResultCode.Error);
+        if (_attachedDatabases.Count >= ResourceLimits.MaxAttached)
             throw new SatsaviException(
-                $"Cannot attach more than {ResourceLimits.MaxAttached} databases.", ResultCode.TooBig);
+                $"too many attached databases - max {ResourceLimits.MaxAttached}", ResultCode.TooBig);
 
-        var attached = new SatsaviConnection(
+        var storage = new SatsaviConnection(
             string.IsNullOrEmpty(filename) || filename == ":memory:"
                 ? ""
-                : $"Data Source={filename}");
-        attached.Open();
-        _attached[schemaName] = attached;
+                : $"Data Source={filename}")
+        {
+            BusyTimeout = _busyTimeout,
+        };
+        storage.Open();
+        var database = new AttachedDatabase(schemaName, filename, storage);
+        if (storage.Btree?.ReadSchemaCookie(out uint cookie) == ResultCode.OK)
+            database.ObservedSchemaCookie = cookie;
+        database.ObservedStorageGeneration = storage.StorageGeneration;
+        _attachedDatabases.Add(database);
 
-        foreach (var tbl in attached.Schema.AllTables())
+        foreach (var tbl in storage.Schema.AllTables())
             Schema.AddTableWithSchema(tbl, schemaName);
+        ClearQueryPlanCache();
     }
-
-    internal BTree? GetAttachedBtree(string schemaName)
-        => _attached.TryGetValue(schemaName, out var conn) ? conn._btree : null;
 
     internal void DetachDatabase(string schemaName)
     {
-        if (!_attached.TryGetValue(schemaName, out var attached))
-            throw new InvalidOperationException($"No attached database with schema name '{schemaName}'.");
+        AttachedDatabase database = FindAttachedDatabase(schemaName) ??
+            throw new SatsaviException($"no such database: {schemaName}", ResultCode.Error);
+        if (database.Btree.TxnState() != (int)TransactionStatePublic.None)
+            throw new SatsaviException($"database {schemaName} is locked", ResultCode.Error);
         Schema.RemoveSchemaPrefix(schemaName);
-        _attached.Remove(schemaName);
-        attached.Dispose();
+        _attachedDatabases.Remove(database);
+        ClearQueryPlanCache();
+        database.Storage.Dispose();
     }
 }

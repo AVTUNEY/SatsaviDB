@@ -114,6 +114,42 @@ replay or the sync fails, the journal is kept on disk as a hot journal
 recovers it; the connection is poisoned by `CompleteFailedCommit`. A failed
 delete also releases the locks and leaves the (idempotent) journal behind.
 
+## Multi-file commits (super-journal)
+
+[ADR-0020](../../adr/0020-attached-database-transactions-and-super-journal.md). When one transaction
+wrote two or more files that need a super-journal (`Pager.NeedsSuperJournal`: file database, DELETE,
+TRUNCATE or PERSIST, synchronous not OFF, a disk journal was opened) and the main database is a file,
+`MultiDatabaseCommit.Commit` (`Storage/Core/MultiDatabaseCommit.cs`) runs:
+1. Create `<main>-mj` + 8 random hex digits (`Create|Exclusive|SuperJournal`), write each child
+   journal path followed by `\0`, `Sync(Full)` (the first sync also syncs the directory).
+   Crash point `AfterSuperJournalSync`.
+2. Each child `CommitPhaseOne(superJournal)`: after `IncrementChangeCounter` and before `SyncJournal`
+   it writes the trailer at `_journalOff` (`WriteSuperJournalTrailer`, crash point
+   `AfterSuperJournalTrailerWrite`), then J3 as usual.
+3. Delete the super-journal with a directory sync: **commit point** (crash point
+   `AfterSuperJournalDelete`).
+4. Each child `CommitPhaseTwo` (J4). A failure here is reported and cleaned up without playback.
+
+Trailer: `SVSUPRJ1`, name length (int32 BE), byte-sum checksum of the name, UTF-8 name, located right
+after record `nRec` (`ReadSuperJournalTrailer`). Rules:
+- **J8.** A hot journal whose trailer names a missing super-journal is deleted without playback
+  (`RecoverFromJournalIfNeeded`); in-process `Rollback` after phase one does the same
+  (`IsCommittedBySuperJournal`), keeping the committed pages and page count.
+- **J9.** After a playback and journal delete, the super-journal is deleted only when no child journal
+  still names it (`DeleteSuperJournalIfUnreferenced`; a child that cannot be opened or read counts as
+  naming it, so a live writer's exclusive journal never releases it early).
+- In-process playback of a journal with record count -1 that has a trailer uses `_nRec`, so trailer
+  bytes are never read as a record.
+
+| Crash after (two journaled files) | Outcome on reopen (either file first) |
+|---|---|
+| `AfterSuperJournalSync`, any trailer write, first child `AfterJournalSync` | Both unchanged (unsynced journals deleted, J5; synced journal replayed) |
+| Any child page write or database sync | Both unchanged (super-journal exists: replay) |
+| `AfterSuperJournalDelete`, any `BeforeJournalDelete`/`AfterJournalDelete` | Both committed (J8) |
+
+Tests: `Durability/MultiDatabaseCommitRecoveryTests.cs` (crash points per occurrence, I/O faults on the
+super-journal, journals and database syncs, WAL attached file).
+
 ## Journal modes
 
 | Mode | Value | Behaviour in code |

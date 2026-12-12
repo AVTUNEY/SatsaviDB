@@ -18,11 +18,17 @@ internal sealed partial class VdbeExecutor
             {
                 string schemaName = schemaObjectName[..separator];
                 string unqualifiedName = schemaObjectName[(separator + 1)..];
-                var attachedBtree = connection.GetAttachedBtree(schemaName);
-                if (attachedBtree != null)
+                if (connection.FindAttachedDatabase(schemaName) is { } database)
                 {
-                    attachedBtree.BeginTrans(1, out _);
-                    target = attachedBtree;
+                    var joinRc = connection.JoinAttachedTransaction(database, write: true);
+                    if (joinRc != ResultCode.OK)
+                    {
+                        SetExecutionError(joinRc, joinRc == ResultCode.Schema
+                            ? "database schema has changed"
+                            : $"cannot begin transaction on database {database.Name}: {joinRc}");
+                        return false;
+                    }
+                    target = database.Btree;
                     schemaObjectName = unqualifiedName;
                     schemaOfObject = schemaName;
                 }

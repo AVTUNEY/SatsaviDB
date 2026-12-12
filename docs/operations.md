@@ -63,6 +63,16 @@ commit that fails or is interrupted part way cannot be undone. Use `MEMORY` and
 A connection in any of these modes still rolls back a hot journal left by a
 crashed connection that used `DELETE`, `TRUNCATE` or `PERSIST`.
 
+## Attached databases
+
+A transaction that writes several attached files commits them atomically only when every written file
+uses `DELETE`, `TRUNCATE` or `PERSIST` with synchronous on and the main database is a file: the commit
+then goes through a super-journal `<main>-mjXXXXXXXX` (ADR-0020). If any written file uses WAL, a
+`MEMORY` or `OFF` journal, or the main database is `:memory:`, each file is atomic on its own and a
+crash can leave one file committed and another not, as in SQLite. Keep the database, journal and
+`-mj` files together when copying files after a crash. A leftover `-mj` file whose child journals are
+gone holds only file names and can be deleted.
+
 ## WAL growth
 
 Inspect active readers when WAL frames continue growing. A reader holding an old

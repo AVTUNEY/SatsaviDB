@@ -45,19 +45,21 @@ process, also used by the background checkpoint connection created in
 | `Lock`/`Unlock` | Pager lock levels | Must enforce the `LockType` compatibility rules across all handles that share the file |
 | `CheckReservedLock` | Hot-journal detection | True if any handle holds RESERVED or higher |
 | `Dispose` | Close | Release locks |
+| `IVirtualFileSystem.Randomness` | Super-journal names (`MultiDatabaseCommit`) | Fill the span; names are retried while one exists |
+| `Open(OpenFlags.SuperJournal \| Create)` + `Sync(Full)` | Multi-file commit ([ADR-0020](../../adr/0020-attached-database-transactions-and-super-journal.md)) | After the first full sync the file's directory entry must be durable (`DefaultFile.SyncCreatedSuperJournalDirectory`) |
 
 Not called by the engine: `ShmMap`, `ShmLock`, `ShmBarrier`, `ShmUnmap`,
 `Fetch`, `Unfetch`, `FileControl`, `SectorSize`, `DeviceCharacteristics`,
-`Randomness`, `Sleep`, `CurrentTimeInt64`, `FullPathname`, `MaxPathLength`.
+`Sleep`, `CurrentTimeInt64`, `FullPathname`, `MaxPathLength`.
 
 ## Implementations
 
 | Type | Visibility | Behaviour |
 |------|-----------|-----------|
-| `DefaultVfs` / `DefaultFile` | public / internal | `FileStream` + `RandomAccess` I/O; `WriteThrough` for `MainDb`/`MainJournal`; `Sync(Full)` = flush + `fsync`/`FlushFileBuffers`; `Delete(syncDir)` fsyncs the directory (no-op on Windows); disk-full mapped to `Full`; locks via `FileLockTable` + `CrossProcessFileLock` (main DB only); `Exclusive` open flag maps to `FileShare.None`. Paths `:memory:`/null or `OpenFlags.Memory` return a store-less `MemoryFile` whose reads fail |
+| `DefaultVfs` / `DefaultFile` | public / internal | `FileStream` + `RandomAccess` I/O; `WriteThrough` for `MainDb`/`MainJournal`; `Sync(Full)` = flush + `fsync`/`FlushFileBuffers`; `Delete(syncDir)` fsyncs the directory (no-op on Windows); disk-full mapped to `Full`; locks via `FileLockTable` + `CrossProcessFileLock` (main DB only); `Exclusive` open flag maps to `FileShare.None`; the first `Sync` of a file created with `SuperJournal` also fsyncs its directory. Paths `:memory:`/null or `OpenFlags.Memory` return a store-less `MemoryFile` whose reads fail |
 | `MemoryVfs` / `MemStore` / `MemoryFile` | public / internal | Paths starting with `/` are named, shared, ref-counted stores in a static dictionary; any other path gets a private store. In-process locks per store. `Sync` is a no-op. `FileControlOp.SizeLimit` sets a maximum size (`Full` beyond it) |
 | `CountingVfs` | public | Pass-through wrapper incrementing `CountingVfsMetrics` (open/read/write/sync/... counts and bytes) |
-| `FaultInjectingVfs` | internal | Deterministic: one armed `FaultIoRule` (operation, Nth occurrence, file role, effect: error, short read, short write, torn write, optional growth-only), and a full `FaultIoEvent` replay log. File role is classified from open flags or `-wal`/`-shm`/`-journal` suffixes |
+| `FaultInjectingVfs` | internal | Deterministic: one armed `FaultIoRule` (operation, Nth occurrence, file role, effect: error, short read, short write, torn write, optional growth-only), and a full `FaultIoEvent` replay log. File role is classified from open flags or `-wal`/`-shm`/`-journal`/`-mjXXXXXXXX` (super-journal) names |
 
 ## Writing a custom VFS
 
