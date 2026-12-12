@@ -176,7 +176,8 @@ internal static class LogicalPhysicalPlanBuilder
         IndexInfo? best = null;
         foreach (var index in schema.IndexesForTable(table.Name))
         {
-            if (!IndexOrderingSatisfies(index, table, sort.OrderBy))
+            if (!IndexUsability.IsFullColumnIndex(index) ||
+                !IndexOrderingSatisfies(index, table, sort.OrderBy))
                 continue;
 
             if (best == null || CompareGroupingIndexes(index, best) < 0)
@@ -216,7 +217,7 @@ internal static class LogicalPhysicalPlanBuilder
     private static PhysicalPlanNode BuildAggregate(LogicalPlanNode node, DatabaseSchema? schema, bool caseSensitiveLike)
     {
         var child = schema != null &&
-            TryBuildGroupingOrderedAccessPath(node.Children[0], node.GroupBy, schema, out var orderedChild)
+            TryBuildGroupingOrderedAccessPath(node.Children[0], node.GroupBy, schema, caseSensitiveLike, out var orderedChild)
                 ? orderedChild
                 : BuildNode(node.Children[0], schema, caseSensitiveLike);
         var strategy = ChooseAggregateStrategy(node, child);
@@ -398,7 +399,9 @@ internal static class LogicalPhysicalPlanBuilder
         IndexAccessCandidate? best = null;
         foreach (var index in schema.IndexesForTable(table.Name))
         {
-            if (index.ColumnIndexes.Count == 0)
+            if (index.ColumnIndexes.Count == 0 ||
+                IndexUsability.HasExpressionColumns(index) ||
+                !IndexUsability.IsPartialPredicateImplied(index, predicate.Source, scan.Table.BindingName))
                 continue;
 
             if (!TryBuildIndexPrefixPlan(predicate, scan.Table, index, caseSensitiveLike, out var plan))
@@ -440,6 +443,7 @@ internal static class LogicalPhysicalPlanBuilder
         LogicalPlanNode node,
         IReadOnlyList<BoundExpression> groupBy,
         DatabaseSchema schema,
+        bool caseSensitiveLike,
         out PhysicalPlanNode physical)
     {
         physical = null!;
@@ -449,7 +453,7 @@ internal static class LogicalPhysicalPlanBuilder
         if (node.Kind == LogicalPlanKind.Filter &&
             node.Children.Count == 1 &&
             node.Children[0].Kind == LogicalPlanKind.Scan &&
-            TryBuildIndexAccessPath(node.Children[0], node.Predicate, schema, caseSensitiveLike: false, out var indexAccess) &&
+            TryBuildIndexAccessPath(node.Children[0], node.Predicate, schema, caseSensitiveLike, out var indexAccess) &&
             GroupingOrderingSatisfies(
                 indexAccess.Properties.ProvidedOrdering,
                 indexAccess.Properties.EqualityColumns,
@@ -472,7 +476,8 @@ internal static class LogicalPhysicalPlanBuilder
         IndexInfo? best = null;
         foreach (var index in schema.IndexesForTable(table.Name))
         {
-            if (IndexOrderingMatchesGroupBy(index, table, groupBy) &&
+            if (IndexUsability.IsFullColumnIndex(index) &&
+                IndexOrderingMatchesGroupBy(index, table, groupBy) &&
                 (best == null || CompareGroupingIndexes(index, best) < 0))
             {
                 best = index;
@@ -560,6 +565,13 @@ internal static class LogicalPhysicalPlanBuilder
     private static void AddIndexProperties(PhysicalPlanNode node, IndexInfo index, TableInfo table)
     {
         node.Properties.ReadsFromIndex = true;
+        bool scansInIndexOrder = node.Kind switch
+        {
+            PhysicalPlanKind.IndexLikePrefixRangeScan => false,
+            PhysicalPlanKind.IndexMultiPointScan =>
+                AreSortableInValues(node.AccessPath?.InValues) && IsAscendingIndex(index),
+            _ => true,
+        };
 
         for (int i = 0; i < index.Columns.Count; i++)
         {
@@ -568,7 +580,14 @@ internal static class LogicalPhysicalPlanBuilder
                 string.Equals(c.Name, columnName, StringComparison.OrdinalIgnoreCase));
             var column = new PhysicalColumnReference(table.Name, columnName, columnIndex);
             AddCoveredColumn(node, column);
-            node.Properties.ProvidedOrdering.Add(new PhysicalOrdering { Column = column });
+            if (scansInIndexOrder)
+            {
+                node.Properties.ProvidedOrdering.Add(new PhysicalOrdering
+                {
+                    Column = column,
+                    Descending = i < index.Descending.Count && index.Descending[i],
+                });
+            }
         }
 
         if (node.AccessPath?.IndexPrefixTerms != null)
@@ -652,7 +671,7 @@ internal static class LogicalPhysicalPlanBuilder
         while (requiredIndex < required.Count)
         {
             var expression = required[requiredIndex].Expression;
-            if (expression.Column == null)
+            if (expression.Column == null || !IsBinaryOrderColumn(expression))
                 return false;
 
             var requiredColumn = ToPhysicalColumn(expression.Column);
@@ -697,7 +716,7 @@ internal static class LogicalPhysicalPlanBuilder
         while (groupIndex < groupBy.Count)
         {
             var expression = groupBy[groupIndex];
-            if (expression.Column == null)
+            if (expression.Column == null || !IsBinaryOrderColumn(expression))
                 return false;
 
             var groupColumn = ToPhysicalColumn(expression.Column);
@@ -734,7 +753,7 @@ internal static class LogicalPhysicalPlanBuilder
         int providedIndex = 0;
         foreach (var expression in groupBy)
         {
-            if (expression.Column == null)
+            if (expression.Column == null || !IsBinaryOrderColumn(expression))
                 return;
 
             var groupColumn = ToPhysicalColumn(expression.Column);
@@ -893,7 +912,7 @@ internal static class LogicalPhysicalPlanBuilder
         for (int i = 0; i < groupBy.Count; i++)
         {
             var expression = groupBy[i];
-            if (expression.Column == null)
+            if (expression.Column == null || !IsBinaryOrderColumn(expression))
                 return false;
 
             if (!string.Equals(expression.Column.Table.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
@@ -917,7 +936,8 @@ internal static class LogicalPhysicalPlanBuilder
         for (int i = 0; i < orderBy.Count; i++)
         {
             var expression = orderBy[i].Expression;
-            if (expression.Column == null || orderBy[i].Descending)
+            if (expression.Column == null || !IsBinaryOrderColumn(expression) || orderBy[i].Descending ||
+                (i < index.Descending.Count && index.Descending[i]))
                 return false;
 
             if (!string.Equals(expression.Column.Table.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
@@ -995,9 +1015,9 @@ internal static class LogicalPhysicalPlanBuilder
                 };
                 foreach (var term in prefixTerms)
                     plan.UsedTerms.Add(term);
-                if (lower != null)
+                if (lower != null && QueryPlanningHelpers.IsNonNullLiteral(lower.Value.WhereTerm.ValueExpr))
                     plan.UsedTerms.Add(lower.Value.WhereTerm);
-                if (upper != null)
+                if (upper != null && lower != null && QueryPlanningHelpers.IsNonNullLiteral(upper.Value.WhereTerm.ValueExpr))
                     plan.UsedTerms.Add(upper.Value.WhereTerm);
                 PopulateRemainingTerms(plan, predicate.Source);
                 return true;
@@ -1016,6 +1036,7 @@ internal static class LogicalPhysicalPlanBuilder
             {
                 var likePrefixTerm = FirstTerm(nullTerms, "LIKE_PREFIX");
                 if (likePrefixTerm != null &&
+                    QueryPlanningHelpers.HasTextAffinity(table.Table.Columns[nullColumn]) &&
                     TryBuildLikePrefixPlan(likePrefixTerm.Value.WhereTerm, index, caseSensitiveLike, out plan))
                 {
                     PopulateRemainingTerms(plan, predicate.Source);
@@ -1150,13 +1171,13 @@ internal static class LogicalPhysicalPlanBuilder
 
         var left = expression.Args[0];
         var right = expression.Args[1];
-        if (IsColumn(left, table, pkIndex) && IsLiteralLike(right))
+        if (IsColumn(left, table, pkIndex) && IsComparableLiteral(right))
         {
             term = MakeRowidPredicateTerm(table, left.Column!, expression.Name!, right.Source, reversed: false);
             return true;
         }
 
-        if (IsColumn(right, table, pkIndex) && IsLiteralLike(left))
+        if (IsColumn(right, table, pkIndex) && IsComparableLiteral(left))
         {
             term = MakeRowidPredicateTerm(table, right.Column!, FlipComparison(expression.Name!), left.Source, reversed: true);
             return true;
@@ -1202,8 +1223,8 @@ internal static class LogicalPhysicalPlanBuilder
             !expression.Source.Negated &&
             expression.Args.Count == 3 &&
             IsColumn(expression.Args[0], table, columnIndex) &&
-            IsLiteralLike(expression.Args[1]) &&
-            IsLiteralLike(expression.Args[2]))
+            IsComparableLiteral(expression.Args[1]) &&
+            IsComparableLiteral(expression.Args[2]))
         {
             terms.Add(MakeIndexPredicateTerm(table, expression.Args[0].Column!, ">=", expression.Args[1].Source, reversed: false));
             terms.Add(MakeIndexPredicateTerm(table, expression.Args[0].Column!, "<=", expression.Args[2].Source, reversed: false));
@@ -1269,13 +1290,13 @@ internal static class LogicalPhysicalPlanBuilder
 
         var left = expression.Args[0];
         var right = expression.Args[1];
-        if (IsColumn(left, table, columnIndex) && IsLiteralLike(right))
+        if (IsColumn(left, table, columnIndex) && IsComparableLiteral(right))
         {
             term = MakeIndexPredicateTerm(table, left.Column!, expression.Name!, right.Source, reversed: false);
             return true;
         }
 
-        if (IsColumn(right, table, columnIndex) && IsLiteralLike(left))
+        if (IsColumn(right, table, columnIndex) && IsComparableLiteral(left))
         {
             term = MakeIndexPredicateTerm(table, right.Column!, FlipComparison(expression.Name!), left.Source, reversed: true);
             return true;
@@ -1320,10 +1341,41 @@ internal static class LogicalPhysicalPlanBuilder
         if (inExpr.Kind != ExprKind.In_List || inExpr.Args == null || inExpr.Args.Count <= 1)
             return false;
 
+        var listedValues = new List<Expr>(inExpr.Args.Count - 1);
         for (int i = 1; i < inExpr.Args.Count; i++)
-            values.Add(inExpr.Args[i]);
+            listedValues.Add(inExpr.Args[i]);
 
-        return values.Count > 0;
+        if (!QueryPlanningHelpers.TryBuildDistinctInValues(listedValues, out values))
+            return false;
+
+        if (AreSortableInValues(values))
+            values.Sort(PhysicalSelectCompiler.LiteralExprComparer.Instance);
+        return true;
+    }
+
+    private static bool AreSortableInValues(List<Expr>? values)
+    {
+        if (values == null)
+            return false;
+
+        foreach (var value in values)
+        {
+            if (value.Kind is not (ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsAscendingIndex(IndexInfo index)
+    {
+        foreach (bool descending in index.Descending)
+        {
+            if (descending)
+                return false;
+        }
+
+        return true;
     }
 
     private static bool TryBuildLikePrefixPlan(WhereTerm likePrefixTerm, IndexInfo index, bool caseSensitiveLike, out QueryPlan plan)
@@ -1464,12 +1516,21 @@ internal static class LogicalPhysicalPlanBuilder
 
     private static bool IsColumn(BoundExpression expression, BoundTable table, int columnIndex)
         => expression.Column != null &&
+           IndexInfo.IsBinaryCollation(expression.Source.Collation) &&
            expression.Column.Table.SourceIndex == table.SourceIndex &&
            expression.Column.ColumnIndex == columnIndex &&
            string.Equals(expression.Column.Table.BindingName, table.BindingName, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsLiteralLike(BoundExpression expression)
         => expression.Kind == BoundExpressionKind.Literal;
+
+    private static bool IsComparableLiteral(BoundExpression expression)
+        => expression.Kind == BoundExpressionKind.Literal &&
+           expression.SourceKind != ExprKind.Lit_Null &&
+           IndexInfo.IsBinaryCollation(expression.Source.Collation);
+
+    private static bool IsBinaryOrderColumn(BoundExpression expression)
+        => IndexInfo.IsBinaryCollation(expression.Source.Collation);
 
     private static string FlipComparison(string op)
         => op switch

@@ -2,7 +2,7 @@
 
 **Purpose.** A statement that fails leaves the database exactly as it was before the statement started, as in
 SQLite: rows, index entries and trigger writes made by the failed statement are undone, and the rest of an
-explicit transaction is kept.
+explicit transaction is kept. Decision record: `docs/adr/0018-statement-level-rollback.md`.
 **Folder / namespace.** `Execution/Operations/VdbeExecutor.StatementScope.cs` (`BeginStatementScope`,
 `CompleteStatementScope`, `AbortStatementScope`), `Execution/Operations/VdbeExecutor.TransactionOps.cs`
 (`ExecuteTransaction`), `Execution/Core/VdbeExecutor.Lifecycle.cs` (`Step`), `Api/Connection/SatsaviConnection.StatementScope.cs`
@@ -34,6 +34,8 @@ explicit transaction is kept.
   `EndFailedStatementScope`): `Fail` keeps the statement's earlier changes (releases the savepoint; in
   autocommit commits them), `Rollback` rolls back the whole transaction (`RollbackTransactionDirect` inside an
   explicit transaction), `Abort` (default, and every exception) undoes the statement as above.
+- A `PagerCrashInjectionException` (simulated crash) leaves `Step` without any rollback, so the crash leaves
+  the same hot journal or WAL state a real crash would.
 - `ResetExecution` and `CleanupForReuse` release an open scope (keep the statement's changes), matching a
   SQLite statement that is reset before it finishes.
 - `Vdbe.SkipsStatementJournal` may only be set for programs that cannot fail after their first write. The
@@ -52,14 +54,10 @@ no connection or database state. The nesting depth (`_statementSavepointDepth`) 
 ## Known issues and risks
 
 - Writes to attached databases (`Transaction` P1 != 0) are not covered by the statement savepoint.
-- Rolling back in `journal_mode=MEMORY` loses committed index entries (also on the base branch with
-  `BEGIN; failing INSERT; ROLLBACK`): after `INSERT` of a row that wrote one unique index and failed on a
-  second, `PRAGMA integrity_check` reports an entry-count mismatch. Storage issue (see W5.18); the
-  statement-atomicity tests cover WAL, DELETE, TRUNCATE and PERSIST only.
 - A storage error (I/O, corruption) raised by a program that skipped the statement journal can leave a partial
   write inside an explicit transaction.
 
 ## Tests
 
-`tests/SatsaviDB.Tests/Sql/StatementAtomicityDifferentialTests.cs` (SQLite differential transcripts in every
-journal mode except MEMORY; reopen check).
+`tests/SatsaviDB.Tests/Sql/StatementAtomicityDifferentialTests.cs` (SQLite differential transcripts in WAL,
+DELETE, TRUNCATE, PERSIST and MEMORY journal modes; reopen check).

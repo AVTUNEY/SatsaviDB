@@ -67,6 +67,12 @@ count). `LogicalPhysicalPlanBuilder.Build` then walks the tree:
   ranked by `CompareIndexCandidates` using `EstimateIndexCandidateRows`,
   which uses `IndexStatistics.AverageRowsPerPrefix` when ANALYZE data
   exists, else fixed guesses).
+- Index eligibility (`IndexUsability`, Planning/AccessPaths): an index with
+  an expression column is never used here. A partial index is used by
+  `TryBuildIndexAccessPath` only when `IsPartialPredicateImplied` proves the
+  WHERE implies its `WhereExpr`; `TryBuildOrderingIndexScan` and the
+  unfiltered branch of `TryBuildGroupingOrderedAccessPath` have no WHERE, so
+  they only consider `IsFullColumnIndex` indexes.
 - `BuildSort` over a `Scan` tries `TryBuildOrderingIndexScan`; otherwise it
   drops the sort if `OrderingSatisfies` the child's provided ordering.
 - `BuildAggregate` tries `TryBuildGroupingOrderedAccessPath`; strategy is
@@ -100,26 +106,12 @@ None. All classes are static and stateless, or per-plan instances.
   `LogicalPlanBuilderTests` case asserting the fingerprint change, and a
   result test.
 - New access path: add a `Try*` method in `LogicalPhysicalPlanBuilder`,
-  make it respect partial-index predicates, expression-index columns, index
-  sort direction and collation (none of the current ones do; see below),
-  and add an `EXPLAIN QUERY PLAN` assertion plus a SQLite differential
-  result test.
+  make it respect partial-index predicates and expression-index columns
+  (`IndexUsability`, see below), index sort direction and collation, and add
+  an `EXPLAIN QUERY PLAN` assertion plus a SQLite differential result test.
 
 ## Known issues and risks
 
-- Partial indexes are used as if complete. `TryBuildIndexAccessPath`,
-  `TryBuildOrderingIndexScan` and `TryBuildGroupingOrderedAccessPath` never
-  read `IndexInfo.WhereExpr` (no reference in `Compiler/Logical/`; the
-  Planning access-path code does check it). Observed with
-  `CREATE INDEX ixpart ON t(a) WHERE a > 2` on rows a = 1,2,2,3:
-  `SELECT a FROM t ORDER BY a` returns only `3`, `WHERE a = 1` returns no
-  rows, `SELECT count(*) FROM t WHERE a < 3` returns 0.
-- Expression indexes are treated as indexes on column 0. These methods
-  compare `IndexInfo.ColumnIndexes` only, and
-  `DdlCompiler.CompileCreateIndex` stores `0` for expression columns.
-  Observed with `CREATE INDEX ixlow ON t(lower(b))` and rows
-  (1,'z'),(2,'a'),(3,'m'): `ORDER BY a` returns 2,3,1; `WHERE a = 1` returns
-  nothing; `WHERE a > 1 ORDER BY a` returns 1,2,3.
 - `IndexOrderingSatisfies` and `OrderingSatisfies` ignore `NullsLast`,
   `IndexInfo.Descending` and collation; `IndexOrderingSatisfies` rejects
   any DESC key. Unverified whether this produces wrong order in practice.

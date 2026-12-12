@@ -147,8 +147,6 @@ the linked docs):
 - A second `CREATE TABLE t` without IF NOT EXISTS succeeds and writes a
   second catalog row; the file then fails to open with "Malformed schema:
   duplicate table" (statements.md).
-- Partial and expression indexes give wrong results on the logical path
-  (rows silently missing or mis-ordered) (logical.md).
 - Foreign-key `ON DELETE/ON UPDATE` actions fail to parse (parsing.md).
 - R-tree virtual tables are memory-only (virtual-tables.md).
 

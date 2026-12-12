@@ -121,19 +121,7 @@ internal static partial class DmlCompiler
             if (delIndexes.Count > 0)
             {
                 for (int ii2 = 0; ii2 < delIndexes.Count; ii2++)
-                {
-                    var didx2 = delIndexes[ii2];
-                    int nKeyCols2 = didx2.Columns.Count;
-                    int keyReg2 = ctx.AllocTemp(nKeyCols2 + 1);
-                    for (int ki2 = 0; ki2 < nKeyCols2; ki2++)
-                    {
-                        int colIdx3 = ki2 < didx2.ColumnIndexes.Count ? didx2.ColumnIndexes[ki2] : ki2;
-                        if (colIdx3 < 0 || colIdx3 >= nOldCols) colIdx3 = 0;
-                        b.AddOp2(Opcode.SCopy, delOldBase + colIdx3, keyReg2 + ki2);
-                    }
-                    b.AddOp2(Opcode.SCopy, rowidForFk2, keyReg2 + nKeyCols2);
-                    b.AddOp3(Opcode.IdxDelete, delIdxBase + ii2, keyReg2, nKeyCols2);
-                }
+                    EmitIndexEntryWrite(Opcode.IdxDelete, delIdxBase + ii2, delIndexes[ii2], delOldBase, nOldCols, rowidForFk2, ctx, table, del.Table);
             }
             b.AddOp1(Opcode.Delete, rowCursor);
             foreignKeys?.EmitParentActions(table!, delOldBase, 0, onDelete: true, null);

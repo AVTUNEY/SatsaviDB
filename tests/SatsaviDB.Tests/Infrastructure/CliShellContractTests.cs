@@ -141,7 +141,7 @@ public sealed class CliShellContractTests : IDisposable
             "-e", "SELECT type, name FROM satsavi_master WHERE type IN ('index', 'view') ORDER BY name;");
         Assert.True(rows.ExitCode == 0, rows.StandardError);
         Assert.Equal(
-            "1|real|2\n'it''s'|null|NULL\nX'00FF'|real|1.5\n7\nindex|t_a\nview|v",
+            "1|real|2.0\n'it''s'|null|NULL\nX'00FF'|real|1.5\n7\nindex|t_a\nview|v",
             rows.StandardOutput.Replace("\r\n", "\n").Trim());
     }
 

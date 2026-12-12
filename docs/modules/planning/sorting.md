@@ -16,14 +16,13 @@
 | `SetupPhysicalOrderOutput`, `SetupPhysicalAggregateOrderOutput`, `SetupPhysicalAggregateOutputState` | `PhysicalSelectCompiler.OrderSetup.cs` | Tier-2 sorter allocation and `SorterOpen` |
 | `TryUseIndexForSingleColumnOrder`, `TryUseIndexForEqualityPrefixOrder`, `TryOrderLiteralInValuesForIndexOrder`, `LiteralExprComparer` | `PhysicalSelectCompiler.OrderAccessPlanning.cs` | Shared index-order helpers (also used by window fast paths) |
 | `TryCompilePhysicalOrderedIndexShortcut` | `PhysicalSelectCompiler.OrderedIndexCompilation.cs` | Single-table ORDER BY answered by walking an index |
-| `ExternalSorter` | `ExternalSorter.cs` | Not used by the compiler (tests only) |
 
 ## Flow (tier 2, `PlanPhysicalOrderHandling`)
 
 1. `TryFindSingleTableOrderIndex` (one cursor, no GROUP BY, ORDER BY all plain columns):
    - ORDER BY a single forward rowid/IPK column, no DISTINCT, no windows -> `CanSkipSorter`.
    - else the first index whose leading columns equal the ORDER BY columns with the same direction -> `MatchingCompositeIndex`; else one with all directions inverted -> same with `ReverseIndexScan`.
-2. `TrySkipSorterForRowidPreservingJoin`: joins whose output order follows the outer rowid.
+2. `TrySkipSorterForRowidPreservingJoin`: joins whose output order follows the outer rowid. The outer table must be read in rowid order: not FTS5/R-tree/view, and no index scan planned for its WHERE (`OuterScanFollowsRowidOrder` repeats `TryPlanOuterIndexScan`); otherwise `ORDER BY a.id` came out in index order.
 3. `TryUsePlannedSingleTableOrder`: uses the planned access path (equality prefix order, or ordered literal IN values) -> `PlannedIndexProvidesOrder`.
 4. `WITH TIES` resets all three flags (always sort).
 5. `SetupPhysicalOrderOutput`: no sorter when skipping; an index cursor when `MatchingCompositeIndex`; otherwise `SorterOpen` with per-key DESC flags and collations from `ExprCompiler.GetOrderByCollation`.
@@ -39,7 +38,12 @@
 ## Invariants
 
 - A sorter is keyed `[ORDER BY values..., result columns...]`; drains copy the tail into the result row.
-- Index order is trusted to equal SQL order. Nothing checks collation, `NullsLast`, partial-index predicates, or that the scan covers a single contiguous index range before skipping the sorter (see issues).
+- Index order is trusted to equal SQL order. Nothing checks collation, `NullsLast`, or that the scan covers a single contiguous index range before skipping the sorter (see issues).
+- Tier 1 (`LogicalPhysicalPlanBuilder.AddIndexProperties`) reports the index order, with each column's `Descending` flag, only for scans that read the index in key order: seeks and ranges, and multi-point scans whose values are sorted literals on an all-ascending index. LIKE-prefix scans (one range per case variant) report no order. `IndexOrderingSatisfies` rejects descending index columns.
+- `TryFindSingleTableOrderIndex` sets `MatchingCompositeIndex` only when the query has no WHERE: `EmitPhysicalOrderedResultDrain` re-reads the whole index and never evaluates WHERE (the generic loop inserts nothing into the sorter for this case).
+- `TryOrderLiteralInValuesForIndexOrder` accepts `ORDER BY col, rowid` only for one-column indexes; in a composite index the rows of one IN value are ordered by the next index column, not by rowid.
+- Tier-2 streaming GROUP BY with an ORDER BY equal to the GROUP BY needs the group columns ascending in the index (`AnalyzePhysicalAggregateStreamingPlan`).
+- `TryFindSingleTableOrderIndex` only picks an index without expression columns whose partial predicate (if any) the WHERE implies (`IsOrderIndexUsable`); `FindDistinctCoveringIndex` only picks `IndexUsability.IsFullColumnIndex` indexes.
 
 ## Process-wide state
 
@@ -47,7 +51,7 @@
 
 ## Tests
 
-`Execution/SorterAndWindowTests.cs`, `Execution/SortBufferPoolTests.cs`, `Sql/LimitPushdownTests.cs`, `Sql/WithTiesTests.cs`, `Performance/SorterAndPatternPerformanceTests.cs`, `Compiler/PhysicalPlanCompilerTests.cs` (reverse index range order), `Compiler/QueryOptimizationTests.cs` (`ExternalSorter` unit tests).
+`Execution/SorterAndWindowTests.cs`, `Execution/SortBufferPoolTests.cs`, `Sql/LimitPushdownTests.cs`, `Sql/WithTiesTests.cs`, `Performance/SorterAndPatternPerformanceTests.cs`, `Compiler/PhysicalPlanCompilerTests.cs` (reverse index range order).
 
 ## How to change it
 
@@ -57,11 +61,6 @@
 ## Known issues and risks
 
 All reproduced with the Release build.
-- **Tier 1 drops ORDER BY for IN-list scans.** Index on `n`: `SELECT id, n FROM t WHERE n IN (13, 12) ORDER BY n` returns `(2,13),(1,12)`. `LogicalPhysicalPlanBuilder.AddIndexProperties` marks every index access node, including `IndexMultiPointScan`, as providing index order, so `BuildSort` drops the `Sort` node and `needsSort` is false in `EmitIndexMultiPointProjection`. `CanStreamIndexMultiPointInOrder` is never reached.
-- **Tier 1 drops ORDER BY for LIKE-prefix scans.** Index on `s`: `SELECT s FROM t WHERE s LIKE 'ab%' ORDER BY s` returns `abz, Abb, aBm, ABa` (one range per case variant, concatenated). SQLite returns `ABa, Abb, aBm, abz`. Same cause.
-- **Partial index used for ordering and DISTINCT.** With `CREATE INDEX t_gp ON t(g) WHERE g > 1`: `SELECT g FROM t ORDER BY g` returns `2, 2, 3` (row with `g = 1` lost); `SELECT DISTINCT g FROM t ORDER BY g` returns `2, 3`. No `WhereExpr` check in `TryFindSingleTableOrderIndex` (two loops), `FindDistinctCoveringIndex` (`DistinctCompilation.cs`) or `LogicalPhysicalPlanBuilder.TryBuildOrderingIndexScan`.
-- **Collation ignored.** On a `COLLATE NOCASE` column, adding an index changes `ORDER BY name` output to binary order.
 - **NULLS FIRST/LAST ignored.** `ORDER BY n NULLS LAST` returns the NULL row first with and without an index. `OrderByItem.NullsLast` is copied by `QueryOptimizer` and `Binder` but no sorter setup or order check reads it. Wider than planning, but every planner order check would also need it.
 - **Case-sensitive column match.** `TryFindSingleTableOrderIndex` compares `idx.Columns[i] != orderByColumns[i]` with ordinal case-sensitive `!=`, unlike the rest of the planner (`OrdinalIgnoreCase`). Performance only.
 - **`LiteralExprComparer` vs index order.** Strings are compared with `string.CompareOrdinal` (UTF-16), the index uses byte order of UTF-8; supplementary characters vs U+E000..U+FFFF can sort differently. Unverified at runtime.
-- **Dead code.** `ExternalSorter` (`ShouldUseExternalSort`, comparators, `IsCostBeneficial`) is referenced only by `QueryOptimizationTests`. `ClauseOptimizer.CanUseTopKHeap` and `IsSimpleCountStar` have no references.

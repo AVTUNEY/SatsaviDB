@@ -7,6 +7,22 @@ internal static class SchemaObjectFactory
 {
     internal const string FtsContentSuffix = "_content";
 
+    private static List<ColumnDef>? SourceColumnDefinitions(CreateTableStmt ct, string? sql)
+    {
+        if (sql == null || !ct.Columns.Exists(static column => column.DefaultText != null))
+            return null;
+        try
+        {
+            return new Parser(sql).ParseOne() is CreateTableStmt parsed && parsed.Columns.Count == ct.Columns.Count
+                ? parsed.Columns
+                : null;
+        }
+        catch (SatsaviParseException)
+        {
+            return null;
+        }
+    }
+
     internal static TableInfo CreateTable(CreateTableStmt ct, DatabaseSchema schema, string? sql)
     {
         var table = new TableInfo
@@ -24,9 +40,11 @@ internal static class SchemaObjectFactory
         if (ct.AsSelect != null && ct.Columns.Count == 0)
             AddSelectColumns(table, ct.AsSelect, schema);
 
+        List<ColumnDef>? sourceColumns = SourceColumnDefinitions(ct, sql);
         for (int i = 0; i < ct.Columns.Count; i++)
         {
             var definition = ct.Columns[i];
+            string? defaultText = sourceColumns != null ? sourceColumns[i].DefaultText : definition.DefaultText;
             table.Columns.Add(new ColumnInfo
             {
                 Name = definition.Name,
@@ -39,6 +57,7 @@ internal static class SchemaObjectFactory
                 IsStored = definition.IsStored,
                 IsGenerated = definition.IsGenerated,
                 DefaultExpr = definition.DefaultExpr,
+                DefaultValue = defaultText,
             });
         }
 
@@ -214,15 +233,13 @@ internal static class SchemaObjectFactory
             IsAutoIndex = true,
         };
         foreach (string column in columns)
-        {
-            index.Columns.Add(column);
-            index.ColumnIndexes.Add(table.ColumnIndex(column));
-            index.Descending.Add(false);
-            index.ColumnExprs.Add(null);
-        }
+            index.TryAddIndexedColumn(table, AutoIndexColumn(column));
 
         return index;
     }
+
+    private static IndexedColumn AutoIndexColumn(string columnName)
+        => new() { Expr = new Expr { Kind = ExprKind.Column, Name = columnName } };
 
     private static void AddSelectColumns(TableInfo table, Select select, DatabaseSchema schema)
     {

@@ -22,6 +22,7 @@ Only `Dyn` grants write access. `Mem.PrepareOwnedBuffer` is the single path that
 ## Invariants
 - `Mem.Release` drops `Z` whatever the type flags are: it calls `XDel(Z)` only when `Dyn` is set, then nulls `Z`, `N` and `XDel` and clears `Dyn`/`Static`/`Ephem`. A Mem whose type was overwritten (for example to `Null`) can therefore never keep a buffer into the next value.
 - Every type change goes through a releasing setter: `SetNull`, `SetInt64`, `SetDouble`, `SetString`, `SetBlob`, `SetStringSpan`, `SetBlobSpan`, `PrepareBlobWrite`. `VdbeMem.SerialGet` (serial type 0), `Opcode.SoftNull`, `ApplyAffinity` (Real), `SetInSubqueryRegister` and the `Stringify` helpers use them; do not assign `Flags` to change the type of a Mem that may hold `Z`.
+- REAL to text (`VdbeMem.FormatDouble`, used by `Stringify`, `CAST`, `||` and the function layer) follows SQLite's `%!.15g`: 15 significant digits, `.0` added to integral values, exponent form `1.0e+15` / `1.5e-07`, `0.0` for both zeros, `Inf`/`-Inf`. `Opcode.Cast` leaves NULL unchanged.
 - `SetStringSpan` / `SetBlobSpan` / `PrepareBlobWrite` write in place only into a `Dyn` buffer that is large enough; anything else is released and replaced by a rented buffer (`Mem.PrepareOwnedBuffer`).
 - `SetString` / `SetBlob` borrow the passed array (no ownership flag), so it is never written into or returned to a pool.
 - Executor `Copy` and `ShallowCopy` (`VdbeExecutor.MemOps.cs`) are both aliasing copies: they copy `Z` by reference, drop `Dyn`, and add `Ephem` unless `Static`/`Ephem` is already set. `CopySingleResult` is a cheaper variant for non-buffer values.
@@ -63,7 +64,7 @@ SQLite-compatible: varint header size, varint serial types, then values (`VdbeEx
 - The short-text cache arrays are thread-local in ownership but can be referenced by Mems that later run on another thread or belong to another connection. They are content-verified on lookup and immutable: a Mem refers to them only with `Static`, which is never writable, and `Release` drops the reference whenever the Mem changes type. Sharing them is therefore sharing identical bytes, not one connection's buffer.
 
 ## Tests
-`tests/SatsaviDB.Tests/Execution/MemStructTests.cs`, `MemValuePoolTests.cs`, `MemArrayPoolTests.cs`, `EphemeralRowListTests.cs`, `EphemeralCursorStoreTests.cs`, `EphemeralRecordArenaTests.cs`, `Utf8ConversionCacheTests.cs`, `StringInterningTests.cs`, `VdbeHotPathTests.cs`; `Performance/ConcatAllocationTests.cs`, `ApiAllocationBaselineTests.cs`.
+`tests/SatsaviDB.Tests/Execution/MemStructTests.cs`, `MemArrayPoolTests.cs`, `EphemeralRowListTests.cs`, `EphemeralCursorStoreTests.cs`, `EphemeralRecordArenaTests.cs`, `Utf8ConversionCacheTests.cs`, `StringInterningTests.cs`, `VdbeHotPathTests.cs`; `Performance/ConcatAllocationTests.cs`, `ApiAllocationBaselineTests.cs`.
 
 ## How to change it
 - To give a Mem a buffer it does not own, set `Ephem` or `Static`. Use `SetString`/`SetBlob` only for arrays that nobody else references.

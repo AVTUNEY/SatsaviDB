@@ -3,7 +3,7 @@
 This is the supported surface of the `SatsaviDB` package, version
 `1.0.0-preview.1`. It is derived from the exported types in `src/SatsaviDB`
 and the contract tests in `tests/SatsaviDB.Tests/Infrastructure/`. Maintainer
-details live in [`docs/modules/api.md`](modules/api.md).
+details live in [`docs/modules/api/README.md`](modules/api/README.md).
 
 ## How the contract is enforced
 
@@ -18,8 +18,7 @@ details live in [`docs/modules/api.md`](modules/api.md).
   `dotnet run --project tests/SatsaviDB.PublicApiContract -- --write-manifest docs/public-api-manifest.txt`).
 - `PublicApiContractFixtureTests.ExternalConsumer_CompilesAndRunsUsingOnlySupportedApi`
   builds `tests/SatsaviDB.PublicApiContract` against public members only.
-- `ApiCodingStandardsTests`: no sync-over-async or fake `Task` APIs. The
-  whole API is synchronous.
+- `ApiCodingStandardsTests`: no sync-over-async or fake `Task` APIs.
 
 Any change to the surface must update those baselines deliberately.
 
@@ -53,7 +52,7 @@ Any change to the surface must update those baselines deliberately.
 
 **Namespace `SatsaviDB.IO`** (VFS extension point): `IVirtualFileSystem`,
 `IVirtualFile`, `DefaultVfs`, `MemoryVfs`, `CountingVfs`, `CountingVfsMetrics`,
-`CountingVfsSnapshot`, `MemoryJournal`, `VfsRegistry`, `FileControlOp`,
+`CountingVfsSnapshot`, `VfsRegistry`, `FileControlOp`,
 `AccessType`, `SyncFlags`, `ShmLockFlags`, `DeviceCharacteristics`.
 
 ## Connection
@@ -106,8 +105,8 @@ connection.Open();
   to the end (`Read()` returns `false`) also releases it.
 - Re-executing a command, or changing its `CommandText` or `Connection`,
   invalidates its previous reader. A command reuses one reader object.
-- Do not use a command after `Dispose()`: commands are pooled and the same
-  object may be handed out by a later `CreateCommand()`.
+- Every `CreateCommand()` returns a new object. After `Dispose()` (idempotent)
+  every member that executes or reconfigures throws `ObjectDisposedException`.
 - Disposing an active transaction rolls it back. Disposing a completed one
   does nothing. Rollback failures on dispose are reported as
   `SatsaviDiagnosticKind.CleanupFailed`, not thrown.
@@ -134,31 +133,35 @@ A connection becomes **poisoned** when a commit or rollback fails ambiguously.
 Every later call throws `SatsaviException` with `ResultCode.Abort` /
 `ExtendedResultCode.AbortRollback`. Dispose it and open a new connection.
 
-SQL `BEGIN` inside a transaction throws `SatsaviException` ("cannot start a
-transaction within a transaction"), while `BeginTransaction()` throws
-`InvalidOperationException`.
+SQL `BEGIN` in a transaction or `COMMIT`/`ROLLBACK` without one throw
+`SatsaviException` (SQLite's message, `ResultCode.Error`, the API's
+`InvalidOperationException` as `InnerException`). Scripts keep the failing
+statement's codes. A WAL hard-limit timeout is `Busy` "WAL hard limit ...".
 
 ## Parameters
 
-- Bindings are positional. Each parameter is bound to the next slot in
-  insertion order. Parameter names are labels for lookup only and are not
-  matched against the SQL. A parameter created with
-  `new SatsaviParameter(int index, object? value)` binds to that slot.
-- Every `@name`, `:name`, `$name` or `#name` occurrence in SQL is a separate
-  slot, even when a name repeats. `?NNN` uses slot NNN; a bare `?` takes the
-  next slot. Add parameters in slot order (for example `?1, ?2, ...`).
+- Slots are numbered as in SQLite: `?` takes the next slot, `?NNN` slot NNN,
+  each distinct `@name`/`:name`/`$name`/`#name` the next slot at first use; a
+  repeated name reuses its slot. Names include the prefix and are
+  case-sensitive (`@a`, `:a`, `@A` are three slots).
+- A parameter binds to: its `SatsaviParameter(int index, ...)` slot; slot NNN
+  for a `?NNN` name; the slot of its exact name; or, unprefixed, the `@`/`$`/`:`
+  slot with that name (`InvalidOperationException` if several match, like
+  Microsoft.Data.Sqlite). Insertion order does not matter.
+- Other parameters fill the lowest unbound slots in insertion order; one with
+  a name absent from the SQL only fills anonymous `?` slots. Unbound slots are
+  NULL; bindings never carry over between executions.
 - Typed setters avoid boxing: `SetInt64`, `SetInt32`, `SetDouble`, `SetText`,
-  `SetBlob`, `SetNull`. `SetText(null)` / `SetBlob(null)` bind SQL NULL.
+  `SetBlob`, `SetNull`; `SetText(null)`/`SetBlob(null)` bind NULL.
 - `Value`/`AddWithValue` conversions: `null`/`DBNull` to NULL; `bool`, `byte`,
   `short`, `int`, `long` to INTEGER; `float`, `double`, `decimal` to REAL
   (decimal via `double`); `string` to TEXT; `byte[]` to BLOB. At bind time
   `DateTime`/`DateTimeOffset` become ISO-8601 `"o"` text, `Guid` and anything
   else become `ToString()` text.
-- Text and blob values are not copied. Do not mutate them while the command
-  runs. Multi-statement scripts in `ExecuteNonQuery` reject parameters
-  (`InvalidOperationException`).
-- `Parameters.Clear()` and replacement never mutate parameter objects you
-  hold. Name lookup is case-insensitive and returns the first match.
+- Text and blob values are not copied; do not mutate them while the command
+  runs. `ExecuteNonQuery` scripts reject parameters (`InvalidOperationException`).
+- `Parameters.Clear()` never mutates parameters you hold. `Parameters[name]`
+  is case-insensitive and returns the first match.
 
 ## Reading results
 
@@ -197,9 +200,9 @@ using var tx = connection.BeginTransaction(TransactionIsolationLevel.Immediate);
 tx.Commit();
 ```
 
-- Only one transaction per connection. Commands do not need
-  `Command.Transaction`: the transaction belongs to the connection, and that
-  property is not checked.
+- Only one transaction per connection; commands run in it without setting
+  `Command.Transaction`. If set, it must belong to the command's connection
+  and be active, or execution throws `InvalidOperationException`.
 - `Deferred` (default) takes the writer role at the first write.
   `Immediate` and `Exclusive` take it in `BeginTransaction` and hold it until
   commit or rollback. Unverified: any behavioural difference between
@@ -282,17 +285,16 @@ otherwise clamped 0 to 100) and `GroupCommitMaxBatchSize` (clamped 1 to 4096).
 ## GlobalConfig
 
 `GlobalConfig.Instance` is a process-wide singleton; `Reset()` restores
-defaults. Settings the engine actually reads:
+defaults. It holds settings only, never data:
 
 | Property | Effect |
 |---|---|
 | `MemoryLimit` | Process-wide temporary-memory cap (0 = none) |
 | `ExternalSortThreshold` | Sort bytes before spilling to temp storage (default 4 MiB; 0 disables) |
 | `ThreadSafe` | Read only by `Initialize()` (sets mutex mode); nothing in the engine calls `Initialize()` |
+| `TopKHeapMaxSize` | Not read by the engine today |
 
-The other public properties (`TopKHeapMaxSize`, read only by the uncalled
-`ExternalSorter.GetOptimalHeapSize`; `EnableResultCache`, `EnableQueryPlanCache`,
-`WalAutoCheckpoint`, page-cache, lookaside, mmap, heap-alarm and index-seek
-settings) are currently not read by the engine. Use the per-connection
-equivalents (`EnableQueryPlanCache`, `PageCacheSizePages`, PRAGMAs) instead.
-`LogCallback` fires only through `GlobalConfig.Log`.
+Settings that did nothing (`EnableResultCache`, `EnableQueryPlanCache`,
+`WalAutoCheckpoint`, page-cache, lookaside, mmap, heap-alarm, index-seek,
+`LogCallback`/`Log`) were removed (ADR-0010); use per-connection settings and
+PRAGMAs.

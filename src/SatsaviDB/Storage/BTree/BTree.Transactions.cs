@@ -52,7 +52,7 @@ internal sealed partial class BTree
         {
             rc = bt.Pager!.SharedLock();
             if (rc != ResultCode.OK) return rc;
-            if (bt.Pager.ConsumeWalSnapshotMovedDuringLock())
+            if (bt.Pager.ConsumeSnapshotMovedDuringLock())
                 InvalidateSnapshotCache();
         }
 
@@ -101,8 +101,6 @@ internal sealed partial class BTree
     public ResultCode RefreshReadSnapshot(bool forceCacheReload = false)
     {
         var bt = Bt!;
-        // An in-memory database has no external publication source to refresh
-        // from. Clearing its pager cache would discard the database itself.
         if (bt.Pager!.IsMemdb)
             return ResultCode.OK;
 
@@ -120,19 +118,9 @@ internal sealed partial class BTree
         }
         else
         {
-            // The WAL snapshot carries the committed database size. Keep the
-            // B-tree's range checks in step with the pager before returning
-            // from the incremental invalidation fast path; otherwise newly
-            // allocated root and overflow pages appear out of range.
             bt.Pager.PageCount(out int pageCount);
             bt.NPage = (uint)Math.Max(0, pageCount);
             TripAllCursors((int)ResultCode.Abort, writeOnly: false);
-            // A changed leaf can depend on a separator or sibling image from
-            // an earlier publication. Invalidating only the pages in the most
-            // recent WAL delta can retain a stale traversal path after
-            // sustained concurrent commits. A new published reader snapshot
-            // therefore discards the complete B-tree page cache. Same-writer
-            // transactions still use the cache-safe begin path.
         }
 
         TripAllCursors((int)ResultCode.Abort, writeOnly: false);
@@ -200,9 +188,27 @@ internal sealed partial class BTree
         _statementSnapshotReady = false;
         var rc = RefreshReadSnapshot();
         if (rc == ResultCode.OK)
+            rc = AcquireRollbackReadLock();
+        if (rc == ResultCode.OK)
             _statementSnapshotReady = true;
         return rc;
     }
+
+    private ResultCode AcquireRollbackReadLock()
+    {
+        var bt = Bt!;
+        var pager = bt.Pager!;
+        if (pager.IsMemdb || pager.UsesWal || bt.InTransaction != TransactionState.None)
+            return ResultCode.OK;
+        var rc = pager.SharedLock();
+        if (rc != ResultCode.OK) return rc;
+        if (pager.ConsumeSnapshotMovedDuringLock())
+            InvalidateSnapshotCache();
+        return ResultCode.OK;
+    }
+
+    internal bool UsesWal => Bt?.Pager?.UsesWal == true;
+    internal long ExternalChangeCount => Bt?.Pager?.ExternalChangeCount ?? 0;
 
     internal void ReleaseIdleReadSnapshot()
     {
@@ -349,9 +355,6 @@ internal sealed partial class BTree
         actualMode = GetJournalMode();
         if (Bt?.Pager == null) return ResultCode.OK;
 
-        // Setting the current mode is observational. In particular, every
-        // process opening an existing WAL database reports WAL already; do
-        // not start a redundant write transaction merely to confirm it.
         if (mode == actualMode)
             return ResultCode.OK;
 

@@ -6,8 +6,8 @@ and rollback journaling. It is the only component that writes database pages
 to the main file during a transaction.
 
 **Folder / namespace.** `src/SatsaviDB/Storage/Pager/` (`Pager.cs`,
-`PageCache.cs`, `PagerState.cs`, `IPagerCache.cs`, `PagerCrashInjection.cs`,
-`HybridPageCache.cs`), namespace `SatsaviDB.Storage`.
+`PageCache.cs`, `PagerState.cs`, `IPagerCache.cs`, `PagerCrashInjection.cs`),
+namespace `SatsaviDB.Storage`.
 
 **Depends on / used by.** Uses `IVirtualFileSystem`/`IVirtualFile`, `Wal`,
 `Bitvec`. Used only through `BtShared.Pager` by `BTree`, and directly by
@@ -51,23 +51,27 @@ to the main file during a transaction.
 | `PgHdr` | `PageCache.cs` | One cached page: data rented from `ArrayPool<byte>.Shared`, flags, refcount, dirty/LRU links, `FileReadEpoch`, `BtPageHelper` |
 | `PCache` | `PageCache.cs` | `IPagerCache` implementation: dictionary by page number, LRU of clean unpinned pages, dirty list, write-snapshot pool (max 32) |
 | `IPagerCache` | `IPagerCache.cs` | Cache contract |
-| `HybridPageCache` | `HybridPageCache.cs` | Wrapper around `PCache` that allocates an unused `UnmanagedMemoryPool`; never instantiated |
 | `PagerCrashInjection` | `PagerCrashInjection.cs` | Test hook that throws at named `PagerCrashPoint`s |
 
 ## Flow
 
 **Read path.** `Pager.SharedLock` (from `Open` state): obtain SHARED; bump
 `_fileReadEpoch`; read header state if no WAL is open
-(`ReadDatabaseHeaderState`: version, schema-format and page-size checks); open
+(`ReadDatabaseHeaderState`: version, schema-format and page-size checks; with a
+WAL the published snapshot is authoritative for page 1 too, and the main-file
+header could only show an older checkpointed image); open
 `<db>-wal` if it exists (switches journal mode to WAL); register a WAL reader
 slot; in rollback modes run `RecoverFromJournalIfNeeded` and re-read the
-header. `Pager.Get(pgno)`:
+header; without a WAL, compare header bytes 24-43 with the last seen copy
+(`DetectExternalDatabaseChange`, see
+[concurrency-and-locking.md](concurrency-and-locking.md)). `Pager.Get(pgno)`:
 - WAL open: fetch or create the cache entry; if not dirty and not loaded, read
   from the WAL snapshot (`Wal.Read`) or else the file. Loaded pages are kept
   until the BTree clears the cache on snapshot change.
 - No WAL: clean pages whose `FileReadEpoch` differs from the current epoch are
   re-read from the file, so each new shared lock re-validates every page it
-  touches.
+  touches and another connection's commit is visible even if it did not bump
+  the change counter.
 
 **Write path.** `Pager.Write(pg)` -> `Begin` if needed (rollback: RESERVED
 lock; WAL: no file lock), snapshot capture for memory DB/savepoints, journal
@@ -80,8 +84,10 @@ rollback path (see [rollback-journal.md](rollback-journal.md)); state becomes
 and returns to `Open` (`Reader` for memory DBs).
 
 **Rollback.** File DBs replay the journal (`PlaybackJournal`) — which also
-restores cached pages — then delete it; memory DBs restore the transaction
-write snapshot. `_dbSize` reverts to `_dbOrigSize`.
+restores cached pages — sync the database when the commit had already written
+it, then delete the journal (kept as a hot journal if replay or sync fails;
+see [rollback-journal.md](rollback-journal.md)); memory DBs restore the
+transaction write snapshot. `_dbSize` reverts to `_dbOrigSize`.
 
 **Savepoints.** `OpenSavepoint`/`BeginNamedSavepoint` take a `PCache` write
 snapshot; pages are copied into every open snapshot the first time they are
@@ -155,8 +161,6 @@ read page 1 of a recently closed file database as its own `satsavi_master`
 - `PagerFlags.CacheSpill`, `SetSpillSize`, `SetMmapLimit`, `MaxPageCount`,
   `Sync(superJournal)` arguments and `PagerState.Writer_CacheClean` /
   `Writer_Dbmod` have no behaviour.
-- `HybridPageCache` (and the `UnmanagedMemoryPool` it creates) is dead code:
-  no `new HybridPageCache` exists in `src/`.
 - `Pager.DataVersion` returns the page count, so it does not change when a
   commit modifies pages without growing the file.
 - `Pager.Checkpoint` ends with `UnlockDb(LockType.Shared)` even when the pager

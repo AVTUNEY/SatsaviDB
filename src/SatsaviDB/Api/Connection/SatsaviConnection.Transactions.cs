@@ -1,5 +1,4 @@
 using SatsaviDB.Compiler;
-using SatsaviDB.Infrastructure;
 using SatsaviDB.Storage;
 
 namespace SatsaviDB;
@@ -12,9 +11,7 @@ public sealed partial class SatsaviConnection
     public SatsaviCommand CreateCommand()
     {
         EnsureOpen();
-        var cmd = SatsaviCommandPool.Rent();
-        cmd.Connection = this;
-        return cmd;
+        return new SatsaviCommand { Connection = this };
     }
 
     /// <summary>
@@ -24,10 +21,7 @@ public sealed partial class SatsaviConnection
     {
         EnsureOpen();
         ArgumentNullException.ThrowIfNull(sql);
-        var cmd = SatsaviCommandPool.Rent();
-        cmd.CommandText = sql;
-        cmd.Connection = this;
-        return cmd;
+        return new SatsaviCommand(sql, this);
     }
 
     /// <summary>
@@ -87,9 +81,34 @@ public sealed partial class SatsaviConnection
 
         var rc = _btree?.BeginTrans(wrflag, out _) ?? ResultCode.OK;
         if (rc != ResultCode.OK)
+        {
+            _btree?.ReleaseIdleReadSnapshot();
+            ReleaseWriterOwnership();
             throw new SatsaviException($"Cannot begin transaction: {rc}.", rc);
+        }
 
         OnExplicitTransactionStarted(level);
+        try
+        {
+            SynchronizeExplicitTransactionSnapshot();
+        }
+        catch (SatsaviException)
+        {
+            AbandonExplicitTransactionStart();
+            throw;
+        }
+    }
+
+    private void AbandonExplicitTransactionStart()
+    {
+        try
+        {
+            RollbackTransactionDirect();
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            ReportSuppressedCleanupFailure(exception, "transaction-begin-rollback");
+        }
     }
 
     internal void CommitTransactionDirect()

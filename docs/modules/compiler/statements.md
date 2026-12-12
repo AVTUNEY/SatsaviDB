@@ -40,8 +40,14 @@ Called by `SqlStatementCompiler.Compile`.
   `satsavi_master` (or `schema.satsavi_master` for attached DBs), written only
   through `CatalogWriter` (`InsertRow`, `DeleteRow`, `UpdateRow`, which
   rewrites a row in place and keeps its rowid and rootpage). `sql` is
-  `SchemaSqlRewriter.TrimStatementText(Statement.OriginalSql)` (trailing `;`
-  removed) or a reconstruction when no source text exists. Row kinds follow
+  `SchemaSqlRewriter.CatalogStatementText(Statement.OriginalSql)` or a
+  reconstruction when no source text exists. Like SQLite it is
+  `CREATE [UNIQUE] [VIRTUAL] TABLE|INDEX|VIEW|TRIGGER ` followed by the source
+  text from the object name on: `IF NOT EXISTS` and a `main.` qualifier are
+  dropped, trailing `;` removed (an index keeps the whitespace before its `;`,
+  as SQLite does). Text with `TEMP` or another schema qualifier falls back to
+  `TrimStatementText`. Rows written by older builds keep their text and load
+  unchanged. Row kinds follow
   SQLite (ADR-0005): `table` (rootpage 0 for `CREATE VIRTUAL TABLE`),
   `index`, `view` (rootpage 0), `trigger` (rootpage 0, `tbl_name` = target).
 - DDL mutates `DatabaseSchema` during compilation, not execution, but only
@@ -111,6 +117,19 @@ Called by `SqlStatementCompiler.Compile`.
 - The single-column UPDATE patch (`PatchRecord`) pads a record written before `ALTER TABLE ADD COLUMN`
   with NULLs up to the patched column; the compiler uses the patch only when no earlier column has a
   DEFAULT (`CanUseSingleColumnRecordPatch`), since padding would otherwise store NULL over a default.
+- Index entries are written only through `DmlCompiler.EmitIndexEntryWrite`
+  (`DmlCompiler.IndexMaintenance.cs`): the key is the table column or the
+  `IndexInfo.ColumnExprs` expression evaluated on the row registers, and a
+  partial index is touched only when its `WhereExpr` is true (false and NULL
+  both skip, `IfNot` P3=0), for insert and delete alike. UPDATE maintains every
+  index with an expression column or a `WhereExpr`, plus column indexes whose
+  columns are assigned (`IndexDependsOnAnyColumn`). `CompileCreateIndex` and
+  REINDEX apply the same predicate and expressions. Unique checks for a partial
+  index only run for rows inside the predicate. INSERT ... SELECT and
+  DEFAULT VALUES maintain indexes too; INSERT ... SELECT with a column list
+  fills only omitted columns with their defaults.
+- `IndexInfo.ColumnIndexes` holds -1 for an expression column; a plain
+  column that does not exist fails with "no such column: X".
 - DML cursor layout: target table cursor 0, index cursors `100 + i`
   (`insIdxBase`), CTE cursors from 200 (`SetupDmlCtes`), view-trigger
   ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`).
@@ -152,7 +171,7 @@ on the connection's `DatabaseSchema`.
 
 `tests/SatsaviDB.Tests/Sql/DdlTests.cs`, `SchemaDdlErrorTests.cs`, `DmlTests.cs`,
 `InsertRegressionTests.cs`, `ConstraintTests.cs`, `UpsertTriggerTests.cs`,
-`PragmaTests.cs`, `AnalyzeCommandTests.cs`, `CommandLifecycleTests.cs`;
+`PragmaTests.cs`, `CommandLifecycleTests.cs`;
 transactions in `tests/SatsaviDB.Tests/Concurrency/`; catalog format and
 reopen behaviour of every DDL kind in
 `tests/SatsaviDB.Tests/Durability/SchemaPersistenceTests.cs`.
@@ -182,9 +201,6 @@ All "observed" items were reproduced with the built library.
 - A DDL statement that is prepared but never executed, or whose transaction
   fails at COMMIT and is rolled back, still leaves its compile-time schema
   change in memory until the next schema reload.
-- `SELECT * FROM view` returns every column of the base table instead of the
-  view's projection (observed before and after this change; explicit column
-  lists work).
 - Unverified after the serializer rewrite (`95ff132`): statement kinds other than
   INSERT/UPDATE/DELETE/SELECT in a trigger body may still throw `NotSupportedException` from
   `StatementSerializer.ToSql` when the triggering statement compiles.
@@ -198,16 +214,12 @@ All "observed" items were reproduced with the built library.
   or ADD CHECK can leave rows that violate the stored definition.
 - ALTER TABLE and CREATE INDEX on virtual tables, and RENAME of an attached
   table, are rejected or unsupported.
-- `CREATE INDEX` on a missing column silently indexes column 0
-  (`colIdx < 0 ? 0 : colIdx`); expression index columns are also stored as
-  column 0 (see logical.md for the wrong results this causes).
-- Partial indexes are maintained as full indexes on INSERT
-  (the INSERT and UPDATE index code never reads `WhereExpr`).
-  Observed: two rows with `a = 1` under
-  `CREATE UNIQUE INDEX uq ON u(a) WHERE a > 100` raise
-  "UNIQUE constraint failed", yet `count(*)` is 2 afterwards.
-- `REINDEX` rebuilds keys from `ColumnIndexes` only, ignoring
-  `ColumnExprs` and `WhereExpr` (`MetadataCompiler.Compile(ReindexStmt)`).
+- `REINDEX` rebuilds expression and partial indexes correctly, but any
+  `REINDEX` leaves the persistent index unloadable: the next
+  `PRAGMA integrity_check` fails with "Cannot materialize persistent index"
+  (observed for a plain one-column index; `MetadataCompiler.Compile(ReindexStmt)`
+  writes record-form `IdxInsert`s after `EphClear`). Unverified which step
+  is wrong.
 - `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).
@@ -219,8 +231,7 @@ All "observed" items were reproduced with the built library.
   in the ADR.
 - PRAGMA gaps: boolean flags treat any string other than `"0"` as on, so
   `PRAGMA recursive_triggers = false` reads back 1 (observed);
-  `table_info` always returns NULL `dflt_value` and `pk` as 0/1 instead of
-  the key position; `table_xinfo` is identical to `table_info`;
+  `table_info` returns `pk` as 0/1 instead of the key position; `table_xinfo` is identical to `table_info`;
   `temp_store`, `incremental_vacuum`, `data_store_directory` and the
   `analysis_limit`... `wal_hook` group are no-ops.
 - `ANALYZE` ignores its target (`MetadataCompiler.Compile(AnalyzeStmt)`

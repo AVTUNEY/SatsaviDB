@@ -38,6 +38,13 @@ helpers via `Match`, `ParseQueryTerms`, `Docs`).
 - `PorterStem` applies steps 1a-5b in place on a buffer of length + 2 (step
   1b may append `e`; every other step shortens or replaces) and allocates a
   new string only when the word changed.
+- Column layout: `TableInfo.Columns` is `[<table name>, user columns...]`
+  (`SchemaObjectFactory.CreateFtsTable`). Column 0 is the hidden MATCH
+  column: `ExecuteColumn` returns the rowid for it, and column n reads
+  `Docs[rowid][n]`, the decoded record including the leading NULL. The
+  content b-tree stores that same record, so its first value is the NULL
+  in the `id` slot. The binder hides column 0 from `*` and from INSERT
+  without a column list (binding.md).
 - `Index(rowid, values)` first calls `Remove(rowid)`, so re-indexing a row
   replaces its terms; `Remove` uses the stored per-document tokens
   (`_docTokens`) when present.
@@ -118,15 +125,9 @@ Unverified: safe only because a connection runs one operation at a time.
 
 - R-tree tables (`rtree`, `rtree_i32`) and their rows are memory-only and
   disappear on reopen. ALTER TABLE on any virtual table is rejected.
-- `SELECT count(*) FROM docs` returns 0 (count fast path ignores FTS cursors);
-  observed before and after the persistence change.
 - `CollectTerms` visits the right child of a `Not` node twice (it recurses
   into `Left` and `Right`, then `Right` again for `Not`), so negated terms
   are added to the highlight/BM25 term list, twice.
-- Column reads are shifted by one: `ExecuteColumn` returns the rowid for
-  column 0 and `Docs[rowid][n]` for column n, so `SELECT title, body` on
-  `fts5(title, body)` returns the body text and an empty string, and
-  `SELECT *` starts with the rowid (observed).
 - `CREATE VIRTUAL TABLE` arguments are re-joined token values separated by
   spaces, so quoting and punctuation inside module arguments are lost
   (`ParseCreateVirtualTable`).

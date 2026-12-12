@@ -7,7 +7,7 @@ contract is public (`SatsaviDB.IO`), so applications can supply their own.
 **Folder / namespace.** `src/SatsaviDB/Storage/VirtualFileSystem/`, namespace
 `SatsaviDB.IO`: `IVirtualFileSystem.cs`, `IVirtualFile.cs`, `FileControlOp.cs`
 (op codes, `DeviceCharacteristics`, `SyncFlags`, `AccessType`),
-`DefaultVfs.cs`, `MemoryVfs.cs`, `MemoryJournal.cs`, `CountingVfs.cs`,
+`DefaultVfs.cs`, `MemoryVfs.cs`, `CountingVfs.cs`,
 `FaultInjectingVfs.cs` (internal), `VfsRegistry.cs`.
 
 **Depends on / used by.** Used by `Pager` (database file, journal) and `Wal`
@@ -58,7 +58,6 @@ Not called by the engine: `ShmMap`, `ShmLock`, `ShmBarrier`, `ShmUnmap`,
 | `MemoryVfs` / `MemStore` / `MemoryFile` | public / internal | Paths starting with `/` are named, shared, ref-counted stores in a static dictionary; any other path gets a private store. In-process locks per store. `Sync` is a no-op. `FileControlOp.SizeLimit` sets a maximum size (`Full` beyond it) |
 | `CountingVfs` | public | Pass-through wrapper incrementing `CountingVfsMetrics` (open/read/write/sync/... counts and bytes) |
 | `FaultInjectingVfs` | internal | Deterministic: one armed `FaultIoRule` (operation, Nth occurrence, file role, effect: error, short read, short write, torn write, optional growth-only), and a full `FaultIoEvent` replay log. File role is classified from open flags or `-wal`/`-shm`/`-journal` suffixes |
-| `MemoryJournal` | public | Chunked in-memory `IVirtualFile` with optional spill; no reference anywhere in `src/` |
 
 ## Writing a custom VFS
 

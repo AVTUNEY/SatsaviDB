@@ -21,7 +21,7 @@ the layers above it. Existing exceptions (do not add new ones; remove when touch
 |---|---|
 | Execution → Compiler | `Execution/Core/VdbeExecutor.cs`, `Execution/Core/VdbeTypes.cs`, `Execution/Aggregation/VdbeExecutor.Aggregation.cs`, `Execution/Operations/VdbeExecutor.DmlOps.cs`, `Execution/VirtualTables/VdbeExecutor.VirtualTableOps.cs`, `Execution/Cursors/VdbeExecutor.{IndexConstraintOps,IndexSeekOps,CursorUtilityOps}.cs` (schema types such as `TableInfo`/`IndexInfo`) |
 | Storage → Compiler/Execution | `Storage/Indexes/PersistentIndexStore.cs` |
-| Infrastructure → Compiler/Execution | `Infrastructure/Memory/{MemArrayPool,StatementPool,EphemeralRowFingerprintSetPool,EphemeralRowFingerprintIndexPool}.cs`, `Infrastructure/Common/SorterComparer.cs`, `Infrastructure/Caching/{AggSlotArrayPool,QueryPlanCache,StatementCache,MemValuePool}.cs` |
+| Infrastructure → Compiler/Execution | `Infrastructure/Memory/{MemArrayPool,StatementPool,EphemeralRowFingerprintSetPool,EphemeralRowFingerprintIndexPool}.cs`, `Infrastructure/Common/SorterComparer.cs`, `Infrastructure/Caching/{AggSlotArrayPool,QueryPlanCache}.cs` |
 
 These pools and caches are engine-specific, not generic utilities. Moving them next to their owner is preferred
 over adding more cross-layer references.

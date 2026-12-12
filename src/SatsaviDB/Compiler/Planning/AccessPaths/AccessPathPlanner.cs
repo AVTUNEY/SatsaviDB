@@ -70,15 +70,16 @@ internal static class AccessPathPlanner
 
         QueryPlan? bestIndexPlan = null;
         int bestIndexCost = int.MaxValue;
+        var indexTerms = WithoutNonTextLikePrefixTerms(terms, table);
 
         foreach (var idx in schema.IndexesForTable(table.Name))
         {
             if (idx.Columns.Count == 0)
                 continue;
-            if (idx.WhereExpr != null && !PartialIndexCompatible(idx.WhereExpr, terms, alias))
+            if (!IndexUsability.IsPartialPredicateImplied(idx, terms, alias))
                 continue;
 
-            if (TryBuildCompositeIndexPlan(idx, terms, alias, plan, out var compositePlan))
+            if (TryBuildCompositeIndexPlan(idx, indexTerms, alias, plan, out var compositePlan))
             {
                 int cost = ScoreIndexPlan(compositePlan, idx);
                 if (cost < bestIndexCost)
@@ -88,7 +89,7 @@ internal static class AccessPathPlanner
                 }
             }
 
-            if (TryBuildSingleColumnIndexPlan(idx, terms, alias, plan, caseSensitiveLike, out var singlePlan))
+            if (TryBuildSingleColumnIndexPlan(idx, indexTerms, alias, plan, caseSensitiveLike, out var singlePlan))
             {
                 int cost = ScoreIndexPlan(singlePlan, idx);
                 if (cost < bestIndexCost)
@@ -100,6 +101,23 @@ internal static class AccessPathPlanner
         }
 
         return bestIndexPlan ?? plan;
+    }
+
+    private static List<WhereTerm> WithoutNonTextLikePrefixTerms(List<WhereTerm> terms, TableInfo table)
+    {
+        List<WhereTerm>? filtered = null;
+        for (int i = 0; i < terms.Count; i++)
+        {
+            var term = terms[i];
+            bool keep = term.Op != "LIKE_PREFIX" ||
+                (table.FindColumn(term.ColName) is { } column && QueryPlanningHelpers.HasTextAffinity(column));
+            if (!keep && filtered == null)
+                filtered = terms.GetRange(0, i);
+            else if (keep && filtered != null)
+                filtered.Add(term);
+        }
+
+        return filtered ?? terms;
     }
 
     private static bool TryBuildSingleColumnIndexPlan(
@@ -152,11 +170,11 @@ internal static class AccessPathPlanner
         if (inTerm != null)
         {
             var inListExpr = inTerm.Value.ValueExpr;
-            var values = new List<Expr>();
+            var listedValues = new List<Expr>();
             if (inListExpr.Args != null)
                 for (int vi = 1; vi < inListExpr.Args.Count; vi++)
-                    values.Add(inListExpr.Args[vi]);
-            if (values.Count > 0)
+                    listedValues.Add(inListExpr.Args[vi]);
+            if (QueryPlanningHelpers.TryBuildDistinctInValues(listedValues, out var values))
             {
                 indexPlan = CreateIndexPlan(basePlan, QueryPlan.PlanType.IndexMultiPoint, idx.Name);
                 indexPlan.EqualityTerm = inTerm;
@@ -181,8 +199,7 @@ internal static class AccessPathPlanner
             indexPlan.UpperBound = ubTerm;
             indexPlan.LowerOp = lbTerm?.Op;
             indexPlan.UpperOp = ubTerm?.Op;
-            if (lbTerm != null) AddUsedTerm(indexPlan, lbTerm.Value);
-            if (ubTerm != null) AddUsedTerm(indexPlan, ubTerm.Value);
+            AddEnforcedRangeTerms(indexPlan, lbTerm, ubTerm);
             return true;
         }
 
@@ -237,6 +254,14 @@ internal static class AccessPathPlanner
         };
         plan.RemainingTerms.AddRange(basePlan.RemainingTerms);
         return plan;
+    }
+
+    private static void AddEnforcedRangeTerms(QueryPlan plan, WhereTerm? lower, WhereTerm? upper)
+    {
+        if (lower != null && QueryPlanningHelpers.IsNonNullLiteral(lower.Value.ValueExpr))
+            AddUsedTerm(plan, lower.Value);
+        if (upper != null && lower != null && QueryPlanningHelpers.IsNonNullLiteral(upper.Value.ValueExpr))
+            AddUsedTerm(plan, upper.Value);
     }
 
     private static void AddUsedTerm(QueryPlan plan, WhereTerm term)
@@ -481,8 +506,7 @@ internal static class AccessPathPlanner
                 compositePlan.UsedTerms.Add(t);
                 compositePlan.RemainingTerms.Remove(t);
             }
-            if (lbTerm != null) { compositePlan.UsedTerms.Add(lbTerm.Value); compositePlan.RemainingTerms.Remove(lbTerm.Value); }
-            if (ubTerm != null) { compositePlan.UsedTerms.Add(ubTerm.Value); compositePlan.RemainingTerms.Remove(ubTerm.Value); }
+            AddEnforcedRangeTerms(compositePlan, lbTerm, ubTerm);
             return true;
         }
 
@@ -589,40 +613,4 @@ internal static class AccessPathPlanner
 
     private static char ToAsciiLower(char c)
         => c >= 'A' && c <= 'Z' ? (char)(c + ('a' - 'A')) : c;
-
-    private static bool PartialIndexCompatible(Expr whereExpr, List<WhereTerm> queryTerms, string alias)
-    {
-        if (whereExpr.Kind == ExprKind.Binary && whereExpr.Name == "AND" && whereExpr.Args?.Count == 2)
-            return PartialIndexCompatible(whereExpr.Args[0], queryTerms, alias)
-                && PartialIndexCompatible(whereExpr.Args[1], queryTerms, alias);
-
-        if (whereExpr.Kind != ExprKind.Binary) return false;
-        var op = whereExpr.Name;
-        if (whereExpr.Args == null || whereExpr.Args.Count != 2) return false;
-
-        var lhs = whereExpr.Args[0];
-        var rhs = whereExpr.Args[1];
-
-        if (lhs.Kind != ExprKind.Column) return false;
-        var colName = lhs.Name ?? "";
-
-        string? litVal = null;
-        if (rhs.Kind == ExprKind.Lit_Int) litVal = rhs.IntVal.ToString();
-        else if (rhs.Kind == ExprKind.Lit_String) litVal = rhs.StrVal;
-        else if (rhs.Kind == ExprKind.Lit_Float) litVal = rhs.FloatVal.ToString();
-
-        return queryTerms.Any(t =>
-            string.Equals(t.ColName, colName, StringComparison.OrdinalIgnoreCase)
-            && (string.IsNullOrEmpty(t.TableAlias) || string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
-            && t.Op == op
-            && (litVal == null || LiteralMatchesTerm(litVal, t.ValueExpr)));
-    }
-
-    private static bool LiteralMatchesTerm(string litVal, Expr termExpr)
-    {
-        if (termExpr.Kind == ExprKind.Lit_Int) return litVal == termExpr.IntVal.ToString();
-        if (termExpr.Kind == ExprKind.Lit_String) return string.Equals(litVal, termExpr.StrVal, StringComparison.OrdinalIgnoreCase);
-        if (termExpr.Kind == ExprKind.Lit_Float) return litVal == termExpr.FloatVal.ToString();
-        return false;
-    }
 }

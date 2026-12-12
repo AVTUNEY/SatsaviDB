@@ -7,40 +7,39 @@ internal static class PhysicalJoinReorderRules
 {
     public static void Apply(Select select, DatabaseSchema schema)
     {
-        NormalizeRightJoins(select);
+        NormalizeRightJoins(select, schema);
         TryReorderSelectiveInnerJoinGraph(select, schema);
         TryReorderTwoTableSelectiveInnerJoin(select, schema);
         TryReorderTwoTableAggregateJoin(select, schema);
         TryReorderThreeTableAggregateJoin(select, schema);
     }
 
-    private static void NormalizeRightJoins(Select sel)
+    private static void NormalizeRightJoins(Select sel, DatabaseSchema schema)
     {
         if (sel.From.Count < 2) return;
         for (int i = 1; i < sel.From.Count; i++)
         {
             var fi = sel.From[i];
             if ((fi.Join & JoinType.Right) == 0) continue;
+            if (i != 1)
+                throw new SatsaviException("RIGHT JOIN is only supported between the first two FROM items");
 
-            var prev = sel.From[i - 1];
-            sel.From[i - 1] = fi;
-            sel.From[i] = prev;
-
-            sel.From[i - 1] = new FromItem
+            ExpandStarsInFromOrder(sel, schema);
+            var prev = sel.From[0];
+            sel.From[0] = new FromItem
             {
-                TableName = sel.From[i - 1].TableName,
-                Alias = sel.From[i - 1].Alias,
-                SubSelect = sel.From[i - 1].SubSelect,
-                JoinOn = sel.From[i - 1].JoinOn,
-                JoinUsing = sel.From[i - 1].JoinUsing,
-                ValuesList = sel.From[i - 1].ValuesList,
-                ValuesColumns = sel.From[i - 1].ValuesColumns,
-                SchemaName = sel.From[i - 1].SchemaName,
+                TableName = fi.TableName,
+                Alias = fi.Alias,
+                SubSelect = fi.SubSelect,
+                ValuesList = fi.ValuesList,
+                ValuesColumns = fi.ValuesColumns,
+                SchemaName = fi.SchemaName,
+                FuncName = fi.FuncName,
+                FuncArgs = fi.FuncArgs,
                 Join = JoinType.None,
             };
 
-            var newJoin = (fi.Join & ~JoinType.Right) | JoinType.Left;
-            sel.From[i] = new FromItem
+            sel.From[1] = new FromItem
             {
                 TableName = prev.TableName,
                 Alias = prev.Alias,
@@ -50,9 +49,64 @@ internal static class PhysicalJoinReorderRules
                 ValuesList = prev.ValuesList,
                 ValuesColumns = prev.ValuesColumns,
                 SchemaName = prev.SchemaName,
-                Join = newJoin,
+                FuncName = prev.FuncName,
+                FuncArgs = prev.FuncArgs,
+                Join = (fi.Join & ~JoinType.Right) | JoinType.Left,
             };
         }
+    }
+
+    private static void ExpandStarsInFromOrder(Select sel, DatabaseSchema schema)
+    {
+        if (!HasStarProjection(sel.Columns))
+            return;
+
+        var expanded = new List<ResultColumn>(sel.Columns.Count);
+        foreach (var column in sel.Columns)
+        {
+            if (!IsStarColumn(column))
+            {
+                expanded.Add(column);
+                continue;
+            }
+
+            string? tableStar = column.TableStar ?? column.Expression?.TableName;
+            foreach (var item in sel.From)
+            {
+                string itemName = item.Alias ?? item.TableName ?? "";
+                if (tableStar != null &&
+                    !string.Equals(tableStar, itemName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                foreach (string columnName in FromItemColumnNames(item, itemName, schema))
+                {
+                    expanded.Add(new ResultColumn
+                    {
+                        Expression = new Expr { Kind = ExprKind.Column, Name = columnName, TableName = itemName },
+                        Alias = columnName,
+                    });
+                }
+            }
+        }
+
+        sel.Columns = expanded;
+    }
+
+    private static List<string> FromItemColumnNames(FromItem item, string itemName, DatabaseSchema schema)
+    {
+        TableInfo? table = null;
+        if (item.SubSelect == null && item.TableName != null && item.FuncName == null && item.ValuesList == null)
+            table = schema.FindTable(item.TableName, item.SchemaName ?? "main");
+
+        if (table == null || table.IsView || table.Columns.Count == 0)
+            throw new SatsaviException($"SELECT * with RIGHT JOIN is only supported over tables, not {itemName}");
+
+        var names = new List<string>(table.Columns.Count);
+        foreach (var column in table.Columns)
+            names.Add(column.Name);
+        return names;
     }
 
     private static void TryReorderTwoTableAggregateJoin(Select sel, DatabaseSchema schema)
@@ -578,12 +632,14 @@ internal static class PhysicalJoinReorderRules
     {
         for (int i = 0; i < columns.Count; i++)
         {
-            var column = columns[i];
-            if (column.IsStar || column.TableStar != null)
+            if (IsStarColumn(columns[i]))
                 return true;
         }
         return false;
     }
+
+    private static bool IsStarColumn(ResultColumn column)
+        => column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star;
 
     private static bool HasAggregateProjection(List<ResultColumn> columns)
     {

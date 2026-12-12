@@ -123,7 +123,7 @@ internal static partial class PhysicalSelectCompiler
 
         int gbChangedLabel = b.MakeLabel();
         for (int k = 0; k < nGroupBy; k++)
-            b.AddOp3(Opcode.Ne, curGbBase + k, gbChangedLabel, prevGbBase + k);
+            b.AddOp3(Opcode.NeNull, curGbBase + k, gbChangedLabel, prevGbBase + k);
         b.AddOp2(Opcode.Goto, 0, gbAccLabel);
 
         b.ResolveLabel(gbChangedLabel);

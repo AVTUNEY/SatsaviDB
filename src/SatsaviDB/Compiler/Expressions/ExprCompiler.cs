@@ -633,12 +633,13 @@ internal static partial class ExprCompiler
                             int sumR = aggReg;
                             int cntR = aggReg + 1;
                             int doneL = b.MakeLabel();
-                            int zeroL = b.MakeLabel();
-                            b.AddOp2(Opcode.Integer, 0, targetReg);
-                            b.AddOp3(Opcode.Eq, cntR, doneL, targetReg);
-                            b.AddOp3(Opcode.Divide, sumR, cntR, targetReg);
+                            int realSumR = ctx.AllocTemp();
+                            b.AddOp2(Opcode.Null, 0, targetReg);
+                            b.AddOp2(Opcode.IfNot, cntR, doneL);
+                            b.AddOp2(Opcode.SCopy, sumR, realSumR);
+                            b.AddOp1(Opcode.RealAffinity, realSumR);
+                            b.AddOp3(Opcode.Divide, realSumR, cntR, targetReg);
                             b.ResolveLabel(doneL);
-                            _ = zeroL;
                         }
                         else
                         {

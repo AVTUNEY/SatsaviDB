@@ -40,7 +40,10 @@ internal static class PragmaCompiler
                         b.AddOp4Str(Opcode.String8, 0, r + 1, 0, col.Name);
                         b.AddOp4Str(Opcode.String8, 0, r + 2, 0, col.TypeName ?? "");
                         b.AddOp2(Opcode.Integer, col.NotNull ? 1 : 0, r + 3);
-                        b.AddOp2(Opcode.Null, 0, r + 4);
+                        if (col.DefaultValue != null)
+                            b.AddOp4Str(Opcode.String8, 0, r + 4, 0, col.DefaultValue);
+                        else
+                            b.AddOp2(Opcode.Null, 0, r + 4);
                         b.AddOp2(Opcode.Integer, col.PrimaryKey ? 1 : 0, r + 5);
                         b.AddOp2(Opcode.ResultRow, r, 6);
                     }
@@ -319,11 +322,23 @@ internal static class PragmaCompiler
                         for (int ci = 0; ci < idx2.Columns.Count; ci++)
                         {
                             string colN = idx2.Columns[ci];
-                            int colId = idx2.ColumnIndexes.Count > ci ? idx2.ColumnIndexes[ci] : -1;
+                            var columnExpr = ci < idx2.ColumnExprs.Count ? idx2.ColumnExprs[ci] : null;
+                            if (columnExpr is { Kind: ExprKind.Column } && tblI != null)
+                            {
+                                colN = columnExpr.Name ?? "";
+                                columnExpr = null;
+                            }
+                            bool isExpressionColumn = columnExpr != null;
+                            int colId = isExpressionColumn ? -2
+                                : idx2.ColumnIndexes.Count > ci && idx2.ColumnIndexes[ci] >= 0 ? idx2.ColumnIndexes[ci]
+                                : tblI?.ColumnIndex(colN) ?? -1;
                             int r = b.AllocReg(3);
                             b.AddOp2(Opcode.Integer, ci, r);
                             b.AddOp2(Opcode.Integer, colId, r + 1);
-                            b.AddOp4Str(Opcode.String8, 0, r + 2, 0, colN);
+                            if (isExpressionColumn)
+                                b.AddOp2(Opcode.Null, 0, r + 2);
+                            else
+                                b.AddOp4Str(Opcode.String8, 0, r + 2, 0, colN);
                             b.AddOp2(Opcode.ResultRow, r, 3);
                         }
                     }

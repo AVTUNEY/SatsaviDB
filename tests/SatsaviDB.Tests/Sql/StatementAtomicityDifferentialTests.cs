@@ -4,7 +4,7 @@ namespace SatsaviDB.Tests;
 
 public sealed class StatementAtomicityDifferentialTests
 {
-    public static TheoryData<string?> JournalModes => new() { null, "WAL", "DELETE", "TRUNCATE", "PERSIST" };
+    public static TheoryData<string?> JournalModes => new() { null, "WAL", "DELETE", "TRUNCATE", "PERSIST", "MEMORY" };
 
     [Theory]
     [MemberData(nameof(JournalModes))]

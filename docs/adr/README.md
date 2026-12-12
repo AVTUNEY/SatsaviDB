@@ -32,8 +32,12 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0004](0004-storage-ordering-fixes.md) | Storage sync and lock ordering fixes from the W1c review | accepted |
 | [0005](0005-catalog-rows-for-triggers-views-and-virtual-tables.md) | Catalog rows for triggers, views, ALTER TABLE and FTS tables | accepted |
 | [0009](0009-execution-buffer-ownership-and-reuse-validity.md) | Execution buffer ownership and reuse validity | accepted |
+| [0010](0010-public-api-cleanup.md) | Public API cleanup before 1.0.0-preview.1 | accepted |
 | [0011](0011-ado-net-provider.md) | ADO.NET provider | proposed (owner decision) |
+| [0012](0012-rollback-mode-change-detection.md) | Rollback-mode change detection through the header change counter | accepted |
+| [0013](0013-writer-role-release-and-journal-durability.md) | Writer role release per statement; rollback-journal durability fixes | accepted |
 | [0014](0014-foreign-keys.md) | Foreign key enforcement follows SQLite (off by default, actions, deferred keys) | accepted |
+| [0018](0018-statement-level-rollback.md) | Statement-level rollback of a failed statement | accepted |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 

@@ -34,7 +34,8 @@ Exclusive is held; Exclusive only when this is the sole Shared holder.
 does: it takes PENDING first and keeps it when EXCLUSIVE fails because readers
 are still active, so new readers get `Busy` while existing ones drain and a
 retrying writer cannot be starved. PENDING is released by `Unlock` (commit,
-rollback, or `Pager.Begin` giving up on `BEGIN EXCLUSIVE`). On
+rollback, or `Pager.Begin` giving up on `BEGIN EXCLUSIVE`, which drops RESERVED
+too and returns the pager to the reader state, as SQLite does). On
 Unix `CrossProcessFileLock` maps Shared to `flock(LOCK_SH)` on `<db>.lock`,
 Pending to `LOCK_EX` on `<db>.lock.pending`, Reserved to an exclusive open of
 `<db>.lock.writer` (`CrossProcessWriterTable`), and Exclusive to `LOCK_EX` on
@@ -58,7 +59,9 @@ locks: byte 0 Reserved, byte 1 Pending, 256 shared slots from byte 2.
   `Wal.Checkpoint` holds RESERVED and only *tries* the writer lock
   (`AcquireWriter(0, ...)` -> `Busy`), so it cannot invert L1.
 - **L2. One writer per database in WAL mode** comes from the writer gate, not
-  the file lock (`Pager.Begin` skips RESERVED when `_wal != null`).
+  the file lock (`Pager.Begin` skips RESERVED when `_wal != null`: a RESERVED
+  lock would be held until phase two and keep the next writer from staging into
+  the same group-commit batch).
 - **L3. Every file database goes through the writer gate**, in both journal
   modes: `SatsaviConnection.EnterWriterGate` returns a no-op only for
   `:memory:`.
@@ -83,8 +86,15 @@ locks: byte 0 Reserved, byte 1 Pending, 256 shared slots from byte 2.
    staged frames); returns "logical rebase required" if the WAL advanced
    externally or a different connection wrote last; marks the begin cache-safe
    only when the same connection wrote last and it is the only reference.
-The lease is retained for explicit transactions (`_writerOwnership`) and
-released per statement otherwise (`TransientWriterLease`).
+The lease is retained for explicit transactions (`_writerOwnership`, released
+at COMMIT/ROLLBACK or when `BEGIN` fails) and released at the end of every
+autocommit statement otherwise, DDL included (`TransientWriterLease`;
+[ADR-0013](../../adr/0013-writer-role-release-and-journal-durability.md)).
+Retention for DDL dated from when a writer reopened the B-tree on every gate
+entry; today a re-entering writer rebases through `DatabaseEnvironment.Attach`
+and the schema check below, its own DDL is recorded
+(`ObserveOwnSchemaCookie`) before the lease is disposed, and group commit in
+WAL FULL already released the role mid-commit, so nothing depends on it.
 
 ## Group commit
 
@@ -106,8 +116,8 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
   frame); without it, it promotes nothing itself and only re-queues if an
   own-process staged state is still pending. Followers get the same result.
   Each participant then calls `Wal.ObservePromotedBatch`.
-- A connection that takes the writer role for an explicit transaction (or
-  any retained lease) first completes a pending own-process staged batch
+- A connection that takes the writer role for an explicit transaction first
+  completes a pending own-process staged batch
   (`DatabaseEnvironment.Attach(promotePendingCommits: true)` ->
   `Wal.PromotePendingStagedBatch`: WAL `Sync(Full)`, then
   `TryPromoteLatestStaged`). So a commit never waits for the whole
@@ -132,8 +142,92 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
 | WAL reader | Each read transaction / statement (`BTree.BeginTrans`, `AcquireStatementSnapshot`) | `Wal.RefreshSnapshot` compares the published sequence; on change the B-tree trips cursors and clears the whole page cache; reader slot registered at `Pager.SharedLock`, then the snapshot is re-validated and re-taken if a commit or checkpoint moved it in between (wal.md W9) |
 | WAL writer | Writer gate (`DatabaseEnvironment.Attach`) | Adopts staged state; invalidates only changed pages when none is pinned |
 | After group commit | `ObservePromotedBatch` | If the batch included later frames, `BTree.RequireSnapshotCacheRefresh` forces a full reload next time |
-| Rollback | Every `Pager.SharedLock` | `_fileReadEpoch++`; clean pages re-read on next access |
-| `:memory:` | Never | Cache is the database |
+| Rollback | Every `Pager.SharedLock` | `_fileReadEpoch++`; clean pages re-read on next access; header change detection below |
+| `:memory:` | Never | Cache is the database; clearing it would discard the database (`BTree.RefreshReadSnapshot` returns early) |
+
+The WAL snapshot carries the committed database size, so a refresh that moved
+the snapshot also resets `BtShared.NPage` from the pager before anything else;
+otherwise newly allocated root and overflow pages would look out of range. A
+reader whose snapshot moved discards the whole B-tree page cache rather than
+only the pages of the latest WAL delta: a changed leaf can depend on a
+separator or sibling image from an earlier publication, and keeping those
+retained stale traversal paths under sustained concurrent commits. Only the
+same-writer path (`DatabaseEnvironment.Attach` marking the begin cache-safe)
+keeps the cache.
+
+### Rollback-mode change detection ([ADR-0012](../../adr/0012-rollback-mode-change-detection.md))
+
+SQLite's scheme: every rollback-mode commit that changed a page increments the
+header change counter (offset 24) and copies it to version-valid-for (offset
+92) (`Pager.IncrementChangeCounter`, called by `CommitPhaseOne` after EXCLUSIVE
+is held and before `SyncJournal`; page 1 is journalled first like any page).
+Each `Pager.SharedLock` without a WAL compares header bytes 24-43 (change
+counter, page count, freelist head and count, schema cookie) with the copy it
+kept (`DetectExternalDatabaseChange`); after its own commit the pager keeps the
+bytes it wrote (`RememberCommittedFileVersion`), so only other writers count.
+A difference, or a hot-journal replay, increments `Pager.ExternalChangeCount`
+and sets the snapshot-moved flag that `BTree.BeginTrans` and
+`AcquireStatementSnapshot` consume to drop page 1, re-read `NPage` and clear
+the cache. Clean data pages are still re-read once per lock epoch, so a writer
+that does not bump the counter (an older build) still cannot serve stale rows.
+
+In rollback mode `BTree.AcquireStatementSnapshot` takes SHARED at statement
+start (`AcquireRollbackReadLock`) and the statement runs under that same lock.
+`SatsaviConnection.SynchronizeWithRollbackSnapshot` compares
+`ExternalChangeCount` with `_observedExternalChangeCount`; on a change it
+reloads the schema when the cookie moved, otherwise rebases logical state.
+Schema reload runs bypassed commands that end the read transaction, so the loop
+re-acquires the snapshot and checks again (at most 100 rounds, then `Busy`);
+the statement compiles against a schema read under the lock it executes in.
+The same check runs at the writer gate (`ReloadSchemaForWriter`) and right
+after `BEGIN` (`SynchronizeExplicitTransactionSnapshot`, also for WAL, where a
+deferred `BEGIN` previously kept a stale schema). A SHARED lock left behind by
+a statement that never ran (compile error) is released by
+`SatsaviConnection.ExitOperation` outside explicit transactions.
+
+## Connection coordination
+
+Policy code in `src/SatsaviDB/Api/Connection/`, moved here from
+[../api.md](../api/README.md) because it drives the locks above.
+
+### Schema refresh
+
+`SatsaviConnection.SchemaCoordination.cs`: `RefreshReadSnapshot` runs before
+each command execution, except inside an explicit transaction or for
+`:memory:` (a private memory database cannot receive commits from another
+connection, and its own DDL updates its schema synchronously). It acquires a
+statement snapshot (in rollback modes this takes SHARED and the statement runs
+under it), then `SynchronizeWithStorageSnapshot`: WAL compares snapshot
+version/sequence, rollback modes compare `Pager.ExternalChangeCount` (see
+rollback-mode change detection above). On a change it invalidates `QueryResultCache` and calls
+`ReloadSchemaIfCookieChanged`: when the cookie differs from
+`_observedSchemaCookie`, `Schema.ResetMainSchema`, `ClearQueryPlanCache`,
+`LoadSchema`, `LoadPersistedStatistics`; otherwise `RebaseLogicalStorageState`
+(clears rowid and FTS caches, marks persistent and FTS indexes stale). The
+writer gate (`ReloadStorageForWriter` → `ReloadSchemaForWriter`) and
+`BeginTransactionDirect` (`SynchronizeExplicitTransactionSnapshot`) run the
+same check, so a write or transaction right after another connection's DDL
+compiles against the new schema
+(`SchemaPersistenceTests.SecondConnectionWrite_AfterRemoteDdl_UsesNewSchema`,
+`RollbackModeChangeDetectionTests`). Failed or rolled-back DDL reloads through
+`RestoreSchemaAfterFailedDdl` ([../compiler/statements.md](../compiler/statements.md)).
+Persistent indexes are materialised lazily by `EnsurePersistentIndexCurrent`
+(`PersistentIndexStore.Load`). Own DDL calls `ObserveOwnSchemaCookie` to avoid
+reloading its own change.
+
+### Writer coordination entry points
+
+`SatsaviConnection.WriterCoordination.cs`:
+
+| Entry point | Caller | Effect |
+|---|---|---|
+| `EnterWriterGate(attachSharedStorage)` | `SatsaviCommand` execute methods | Acquire gate; transient lease outside a transaction (released when the statement or its reader ends), retained inside one |
+| `RetainWriterGate` | `BeginTransactionDirect` for Immediate/Exclusive | Acquire and keep until commit/rollback |
+| `AcquireWriterGate` | both above | `DatabaseEnvironment.AcquireWriterTurn` (in-process queue), `AcquireCrossProcessWriter` with busy-timeout retry, then `ApplyWalBackpressure` |
+| `ApplyWalBackpressure` | `AcquireWriterGate` | Truncate checkpoints until `WalFrameCount < WalMaxFrames` or busy timeout |
+| `YieldWriterOwnership` | `ExecuteReader`, `BackupDatabase` | Drop retained ownership when not in a transaction; a safety net, since none remains outside a transaction |
+| `CommitWalGroup` | B-tree group-commit hook | Releases writer, then batches WAL sync via `DatabaseEnvironment.CoordinateGroupCommit` |
+| `AutoCheckpointWalIfNeeded` | `CommitTransactionDirect` | Passive checkpoint, or schedule background checkpoint |
 
 ## Process-wide state
 
@@ -160,7 +254,8 @@ concurrently.
 `GroupCommitCoordinatorTests.cs`, `MultiProcessSafetyTests.cs` (uses
 `tools/SatsaviDB.MultiProcessProbe`), `TransactionIsolationAndLockingTests.cs`,
 `TransactionModelHardeningTests.cs`, `ExplicitTransactionTests.cs`,
-`TransactionTests.cs`.
+`TransactionTests.cs`, `RollbackModeChangeDetectionTests.cs`,
+`WriterRoleReleaseTests.cs`.
 
 ## How to change it
 
@@ -179,6 +274,6 @@ multi-process writers/readers/checkpoints and hard-kill campaigns), and
   the meantime (SQLite behaves the same way).
 - A group-commit leader still waits for the writer role (or for another
   writer to promote its frames) while an autocommit statement of the next
-  writer runs; only retained leases promote pending batches on entry.
+  writer runs; only explicit transactions promote pending batches on entry.
 - Unverified: pid reuse makes `IsProcessAlive` treat a crashed process's slot
   (process, reader or staged owner) as live.

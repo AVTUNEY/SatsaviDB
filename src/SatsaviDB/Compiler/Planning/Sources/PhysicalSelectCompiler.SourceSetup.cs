@@ -62,7 +62,7 @@ internal static partial class PhysicalSelectCompiler
                 if (!isCte && table != null && table.IsView && !string.IsNullOrEmpty(table.ViewSql))
                 {
                     var viewSelect = new Parser(table.ViewSql, pool).ParseSelect();
-                    var subTi = MetadataCompiler.MakeSubSelectTableInfo(alias, viewSelect);
+                    var subTi = MetadataCompiler.MakeSubSelectTableInfo(alias, viewSelect, null, schema);
                     ctx.Tables.Add((alias, subTi, cursor));
                     int endLabel = b.MakeLabel();
                     setup.CursorMap.Add((cursor, endLabel));
@@ -86,7 +86,7 @@ internal static partial class PhysicalSelectCompiler
             {
                 int cursor = cursorCount++;
 
-                var subTi = MetadataCompiler.MakeSubSelectTableInfo(fromItem.Alias ?? "__sub", fromItem.SubSelect);
+                var subTi = MetadataCompiler.MakeSubSelectTableInfo(fromItem.Alias ?? "__sub", fromItem.SubSelect, null, schema, sel.Ctes);
                 ctx.Tables.Add((fromItem.Alias, subTi, cursor));
                 int endLabel = b.MakeLabel();
                 setup.CursorMap.Add((cursor, endLabel));

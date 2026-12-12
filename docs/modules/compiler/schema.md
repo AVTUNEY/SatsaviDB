@@ -118,7 +118,7 @@ virtual-tables.md).
 ## Tests
 
 `tests/SatsaviDB.Tests/Compiler/DatabaseSchemaTriggerLookupTests.cs`;
-`tests/SatsaviDB.Tests/Sql/DdlTests.cs`, `AnalyzeCommandTests.cs`,
+`tests/SatsaviDB.Tests/Sql/DdlTests.cs`,
 `SchemaDdlErrorTests.cs`; reopen and second-connection visibility in
 `tests/SatsaviDB.Tests/Durability/SchemaPersistenceTests.cs`;
 index structures in `tests/SatsaviDB.Tests/Storage/`; cross-connection

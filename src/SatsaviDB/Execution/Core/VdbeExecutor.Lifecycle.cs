@@ -96,6 +96,10 @@ internal sealed partial class VdbeExecutor
                 EndFailedStatementScope();
             return result;
         }
+        catch (PagerCrashInjectionException)
+        {
+            throw;
+        }
         catch (SatsaviException exception) when (
             exception.SatsaviErrorCode == (int)ResultCode.NoMem)
         {

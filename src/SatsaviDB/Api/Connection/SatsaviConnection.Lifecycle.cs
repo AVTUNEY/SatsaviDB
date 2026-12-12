@@ -66,6 +66,7 @@ public sealed partial class SatsaviConnection
                 _observedSchemaCookie = 0;
             LoadSchema();
             LoadPersistedStatistics();
+            ReportOpenRecovery();
             if (VerifyIntegrityOnOpen &&
                 !string.Equals(ExecuteScalar("PRAGMA integrity_check")?.ToString(), "ok",
                     StringComparison.OrdinalIgnoreCase))
@@ -288,5 +289,14 @@ public sealed partial class SatsaviConnection
             if (!string.IsNullOrEmpty(directory)) Directory.Delete(directory);
         }
         catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception)) { }
+    }
+
+    private void ReportOpenRecovery()
+    {
+        long recoveries = _btree?.Bt?.Pager?.OperationalMetrics().Recoveries ?? 0;
+        if (recoveries > 0)
+            ReportDiagnostic(SatsaviDiagnosticKind.Recovery,
+                $"Rolled back {recoveries} interrupted transaction(s) from a hot journal while opening.",
+                operation: "open");
     }
 }

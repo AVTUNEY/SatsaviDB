@@ -407,6 +407,8 @@ internal static class PersistentIndexStore
         }
     }
 
+    private const long MaxExactRealSuccessorInteger = 1L << 52;
+
     internal static ResultCode SeekPrefix(BtCursor cursor, IndexInfo index, Mem[] registers,
         int keyBase, int keyCount, bool strictGreater, out bool found)
     {
@@ -414,18 +416,19 @@ internal static class PersistentIndexStore
         if (keyCount <= 0 || keyBase < 0 || keyBase > registers.Length - keyCount)
             return ResultCode.Misuse;
 
-        // For an ascending integer prefix, the lower bound of its immediate
-        // successor is also the upper bound of the requested prefix. This
-        // avoids walking every duplicate-prefix entry before a reverse scan.
         ref Mem lastPrefix = ref registers[keyBase + keyCount - 1];
         bool ascendingIntegerPrefix = strictGreater &&
             keyCount <= index.Columns.Count &&
             (index.Descending.Count <= keyCount - 1 || !index.Descending[keyCount - 1]) &&
-            (lastPrefix.Flags & MemFlags.Int) != 0 &&
-            lastPrefix.I < long.MaxValue;
+            lastPrefix.Flags == MemFlags.Int &&
+            lastPrefix.I > -MaxExactRealSuccessorInteger &&
+            lastPrefix.I < MaxExactRealSuccessorInteger;
         if (ascendingIntegerPrefix)
         {
-            lastPrefix.I++;
+            long integerPrefix = lastPrefix.I;
+            double savedReal = lastPrefix.R;
+            lastPrefix.Flags = MemFlags.Real;
+            lastPrefix.R = Math.BitIncrement((double)integerPrefix);
             try
             {
                 return SeekEncodedPrefix(cursor,
@@ -433,7 +436,9 @@ internal static class PersistentIndexStore
             }
             finally
             {
-                lastPrefix.I--;
+                lastPrefix.Flags = MemFlags.Int;
+                lastPrefix.I = integerPrefix;
+                lastPrefix.R = savedReal;
             }
         }
 

@@ -246,7 +246,7 @@ internal sealed partial class VdbeExecutor
     {
         aggregate.Bool1 = true;
         aggregate.Long1++;
-        if (!aggregate.Bool2)
+        if (!aggregate.Bool0 && !aggregate.Bool2)
         {
             try
             {
@@ -414,7 +414,9 @@ internal sealed partial class VdbeExecutor
             case GroupAggFastKind.Sum:
                 if (!agg.Bool1)
                     dest.SetNull();
-                else if (!agg.Bool0 && !agg.Bool2)
+                else if (agg.Bool2)
+                    throw SumIntegerOverflow();
+                else if (!agg.Bool0)
                     dest.SetInt64(agg.Long0);
                 else
                     dest.SetDouble(agg.Double0);
@@ -485,34 +487,8 @@ internal sealed partial class VdbeExecutor
         if ((arg.Flags & MemFlags.Null) != 0)
             return;
 
-        agg.Bool1 = true;
         agg.Long1++;
-        if ((arg.Flags & MemFlags.Real) != 0)
-        {
-            agg.Bool0 = true;
-            agg.Double0 += arg.R;
-        }
-        else if ((arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
-        {
-            if (!agg.Bool2)
-            {
-                try
-                {
-                    agg.Long0 = checked(agg.Long0 + arg.I);
-                }
-                catch (OverflowException)
-                {
-                    agg.Bool2 = true;
-                }
-            }
-
-            agg.Double0 += (double)arg.I;
-        }
-        else
-        {
-            agg.Bool0 = true;
-            agg.Double0 += BuiltinFunctions.ParseDouble(in arg);
-        }
+        AggregateFunctions.StepSum(agg, in arg);
     }
 
     private static void StepGroupAggAvg(SatsaviAggContext agg, in Mem arg)

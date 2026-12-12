@@ -138,31 +138,16 @@ internal static class VdbeMem
 
     private static void FormatDoubleInto(ref Mem m, double v)
     {
-        if (double.IsInfinity(v)) { SetStringFromSystemString(ref m, v > 0 ? "Inf" : "-Inf"); return; }
-        if (double.IsNaN(v)) { SetStringFromSystemString(ref m, "NaN"); return; }
-
-        Span<byte> tmp = stackalloc byte[64];
-        if (Utf8Formatter.TryFormat(v, tmp, out int written, new StandardFormat('G', 15)))
-        {
-            bool needsDot = true;
-            for (int i = 0; i < written; i++)
-            {
-                byte c = tmp[i];
-                if (c == (byte)'.' || c == (byte)'E' || c == (byte)'e') { needsDot = false; break; }
-            }
-            int total = written + (needsDot ? 2 : 0);
-            byte[] bytes = ArrayPool<byte>.Shared.Rent(total);
-            tmp.Slice(0, written).CopyTo(bytes);
-            if (needsDot) { bytes[written] = (byte)'.'; bytes[written + 1] = (byte)'0'; }
-            m.Release();
-            m.Z = bytes;
-            m.N = total;
-            m.XDel = s_returnByteArrayToSharedPool;
-            m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
-            m.Enc = TextEncoding.Utf8;
-            return;
-        }
-        SetStringFromSystemString(ref m, FormatDouble(v));
+        Span<byte> tmp = stackalloc byte[MaxFormattedDoubleLength];
+        int written = FormatDouble(v, tmp);
+        byte[] bytes = ArrayPool<byte>.Shared.Rent(written);
+        tmp.Slice(0, written).CopyTo(bytes);
+        m.Release();
+        m.Z = bytes;
+        m.N = written;
+        m.XDel = s_returnByteArrayToSharedPool;
+        m.Flags = (m.Flags & ~MemFlags.TypeMask) | MemFlags.Str | MemFlags.Term | MemFlags.Dyn;
+        m.Enc = TextEncoding.Utf8;
     }
 
     private static void SetStringFromSystemString(ref Mem m, string s)
@@ -175,26 +160,53 @@ internal static class VdbeMem
         m.Enc = TextEncoding.Utf8;
     }
 
+    internal const int MaxFormattedDoubleLength = 40;
+
     internal static string FormatDouble(double v)
     {
-        if (double.IsInfinity(v)) return v > 0 ? "Inf" : "-Inf";
-        if (double.IsNaN(v)) return "NaN";
+        Span<byte> buf = stackalloc byte[MaxFormattedDoubleLength];
+        int written = FormatDouble(v, buf);
+        return System.Text.Encoding.ASCII.GetString(buf.Slice(0, written));
+    }
 
-        Span<char> buf = stackalloc char[34];
-        v.TryFormat(buf, out int written, "G15", System.Globalization.CultureInfo.InvariantCulture);
+    internal static int FormatDouble(double v, Span<byte> dest)
+    {
+        if (double.IsNaN(v))
+            return WriteAscii("NaN", dest);
+        if (double.IsInfinity(v))
+            return WriteAscii(v > 0 ? "Inf" : "-Inf", dest);
+        if (v == 0.0)
+            return WriteAscii("0.0", dest);
 
-        bool needsDot = true;
-        for (int i = 0; i < written; i++)
+        Span<byte> digits = stackalloc byte[MaxFormattedDoubleLength];
+        Utf8Formatter.TryFormat(v, digits, out int length, new StandardFormat('G', 15));
+        int exponentAt = digits.Slice(0, length).IndexOf((byte)'E');
+        int mantissaLength = exponentAt < 0 ? length : exponentAt;
+        bool hasPoint = digits.Slice(0, mantissaLength).IndexOf((byte)'.') >= 0;
+
+        int n = 0;
+        digits.Slice(0, mantissaLength).CopyTo(dest);
+        n += mantissaLength;
+        if (!hasPoint)
         {
-            char c = buf[i];
-            if (c == '.' || c == 'E' || c == 'e') { needsDot = false; break; }
+            dest[n++] = (byte)'.';
+            dest[n++] = (byte)'0';
         }
-        if (needsDot)
+        if (exponentAt >= 0)
         {
-            buf[written] = '.'; buf[written + 1] = '0';
-            written += 2;
+            dest[n++] = (byte)'e';
+            ReadOnlySpan<byte> exponent = digits.Slice(exponentAt + 1, length - exponentAt - 1);
+            exponent.CopyTo(dest.Slice(n));
+            n += exponent.Length;
         }
-        return new string(buf[..written]);
+        return n;
+    }
+
+    private static int WriteAscii(string text, Span<byte> dest)
+    {
+        for (int i = 0; i < text.Length; i++)
+            dest[i] = (byte)text[i];
+        return text.Length;
     }
 
     public static void ApplyAffinity(ref Mem m, Affinity aff, byte enc)

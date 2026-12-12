@@ -34,7 +34,7 @@ internal static class DateTimeFunctions
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
             return m.I.ToString(CultureInfo.InvariantCulture);
         if ((m.Flags & MemFlags.Real) != 0)
-            return m.R.ToString("G", CultureInfo.InvariantCulture);
+            return VdbeMem.FormatDouble(m.R);
         if ((m.Flags & MemFlags.Blob) != 0 && m.Z != null)
             return Encoding.UTF8.GetString(m.Z, 0, m.N);
         return null;
@@ -152,6 +152,18 @@ internal static class DateTimeFunctions
     }
 
     private static DateTime? ComputeDateTime(Mem[] args, int argCount, int startArg = 0)
+    {
+        try
+        {
+            return ComputeDateTimeInRange(args, argCount, startArg);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+
+    private static DateTime? ComputeDateTimeInRange(Mem[] args, int argCount, int startArg)
     {
         if (argCount <= startArg || IsNull(args[startArg])) return null;
         if (!TryParseDateTime(args[startArg], out var dt)) return null;

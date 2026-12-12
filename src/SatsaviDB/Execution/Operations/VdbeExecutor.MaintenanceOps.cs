@@ -10,7 +10,6 @@ internal sealed partial class VdbeExecutor
         connection.RefreshIndexStatistics();
         connection.RefreshTableStatistics();
         connection.PersistStatistics();
-        GlobalConfig.Instance.QueryPlanCache.Clear();
         connection.ClearQueryPlanCache();
         connection.InvalidateSchemaKey();
     }

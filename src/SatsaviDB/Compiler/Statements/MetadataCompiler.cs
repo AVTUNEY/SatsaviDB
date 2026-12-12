@@ -28,7 +28,7 @@ internal static class MetadataCompiler
         if (schema.FindIndex(cvt.Name) != null)
             throw new SatsaviException($"there is already an index named {cvt.Name}", ResultCode.Error);
 
-        string sql = SchemaSqlRewriter.TrimStatementText(cvt.OriginalSql ?? $"CREATE VIRTUAL TABLE {SchemaSqlRewriter.QuoteIdentifier(cvt.Name)} USING {cvt.ModuleName}({string.Join(", ", cvt.ModuleArgs)})");
+        string sql = SchemaSqlRewriter.CatalogStatementText(cvt.OriginalSql ?? $"CREATE VIRTUAL TABLE {SchemaSqlRewriter.QuoteIdentifier(cvt.Name)} USING {cvt.ModuleName}({string.Join(", ", cvt.ModuleArgs)})");
         var table = SchemaObjectFactory.CreateVirtualTable(cvt, sql)
             ?? throw new SatsaviException($"no such module: {cvt.ModuleName}", ResultCode.Error);
 
@@ -123,8 +123,23 @@ internal static class MetadataCompiler
             int keysBase = rctx.AllocTemp(nIdxCols + 1);
             int idxRreg = keysBase + nIdxCols;
 
+            int notInIndex = -1;
+            if (idx.WhereExpr != null)
+            {
+                int predicateReg = rctx.AllocTemp();
+                ExprCompiler.Compile(idx.WhereExpr, predicateReg, rctx);
+                notInIndex = b.AddOp3(Opcode.IfNot, predicateReg, 0, 0);
+            }
+
             for (int ci3 = 0; ci3 < nIdxCols; ci3++)
             {
+                var columnExpr = ci3 < idx.ColumnExprs.Count ? idx.ColumnExprs[ci3] : null;
+                if (columnExpr != null)
+                {
+                    ExprCompiler.Compile(columnExpr, keysBase + ci3, rctx);
+                    continue;
+                }
+
                 int colPos = idx.ColumnIndexes.Count > ci3 ? idx.ColumnIndexes[ci3] : ci3;
                 b.AddOp3(Opcode.Column, tblCsr2, colPos, keysBase + ci3);
             }
@@ -133,6 +148,8 @@ internal static class MetadataCompiler
             int keyRec2 = rctx.AllocTemp();
             b.AddOp3(Opcode.MakeRecord, keysBase, nIdxCols + 1, keyRec2);
             b.AddOp4Str(Opcode.IdxInsert, idxCsr2, keyRec2, 0, idx.Name);
+            if (notInIndex >= 0)
+                b.JumpHere(notInIndex);
 
             b.AddOp2(Opcode.Next, tblCsr2, loopTop2);
             b.ResolveLabel(endLbl2);
@@ -145,12 +162,27 @@ internal static class MetadataCompiler
     internal static TableInfo MakeStubTable(string name)
         => new TableInfo { Name = name, Schema = "main" };
 
-    internal static TableInfo MakeSubSelectTableInfo(string alias, Select subSel, List<string>? columnNames = null)
+    internal static TableInfo MakeSubSelectTableInfo(
+        string alias,
+        Select subSel,
+        List<string>? columnNames = null,
+        DatabaseSchema? schema = null,
+        IReadOnlyList<CteDefinition>? visibleCtes = null)
     {
         var ti = new TableInfo { Name = alias, Schema = "main" };
 
         var branch = subSel;
         while (branch.Prior != null) branch = branch.Prior;
+        List<string>? expanded = columnNames == null && schema != null
+            ? DerivedTableColumns.OutputNames(subSel, schema, visibleCtes)
+            : null;
+        if (expanded != null)
+        {
+            for (int i = 0; i < expanded.Count; i++)
+                ti.Columns.Add(new ColumnInfo { Name = expanded[i], Index = i });
+            return ti;
+        }
+
         int idx = 0;
         foreach (var col in branch.Columns)
         {

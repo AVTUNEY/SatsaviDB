@@ -1,5 +1,4 @@
 using SatsaviDB.Compiler;
-using SatsaviDB.Infrastructure;
 using SatsaviDB.Infrastructure.Memory;
 using SatsaviDB.Execution;
 
@@ -20,14 +19,16 @@ public sealed class SatsaviCommand : IDisposable
     private long _compiledPlanGeneration;
     private SatsaviDataReader? _cachedReader;
     private bool _disposed;
-    private bool _isDdlStatement;
-    private bool _isDmlStatement;
-    private bool _isConnectionLocalPragma;
+    private StatementTraits _traits;
     private Action? _releaseReaderOperationCallback;
     private IDisposable? _readerWriterGate;
     private SatsaviConnection? _readerConnection;
+    private int _readerLease;
     private SatsaviConnection? _connection;
     private SatsaviTransaction? _transaction;
+    private ParameterSlotMap? _slotMap;
+    private SatsaviParameterCollection? _parameters;
+    private static readonly List<SatsaviParameter> s_noParameters = [];
     private static readonly Action NoopReleaseOperation = static () => { };
     internal bool BypassOperationLease { get; set; }
 
@@ -77,10 +78,8 @@ public sealed class SatsaviCommand : IDisposable
             if (_commandText != value)
             {
                 _commandText = value;
-                _isDdlStatement = IsDdlStatement(value);
-                _isDmlStatement = IsDmlStatement(value);
-                _isConnectionLocalPragma = value.AsSpan().TrimStart().StartsWith(
-                    "PRAGMA", StringComparison.OrdinalIgnoreCase);
+                _slotMap = null;
+                _traits = StatementTraits.None;
                 ReleaseReader();
                 ReleaseCompiled();
             }
@@ -120,7 +119,7 @@ public sealed class SatsaviCommand : IDisposable
     /// <summary>
     /// Gets parameters.
     /// </summary>
-    public SatsaviParameterCollection Parameters { get; } = new();
+    public SatsaviParameterCollection Parameters => _parameters ??= new();
 
     /// <summary>
     /// Compiles the current SQL text for repeated execution.
@@ -131,7 +130,7 @@ public sealed class SatsaviCommand : IDisposable
         EnsureConnection();
         ReleaseReader();
         ReleaseCompiled();
-        _compiled = Connection!.Prepare(CommandText);
+        _compiled = Connection!.Prepare(CommandText, Traits);
         _compiledPlanGeneration = Connection.PlanGeneration;
     }
 
@@ -145,13 +144,13 @@ public sealed class SatsaviCommand : IDisposable
         EnsureConnection();
         var connection = Connection!;
         if (!BypassOperationLease) connection.YieldWriterOwnership();
-        if (!BypassOperationLease) connection.EnterOperation();
+        int lease = BypassOperationLease ? 0 : connection.EnterOperation();
         IDisposable? writerGate = null;
+        bool leaseTransferred = false;
         try
         {
             if (!BypassOperationLease && RequiresWriterOwnership())
                 writerGate = connection.EnterWriterGate(
-                    retainForConnection: !_isDmlStatement,
                     attachSharedStorage: true);
             EnsureCompiled();
             BindParameters(_compiled!);
@@ -163,8 +162,10 @@ public sealed class SatsaviCommand : IDisposable
             else
             {
                 _readerWriterGate = writerGate;
+                _readerLease = lease;
                 _readerConnection = connection;
                 writerGate = null;
+                leaseTransferred = true;
                 releaseOperation = _releaseReaderOperationCallback ??= ReleaseReaderOperation;
             }
             if (_cachedReader == null)
@@ -178,7 +179,10 @@ public sealed class SatsaviCommand : IDisposable
         catch
         {
             writerGate?.Dispose();
-            if (!BypassOperationLease) connection.ExitOperation();
+            if (leaseTransferred)
+                ReleaseReaderOperation();
+            else
+                connection.ExitOperation(lease);
             throw;
         }
     }
@@ -191,20 +195,19 @@ public sealed class SatsaviCommand : IDisposable
         ThrowIfDisposed();
         EnsureConnection();
         var connection = Connection!;
-        if (!BypassOperationLease) connection.EnterOperation();
+        int lease = BypassOperationLease ? 0 : connection.EnterOperation();
         IDisposable? writerGate = null;
         try
         {
         if (!BypassOperationLease && RequiresWriterOwnership())
             writerGate = Connection!.EnterWriterGate(
-                retainForConnection: !_isDmlStatement && !_isConnectionLocalPragma,
-                attachSharedStorage: !_isConnectionLocalPragma);
+                attachSharedStorage: !IsPragma);
         if (_compiled != null)
         {
             _compiled.InternalVdbe.Btree = Connection!.Btree;
             _compiled.InternalVdbe.Db = Connection;
         }
-        if (_compiled == null || !_isDmlStatement)
+        if (_compiled == null || !WritesData || IsMultiStatement)
         {
             if (TryExecuteTclDirectNonQuery(out int tclChanges))
                 return tclChanges;
@@ -230,14 +233,14 @@ public sealed class SatsaviCommand : IDisposable
             throw new SatsaviException(
                 errMsg ?? "Error executing statement.", errorCode, extendedErrorCode);
 
-        InvalidateCachesAfterExecution(_isDdlStatement, _isDmlStatement);
+        InvalidateCachesAfterExecution(AffectsPlans, WritesData);
 
         return (int)changes;
         }
         finally
         {
             writerGate?.Dispose();
-            if (!BypassOperationLease) connection.ExitOperation();
+            connection.ExitOperation(lease);
         }
     }
 
@@ -251,7 +254,7 @@ public sealed class SatsaviCommand : IDisposable
         if (trimmed.Length == 0 || trimmed.IndexOf(';') >= 0)
             return false;
 
-        if (Parameters.InternalList.Count != 0)
+        if (HasParameters)
             return false;
 
         if (!trimmed.StartsWith("PRAGMA", StringComparison.OrdinalIgnoreCase))
@@ -304,8 +307,9 @@ public sealed class SatsaviCommand : IDisposable
         if (statements.Count <= 1)
             return false;
 
-        if (Parameters.InternalList.Count != 0)
+        if (HasParameters)
             throw new InvalidOperationException("Parameters are not supported for multi-statement ExecuteNonQuery scripts.");
+        RefreshSnapshot(Connection!);
 
         bool invalidatePlanCaches = false;
         bool invalidateResultCaches = false;
@@ -322,14 +326,17 @@ public sealed class SatsaviCommand : IDisposable
             var result = stmt.Step();
             long changes = stmt.Changes;
             string? errMsg = stmt.ErrMsg;
+            int errorCode = stmt.ErrorCode;
+            int extendedErrorCode = stmt.ExtendedErrorCode;
             stmt.Reset();
 
             if (result == StepResult.Error)
-                throw new SatsaviException(errMsg ?? "Error executing statement.");
+                throw new SatsaviException(errMsg ?? "Error executing statement.", errorCode, extendedErrorCode);
 
             totalChanges += (int)changes;
-            invalidatePlanCaches |= IsSchemaChangingStatement(ast);
-            invalidateResultCaches |= IsSchemaChangingStatement(ast) || IsMutationStatement(ast);
+            StatementTraits traits = StatementClassifier.ClassifyStatement(ast);
+            invalidatePlanCaches |= (traits & StatementTraits.PlanAffecting) != 0;
+            invalidateResultCaches |= (traits & (StatementTraits.PlanAffecting | StatementTraits.DataWrite)) != 0;
         }
 
         InvalidateCachesAfterExecution(invalidatePlanCaches, invalidateResultCaches);
@@ -347,7 +354,7 @@ public sealed class SatsaviCommand : IDisposable
         if (trimmed.Length == 0 || trimmed.IndexOf(';') >= 0)
             return false;
 
-        if (Parameters.InternalList.Count != 0)
+        if (HasParameters)
             return false;
 
         if (!trimmed.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase) &&
@@ -382,9 +389,9 @@ public sealed class SatsaviCommand : IDisposable
                     });
                     return true;
                 }
-                catch (InvalidOperationException)
+                catch (InvalidOperationException ex)
                 {
-                    throw new SatsaviException("cannot start a transaction within a transaction");
+                    throw TransactionControlError("cannot start a transaction within a transaction", ex);
                 }
             case CommitStmt:
                 try
@@ -392,9 +399,9 @@ public sealed class SatsaviCommand : IDisposable
                     Connection!.CommitTransactionDirect();
                     return true;
                 }
-                catch (InvalidOperationException)
+                catch (InvalidOperationException ex)
                 {
-                    throw new SatsaviException("cannot commit - no transaction is active");
+                    throw TransactionControlError("cannot commit - no transaction is active", ex);
                 }
             case RollbackStmt rb when rb.Savepoint == null:
                 try
@@ -402,45 +409,40 @@ public sealed class SatsaviCommand : IDisposable
                     Connection!.RollbackTransactionDirect();
                     return true;
                 }
-                catch (InvalidOperationException)
+                catch (InvalidOperationException ex)
                 {
-                    throw new SatsaviException("cannot rollback - no transaction is active");
+                    throw TransactionControlError("cannot rollback - no transaction is active", ex);
                 }
             default:
                 return false;
         }
     }
 
-    private static bool IsDdlStatement(string sql)
+    private static SatsaviException TransactionControlError(string message, InvalidOperationException cause)
+        => new(message, (int)ResultCode.Error, (int)ResultCode.Error, cause);
+
+    private static void RefreshSnapshot(SatsaviConnection connection)
     {
-        if (string.IsNullOrWhiteSpace(sql)) return false;
-        var trimmed = sql.AsSpan().Trim();
-        if (trimmed.Length < 6) return false;
-        return trimmed.StartsWith("CREATE", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("DROP", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("ALTER", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("PRAGMA", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("ANALYZE", StringComparison.OrdinalIgnoreCase);
+        ResultCode rc = connection.RefreshReadSnapshot(out _);
+        if (rc != ResultCode.OK)
+            throw new SatsaviException($"cannot refresh database snapshot: {rc}", rc);
     }
 
-    private static bool IsDmlStatement(string sql)
-    {
-        if (string.IsNullOrWhiteSpace(sql)) return false;
-        var trimmed = sql.AsSpan().Trim();
-        if (trimmed.Length < 6) return false;
-        return trimmed.StartsWith("INSERT", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("UPDATE", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase);
-    }
+    private StatementTraits Traits
+        => _traits != StatementTraits.None ? _traits : _traits = StatementClassifier.Classify(_commandText);
 
-    private bool RequiresWriterOwnership()
-    {
-        if (_isDmlStatement) return true;
-        var trimmed = _commandText.AsSpan().TrimStart();
-        return trimmed.StartsWith("CREATE", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("DROP", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("ALTER", StringComparison.OrdinalIgnoreCase);
-    }
+    private bool AffectsPlans => (Traits & StatementTraits.PlanAffecting) != 0;
+
+    private bool WritesData => (Traits & StatementTraits.DataWrite) != 0;
+
+    private bool HasParameters => _parameters is { Count: > 0 };
+
+    private bool IsPragma => (Traits & StatementTraits.Pragma) != 0;
+
+    private bool IsMultiStatement => (Traits & StatementTraits.MultiStatement) != 0;
+
+
+    private bool RequiresWriterOwnership() => StatementClassifier.RequiresWriter(Traits);
 
     private void InvalidateCachesAfterExecution(bool planAffecting, bool dataAffecting,
         SatsaviConnection? executionConnection = null)
@@ -453,7 +455,6 @@ public sealed class SatsaviCommand : IDisposable
             var connection = executionConnection ?? Connection;
             connection?.NoteDataChange();
             connection?.InvalidateFtsCaches();
-            QueryResultCache.Invalidate();
         }
 
         if (planAffecting)
@@ -463,18 +464,10 @@ public sealed class SatsaviCommand : IDisposable
             // next statement does not discard and reload that same schema.
             var connection = executionConnection ?? Connection;
             connection?.ObserveOwnSchemaCookie();
-            GlobalConfig.Instance.QueryPlanCache.Clear();
             connection?.ClearQueryPlanCache();
             connection?.InvalidateSchemaKey();
         }
     }
-
-    private static bool IsSchemaChangingStatement(Statement stmt) =>
-        stmt is CreateTableStmt or DropTableStmt or CreateIndexStmt or DropIndexStmt or
-            CreateTriggerStmt or DropTriggerStmt or AlterTableStmt or PragmaStmt or AnalyzeStmt;
-
-    private static bool IsMutationStatement(Statement stmt) =>
-        stmt is InsertStmt or UpdateStmt or DeleteStmt;
 
     /// <summary>
     /// Executes the command and returns the first column of the first row, or
@@ -485,13 +478,12 @@ public sealed class SatsaviCommand : IDisposable
         ThrowIfDisposed();
         EnsureConnection();
         var connection = Connection!;
-        if (!BypassOperationLease) connection.EnterOperation();
+        int lease = BypassOperationLease ? 0 : connection.EnterOperation();
         IDisposable? writerGate = null;
         try
         {
             if (!BypassOperationLease && RequiresWriterOwnership())
                 writerGate = connection.EnterWriterGate(
-                    retainForConnection: !_isDmlStatement,
                     attachSharedStorage: true);
             EnsureCompiled();
             BindParameters(_compiled!);
@@ -500,7 +492,7 @@ public sealed class SatsaviCommand : IDisposable
             if (result == StepResult.Row)
             {
                 value = _compiled.ColumnValue(0);
-                if (_isDmlStatement)
+                if (WritesData)
                 {
                     do
                     {
@@ -518,29 +510,97 @@ public sealed class SatsaviCommand : IDisposable
                     errMsg ?? "Error executing statement.", errorCode, extendedErrorCode);
 
             InvalidateCachesAfterExecution(
-                _isDdlStatement, _isDmlStatement, connection);
+                AffectsPlans, WritesData, connection);
             return value;
         }
         finally
         {
             writerGate?.Dispose();
-            if (!BypassOperationLease) connection.ExitOperation();
+            connection.ExitOperation(lease);
         }
     }
 
     private void BindParameters(SatsaviStatement stmt)
     {
-        int positional = 1;
-        var list = Parameters.InternalList;
+        ParameterSlotMap slots = _slotMap ??= ParameterSlotMap.Build(_commandText);
+        List<SatsaviParameter> list = _parameters?.InternalList ?? s_noParameters;
+        int slotCount = slots.SlotCount;
+        if (slotCount == 0)
+        {
+            BindExplicitSlots(stmt, list);
+            return;
+        }
+
+        Span<bool> bound = slotCount <= 256 ? stackalloc bool[slotCount] : new bool[slotCount];
+        bool hasPositional = false;
         for (int i = 0; i < list.Count; i++)
         {
-            var p = list[i];
-            int idx = p.ParameterIndex > 0 ? p.ParameterIndex : positional++;
-            if (p.HasTypedValue)
-                BindTypedValue(stmt, idx, p);
-            else
-                BindValue(stmt, idx, p.Value);
+            SatsaviParameter p = list[i];
+            int idx = ResolveSlot(slots, p);
+            if (idx == ParameterSlotMap.AmbiguousSlot)
+                SatsaviApiGuard.ThrowAmbiguousParameterName(p.ParameterName);
+            if (idx <= 0)
+            {
+                hasPositional = true;
+                continue;
+            }
+            BindParameter(stmt, idx, p);
+            if (idx <= slotCount)
+                bound[idx - 1] = true;
         }
+
+        if (hasPositional)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                SatsaviParameter p = list[i];
+                int idx = ResolveSlot(slots, p);
+                if (idx > 0)
+                    continue;
+                int slot = NextPositionalSlot(slots, bound, anonymousOnly: idx < 0);
+                if (slot < 0)
+                    continue;
+                BindParameter(stmt, slot + 1, p);
+                bound[slot] = true;
+            }
+        }
+
+        for (int i = 0; i < slotCount; i++)
+        {
+            if (!bound[i])
+                stmt.BindNull(i + 1);
+        }
+    }
+
+    private static int NextPositionalSlot(ParameterSlotMap slots, Span<bool> bound, bool anonymousOnly)
+    {
+        for (int slot = 0; slot < bound.Length; slot++)
+        {
+            if (!bound[slot] && (!anonymousOnly || !slots.IsNamedSlot(slot + 1)))
+                return slot;
+        }
+        return -1;
+    }
+
+    private static int ResolveSlot(ParameterSlotMap slots, SatsaviParameter p)
+        => p.ParameterIndex > 0 ? p.ParameterIndex : slots.Resolve(p.ParameterName);
+
+    private static void BindExplicitSlots(SatsaviStatement stmt, List<SatsaviParameter> list)
+    {
+        for (int i = 0; i < list.Count; i++)
+        {
+            SatsaviParameter p = list[i];
+            if (p.ParameterIndex > 0)
+                BindParameter(stmt, p.ParameterIndex, p);
+        }
+    }
+
+    private static void BindParameter(SatsaviStatement stmt, int idx, SatsaviParameter p)
+    {
+        if (p.HasTypedValue)
+            BindTypedValue(stmt, idx, p);
+        else
+            BindValue(stmt, idx, p.Value);
     }
 
     private static void BindTypedValue(SatsaviStatement stmt, int idx, SatsaviParameter p)
@@ -584,6 +644,8 @@ public sealed class SatsaviCommand : IDisposable
         ThrowIfDisposed();
         var connection = SatsaviApiGuard.RequireCommandConnection(Connection);
         SatsaviApiGuard.ThrowIfConnectionClosed(connection.IsOpen);
+        if (_transaction != null)
+            SatsaviApiGuard.ValidateCommandTransaction(_transaction, connection);
     }
 
     private void ThrowIfDisposed()
@@ -591,41 +653,21 @@ public sealed class SatsaviCommand : IDisposable
         SatsaviApiGuard.ThrowIfDisposed(_disposed, this);
     }
 
-    internal void ResetForReuse()
+    private void ClearState()
     {
-        _disposed = false;
-    }
-
-    internal bool IsDisposedForPool => _disposed;
-
-    internal void PrepareForPoolStorage()
-    {
-        ClearState(preserveReader: true);
-        _disposed = true;
-    }
-
-    internal void PrepareForPoolDiscard()
-    {
-        ClearState(preserveReader: false);
-        _disposed = true;
-    }
-
-    private void ClearState(bool preserveReader)
-    {
-        ReleaseReader(preserveReader);
+        ReleaseReader();
         ReleaseCompiled();
         _commandText = string.Empty;
-        _isDdlStatement = false;
-        _isDmlStatement = false;
-        _isConnectionLocalPragma = false;
+        _slotMap = null;
+        _traits = StatementTraits.None;
         BypassOperationLease = false;
         _releaseReaderOperationCallback = null;
         _readerWriterGate?.Dispose();
         _readerWriterGate = null;
         _readerConnection = null;
+        _readerLease = 0;
         _connection = null;
         _transaction = null;
-        Parameters.Clear();
     }
 
     private void EnsureCompiled()
@@ -633,7 +675,7 @@ public sealed class SatsaviCommand : IDisposable
         EnsureConnection();
         var snapshotRc = Connection!.RefreshReadSnapshot(out var schemaChanged);
         if (snapshotRc != ResultCode.OK)
-            throw new SatsaviException($"cannot refresh database snapshot: {snapshotRc}");
+            throw new SatsaviException($"cannot refresh database snapshot: {snapshotRc}", snapshotRc);
         if (schemaChanged || _compiledPlanGeneration != Connection.PlanGeneration)
             ReleaseCompiled();
         if (_compiled == null)
@@ -646,29 +688,30 @@ public sealed class SatsaviCommand : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        ClearState(preserveReader: true);
         _disposed = true;
-        SatsaviCommandPool.Return(this);
+        ClearState();
     }
 
-    private void ReleaseReader(bool preserveReader = false)
+    private void ReleaseReader()
     {
         _cachedReader?.Dispose();
-        if (!preserveReader)
-            _cachedReader = null;
     }
 
     private void ReleaseReaderOperation()
     {
         var connection = Interlocked.Exchange(ref _readerConnection, null);
+        if (connection == null)
+            return;
+        int lease = _readerLease;
+        _readerLease = 0;
         try
         {
-            InvalidateCachesAfterExecution(_isDdlStatement, _isDmlStatement);
+            InvalidateCachesAfterExecution(AffectsPlans, WritesData, connection);
         }
         finally
         {
             Interlocked.Exchange(ref _readerWriterGate, null)?.Dispose();
-            connection?.ExitOperation();
+            connection.ExitOperation(lease);
         }
     }
 

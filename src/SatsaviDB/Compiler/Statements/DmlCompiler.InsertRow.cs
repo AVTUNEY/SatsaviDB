@@ -296,8 +296,8 @@ internal static partial class DmlCompiler
                     continue;
 
                 int keyCount = index.Columns.Count;
-                int keyReg = Context.AllocTemp(keyCount + 1);
-                EmitIndexKey(index, _baseReg, keyReg);
+                int notInIndex = EmitSkipUnlessRowInIndex(index, _baseReg, Context, _table, _ins.Table);
+                int keyReg = EmitIndexKeyFromRow(index, _baseReg, _columnCount, _rowidReg, Context, _table, _ins.Table);
                 int conflict = _b.MakeLabel();
                 int next = _b.MakeLabel();
                 int probe = _b.AddOp4Int(Opcode.IdxConflict, InsertIndexCursorBase + i, conflict, keyReg, keyCount);
@@ -328,6 +328,8 @@ internal static partial class DmlCompiler
                         VdbeExecutor.UniqueConstraintMessage(index));
                 }
                 _b.ResolveLabel(next);
+                if (notInIndex >= 0)
+                    _b.JumpHere(notInIndex);
             }
         }
 
@@ -342,35 +344,10 @@ internal static partial class DmlCompiler
             _b.AddOp2(Opcode.Delete, InsertTableCursor, 0);
         }
 
-        private void EmitIndexKey(IndexInfo index, int baseReg, int keyReg)
-        {
-            var keyCtx = new CompileContext(Context) { RowBaseReg = baseReg, RowTable = _table, RowTableName = _ins.Table };
-            for (int k = 0; k < index.Columns.Count; k++)
-            {
-                var expression = k < index.ColumnExprs.Count ? index.ColumnExprs[k] : null;
-                if (expression != null)
-                {
-                    ExprCompiler.Compile(expression, keyReg + k, keyCtx);
-                    continue;
-                }
-                int column = k < index.ColumnIndexes.Count ? index.ColumnIndexes[k] : k;
-                if (column < 0 || column >= _columnCount)
-                    column = 0;
-                _b.AddOp2(Opcode.SCopy, baseReg + column, keyReg + k);
-            }
-        }
-
         private void EmitIndexWrites(Opcode opcode, int baseReg, int rowidReg)
         {
             for (int i = 0; i < Indexes.Count; i++)
-            {
-                var index = Indexes[i];
-                int keyCount = index.Columns.Count;
-                int keyReg = Context.AllocTemp(keyCount + 1);
-                EmitIndexKey(index, baseReg, keyReg);
-                _b.AddOp2(Opcode.SCopy, rowidReg, keyReg + keyCount);
-                _b.AddOp3(opcode, InsertIndexCursorBase + i, keyReg, keyCount);
-            }
+                EmitIndexEntryWrite(opcode, InsertIndexCursorBase + i, Indexes[i], baseReg, _columnCount, rowidReg, Context, _table, _ins.Table);
         }
 
         private void EmitUpsertUpdate(int rowDone)

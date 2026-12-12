@@ -49,7 +49,7 @@ File: `CodeGeneration/PhysicalSelectCompiler.cs`. Order:
 - The code is a chain of `Try*` methods. Each checks a narrow AST shape, and if it matches it emits a complete program (including `Init`, `Transaction`, `ResultRow`, `Halt` and column names) and returns `true`. Callers return immediately.
 - There is no cost comparison between fast paths. Order in the chain decides which one runs. Changing the order changes plans.
 - Shape checks are structural and are repeated per emitter, so the same predicate rules (literal kinds, `Lit_Int` LIMIT, no `WithTies`, no DISTINCT) are re-implemented in many places.
-- Both tiers write the same marker, `Noop` with P4 `"physical-plan compiler"` (`PhysicalPlanCompiler.Marker`, `PhysicalSelectCompiler.CompilerMarker`). `EXPLAIN` output therefore cannot tell which tier or emitter compiled a query; tier-1 programs use fixed cursor numbers 0 (table), 1 (index), 2 (sorter).
+- Tier 1 writes `Noop` with P4 `"physical-plan compiler"` (`PhysicalPlanCompiler.Marker`), tier 2 writes `"general select compiler"` (`PhysicalSelectCompiler.CompilerMarker`), so `EXPLAIN` shows which tier compiled a query (pinned by `Compiler/CompilerTierMarkerTests.cs`); it still does not show which emitter ran. Tier-1 programs use fixed cursor numbers 0 (table), 1 (index), 2 (sorter).
 - Because each fast path re-derives semantics (NULL handling, collation, ordering, LIMIT/OFFSET), it can diverge from the general path. Confirmed divergences are listed under known issues in each sub-doc.
 
 ## Statistics and cardinality inputs
@@ -70,11 +70,10 @@ File: `CodeGeneration/PhysicalSelectCompiler.cs`. Order:
 
 Owned by the Api area (`Api/Connection/SatsaviConnection.Preparation.cs`, `Infrastructure/Caching/QueryPlanCache.cs`); described here only where it touches planning.
 - `Prepare` uses the cache only when `EnableQueryPlanCache`, no trigger pseudo-rows, and the SQL does not start with INSERT/UPDATE/DELETE/REPLACE.
-- Key (`BuildPlanCacheKey`): sorted table names, `stats=<StatisticsVersion>`, `like=<CaseSensitiveLike>`, normalised SQL. SELECT literals stay in the key (only INSERT literal extraction parameterises), so literal-dependent planning decisions (literal LIMIT, IN lists, LIKE prefixes) are safe to cache.
+- Key (`BuildPlanCacheKey`): sorted table names, `stats=<StatisticsVersion>`, `like=<CaseSensitiveLike>`, normalised SQL. Literals stay in the key (write statements bypass the plan cache), so literal-dependent planning decisions (literal LIMIT, IN lists, LIKE prefixes) are safe to cache.
 - What is cached is the compiled `Vdbe` (cloned with `CloneTemplate` on hit), not the plan tree.
 - Invalidation: DDL (`SatsaviCommand`, `planAffecting`), `ANALYZE`, foreign schema-cookie change (`ClearQueryPlanCache` in `SchemaCoordination`), and the `SatsaviResourceLimits` callback (constructed with `ClearQueryPlanCache` in `SatsaviConnection.Lifecycle.cs`). Index creation does not change the table-name part of the key; correctness relies on the DDL clear.
 - Runtime subqueries and CTE bodies compiled through `SubQueryEval` go through `SatsaviConnection.GetOrPrepareSubquery`, which bypasses the plan cache (they are reused per executor frame via `VdbeExecutor.GetOrPrepareStatement`).
-- `GlobalConfig.Instance.QueryPlanCache` is cleared on DDL/ANALYZE but `Prepare` never reads it. Unverified: it appears unused for lookups.
 
 ## Process-wide state in scope
 
@@ -100,7 +99,7 @@ No other static mutable fields, `[ThreadStatic]` or caches exist under `Compiler
 
 ## Tests
 
-- `tests/SatsaviDB.Tests/Compiler/`: `PhysicalPlanCompilerTests.cs` (tier-1 shapes; asserts the shared marker), `SelectPipelineTests.cs`, `CompilerPipelineBoundaryTests.cs`, `PlanInvariantValidatorTests.cs`, `QueryOptimizationTests.cs`, `LogicalPlanBuilderTests.cs`, `CompilerConsistencyTests.cs`.
+- `tests/SatsaviDB.Tests/Compiler/`: `PhysicalPlanCompilerTests.cs` (tier-1 shapes; asserts the tier-1 marker), `SelectPipelineTests.cs`, `CompilerPipelineBoundaryTests.cs`, `PlanInvariantValidatorTests.cs`, `QueryOptimizationTests.cs`, `LogicalPlanBuilderTests.cs`, `CompilerConsistencyTests.cs`.
 - `tests/SatsaviDB.Tests/Sql/`: `SqliteDifferentialTests.cs` and `SqliteSemanticDifferentialTests.cs` (compare against Microsoft.Data.Sqlite), `JoinTests.cs`, `WindowTests.cs`, `SubqueryTests.cs`, `LimitPushdownTests.cs`, `WithTiesTests.cs`, `CompoundSelectTests.cs`, `CoreGapProbeTests.cs`, `AnalyzeCommandTests.cs`.
 - `tests/SatsaviDB.Tests/Execution/`: `QueryPlanCacheTests.cs`, `HashJoinTests.cs`, `SorterAndWindowTests.cs`.
 - `tests/SatsaviDB.Tests/Performance/`: `ConfirmedPerformanceRegressionTests.cs`, `ApiAllocationBaselineTests.cs`, `SorterAndPatternPerformanceTests.cs`.
@@ -114,17 +113,9 @@ No other static mutable fields, `[ThreadStatic]` or caches exist under `Compiler
 ## Known issues (summary)
 
 Each is detailed with evidence in the sub-doc named. All were reproduced against the Release build with a scratch program.
-1. `GROUP BY a, b` with `SELECT a` is rewritten to `SELECT DISTINCT a` and loses rows ([access-paths.md](access-paths.md)).
-2. Upper-bound-only index ranges (`n < 20`) return NULL rows ([access-paths.md](access-paths.md)).
-3. `count(*) ... WHERE n = NULL` with an index on `n` counts NULL rows ([aggregation.md](aggregation.md)).
-4. Tier 1 drops `ORDER BY` for IN-list and LIKE-prefix index scans ([sorting.md](sorting.md)).
-5. IN-list index scans return duplicates for repeated values ([access-paths.md](access-paths.md)).
-6. Partial indexes are used for full-table ordering, DISTINCT and streaming GROUP BY ([sorting.md](sorting.md), [aggregation.md](aggregation.md)).
-7. Index seeks and index order ignore column collation ([access-paths.md](access-paths.md)).
-8. RIGHT JOIN rewriting breaks `SELECT *` and multi-table chains ([joins.md](joins.md)).
-9. Window functions: only the first window spec is used, and unordered frames compute running values ([windows.md](windows.md)).
-10. `SELECT DISTINCT ... OFFSET n` applies OFFSET before de-duplication ([code-generation.md](code-generation.md)).
-11. With `case_sensitive_like` on, `LIKE 'ab%'` is rewritten to `>= 'ab' AND < 'ab~'` and loses rows ([access-paths.md](access-paths.md)).
-12. Hash joins treat `1` and `1.0` as different keys ([joins.md](joins.md)).
-13. Recursive-CTE counter fast paths ignore LIMIT and overflow silently; a FROM alias equal to a CTE name is bound to the CTE ([sources-and-ctes.md](sources-and-ctes.md)).
-14. Dead code: `QueryJoinPlanner`, `HashJoinBuilder`, `ExternalSorter`, `TryCompileSimpleNestedLoopJoin`, `ClauseOptimizer.IsSimpleCountStar/CanUseTopKHeap` ([joins.md](joins.md), [sorting.md](sorting.md)).
+1. A RIGHT JOIN after another join fails instead of being rewritten; LEFT JOIN followed by another join returns wrong rows ([joins.md](joins.md)).
+2. Window functions with different specs in one SELECT are rejected; window SUM over only NULLs returns 0 ([windows.md](windows.md)).
+3. Recursive-CTE counter overflow wraps; a FROM alias equal to a CTE name is bound to the CTE ([sources-and-ctes.md](sources-and-ctes.md)).
+4. `SELECT count(*) FROM (SELECT DISTINCT a FROM g)` ignores the inner DISTINCT, and `count(*)` over a grouped subquery returns one row per group; `SELECT * FROM (SELECT ... AS alias ...) x` expands the base table's columns (derived-table flattening, [sources-and-ctes.md](sources-and-ctes.md)).
+5. DISTINCT and GROUP BY keep `12` and `12.0` apart (record-based de-duplication); integer `+` wraps on overflow (expression evaluation, not planning).
+6. `EXISTS (SELECT 1 FROM t WHERE t.id > 5)` inside a query over `t` binds `t.id` to the outer row.

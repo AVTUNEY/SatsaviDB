@@ -122,16 +122,19 @@ internal static partial class PhysicalPlanCompiler
             if (accessPath.Type == QueryPlan.PlanType.IndexEquality)
             {
                 CompileIndexEqualityKey(accessPath, keyReg, ctx);
+                EmitJumpIfAnyNull(keyReg, keyCols, exitLabel);
                 Builder.AddOp4Int(Opcode.SeekGE, indexCursor, exitLabel, keyReg, keyCols);
             }
             else if (accessPath.Type == QueryPlan.PlanType.IndexIsNull)
             {
                 CompileIndexEqualityKey(accessPath, keyReg, ctx);
+                EmitJumpIfAnyNull(keyReg, prefixKeyCols, exitLabel);
                 Builder.AddOp2(Opcode.Rewind, indexCursor, exitLabel);
             }
             else if (accessPath.LowerBound != null)
             {
                 CompileIndexPrefix(accessPath, keyReg, ctx);
+                EmitJumpIfAnyNull(keyReg, prefixKeyCols, exitLabel);
                 ExprCompiler.Compile(accessPath.LowerBound.Value.ValueExpr, keyReg + prefixKeyCols, ctx);
                 var seekOp = accessPath.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
                 Builder.AddOp4Int(seekOp, indexCursor, exitLabel, keyReg, keyCols);
@@ -139,6 +142,7 @@ internal static partial class PhysicalPlanCompiler
             else if (prefixKeyCols > 0)
             {
                 CompileIndexPrefix(accessPath, keyReg, ctx);
+                EmitJumpIfAnyNull(keyReg, prefixKeyCols, exitLabel);
                 Builder.AddOp4Int(Opcode.SeekGE, indexCursor, exitLabel, keyReg, prefixKeyCols);
             }
             else
@@ -159,6 +163,22 @@ internal static partial class PhysicalPlanCompiler
             return true;
         }
 
+        private static bool ColumnHoldsOnlyIntegers(TableInfo table, ColumnInfo column)
+        {
+            if (QueryPlanningHelpers.IsIntegerPrimaryKey(column) && !table.WithoutRowid)
+                return true;
+
+            return table.IsStrict &&
+                   (string.Equals(column.TypeName, "INTEGER", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(column.TypeName, "INT", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private void EmitJumpIfAnyNull(int firstReg, int count, int label)
+        {
+            for (int i = 0; i < count; i++)
+                Builder.AddOp2(Opcode.IsNull, firstReg + i, label);
+        }
+
         private static bool TryBuildInt64CountSpec(
             Select select,
             TableInfo table,
@@ -171,7 +191,7 @@ internal static partial class PhysicalPlanCompiler
 
             var term = terms[0];
             var column = table.FindColumn(term.ColName);
-            if (column == null)
+            if (column == null || !ColumnHoldsOnlyIntegers(table, column))
                 return false;
 
             string op = term.Reversed ? QueryPlanningHelpers.FlipOp(term.Op) : term.Op;

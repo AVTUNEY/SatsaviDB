@@ -51,8 +51,7 @@ internal static partial class BuiltinFunctions
     private static void Iif(SatsaviContext ctx, Mem[] args)
     {
         bool cond = !IsNull(args[0]) &&
-            ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? args[0].I != 0 :
-             (args[0].Flags & MemFlags.Real) != 0 ? args[0].R != 0.0 : (Str(args[0]) != "0"));
+            ((args[0].Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? args[0].I != 0 : Dbl(args[0]) != 0.0);
         ShallowCopyMem(cond ? args[1] : args[2], ref ctx.Result);
     }
 
@@ -69,7 +68,7 @@ internal static partial class BuiltinFunctions
         {
             if (IsNull(args[i])) { ctx.SetNull(); return; }
             int cmp = MemCompare(args[i], args[best]);
-            if (pickGreater ? cmp > 0 : cmp < 0)
+            if (pickGreater ? cmp > 0 : cmp <= 0)
                 best = i;
         }
         ShallowCopyMem(args[best], ref ctx.Result);
@@ -131,78 +130,12 @@ internal static partial class BuiltinFunctions
     private static void Format(SatsaviContext ctx, Mem[] args)
     {
         if (ctx.ArgCount == 0 || IsNull(args[0])) { ctx.SetNull(); return; }
-        string fmt = Str(args[0]) ?? "";
-        try
-        {
-            ctx.SetText(SatsaviPrintf(fmt, args, ctx.ArgCount, 1));
-        }
-        catch (FormatException) { ctx.SetNull(); }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsFormatChar(char c) => c is '+' or '-' or '.' or ' ' or (>= '0' and <= '9');
-
-    private static string SatsaviPrintf(string fmt, Mem[] args, int argCount, int firstArg)
-    {
-        var sb = _utilitySb ??= new StringBuilder(256);
-        sb.Clear();
-        Span<char> fmtSpec = stackalloc char[4];
-        Span<char> dblBuf  = stackalloc char[64];
-        int ai = firstArg;
-        for (int i = 0; i < fmt.Length; i++)
-        {
-            if (fmt[i] != '%') { sb.Append(fmt[i]); continue; }
-            i++;
-            if (i >= fmt.Length) break;
-
-            int specStart = i;
-            while (i < fmt.Length && IsFormatChar(fmt[i])) i++;
-            if (i >= fmt.Length) break;
-            char conv = fmt[i];
-            Mem a = ai < argCount ? args[ai] : new Mem();
-            switch (conv)
-            {
-                case '%': sb.Append('%'); break;
-                case 'd': case 'i': ai++; sb.Append(Int64(a)); break;
-                case 'f':
-                    ai++;
-                    int prec = 6;
-                    int dotIdx = fmt.IndexOf('.', specStart, i - specStart);
-                    if (dotIdx >= 0 && int.TryParse(fmt.AsSpan(dotIdx + 1, i - dotIdx - 1), out int p2)) prec = p2;
-                    fmtSpec[0] = 'F';
-                    prec.TryFormat(fmtSpec[1..], out int specLen, null, CultureInfo.InvariantCulture);
-                    Dbl(a).TryFormat(dblBuf, out int dblLen, fmtSpec[..(1 + specLen)], CultureInfo.InvariantCulture);
-                    sb.Append(dblBuf[..dblLen]);
-                    break;
-                case 'g':
-                case 'e':
-                    ai++;
-                    Dbl(a).TryFormat(dblBuf, out int gLen, "G", CultureInfo.InvariantCulture);
-                    sb.Append(dblBuf[..gLen]);
-                    break;
-                case 's': ai++; sb.Append(Str(a) ?? ""); break;
-                case 'q':
-                    ai++;
-                    string sq = Str(a) ?? "";
-                    sb.Append('\'');
-                    foreach (char qc in sq) { if (qc == '\'') sb.Append("''"); else sb.Append(qc); }
-                    sb.Append('\'');
-                    break;
-                case 'Q':
-                    ai++;
-                    if (IsNull(a)) sb.Append("NULL");
-                    else
-                    {
-                        string sq2 = Str(a) ?? "";
-                        sb.Append('\'');
-                        foreach (char qc in sq2) { if (qc == '\'') sb.Append("''"); else sb.Append(qc); }
-                        sb.Append('\'');
-                    }
-                    break;
-                default: sb.Append('%'); sb.Append(conv); break;
-            }
-        }
-        return sb.ToString();
+        ReadOnlySpan<byte> format = TextOrBlobBytes(args[0]);
+        int nul = format.IndexOf((byte)0);
+        if (nul >= 0) format = format.Slice(0, nul);
+        byte[]? text = SqlPrintf.Format(format, args, 1, ctx.ArgCount);
+        if (text == null) ctx.SetNull();
+        else ctx.SetText(Encoding.UTF8.GetString(text));
     }
 
     private static void Unistr(SatsaviContext ctx, Mem[] args)
@@ -254,39 +187,22 @@ internal static partial class BuiltinFunctions
     private static void UnistrQuote(SatsaviContext ctx, Mem[] args)
     {
         if (ctx.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0) { ctx.SetText("NULL"); return; }
-        string? s = StrVal(args[0]);
-        if (s == null) { ctx.SetNull(); return; }
+        if ((args[0].Flags & MemFlags.Str) == 0) { Quote(ctx, args); return; }
+        string s = StrVal(args[0]) ?? "";
+        bool hasControl = false;
+        foreach (char c in s)
+            hasControl |= c < 0x20;
         var sb = _utilitySb ??= new StringBuilder(256);
         sb.Clear();
-        sb.Append('\'');
-        foreach (var c in s)
+        sb.Append(hasControl ? "unistr('" : "'");
+        foreach (char c in s)
         {
-            if (c == '\'') { sb.Append("''"); }
-            else if (c < 0x80) { sb.Append(c); }
-            else if (c <= 0xFFFF)
-            {
-                int v = (int)c;
-                sb.Append('\\'); sb.Append('u');
-                sb.Append(HexDigit((v >> 12) & 0xF));
-                sb.Append(HexDigit((v >> 8) & 0xF));
-                sb.Append(HexDigit((v >> 4) & 0xF));
-                sb.Append(HexDigit(v & 0xF));
-            }
-            else
-            {
-                int v = (int)c;
-                sb.Append('\\'); sb.Append('U');
-                sb.Append(HexDigit((v >> 28) & 0xF));
-                sb.Append(HexDigit((v >> 24) & 0xF));
-                sb.Append(HexDigit((v >> 20) & 0xF));
-                sb.Append(HexDigit((v >> 16) & 0xF));
-                sb.Append(HexDigit((v >> 12) & 0xF));
-                sb.Append(HexDigit((v >> 8) & 0xF));
-                sb.Append(HexDigit((v >> 4) & 0xF));
-                sb.Append(HexDigit(v & 0xF));
-            }
+            if (c == '\'') sb.Append("''");
+            else if (hasControl && c == '\\') sb.Append("\\\\");
+            else if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+            else sb.Append(c);
         }
-        sb.Append('\'');
+        sb.Append(hasControl ? "')" : "'");
         ctx.SetText(sb.ToString());
     }
 

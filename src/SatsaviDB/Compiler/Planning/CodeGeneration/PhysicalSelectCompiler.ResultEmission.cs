@@ -37,17 +37,21 @@ internal static partial class PhysicalSelectCompiler
             {
                 if (limitReg >= 0)
                     b.AddOp2(Opcode.IfNot, limitReg, skipTarget);
+                int offsetSkipLabel = 0;
                 if (offsetReg >= 0)
                 {
                     int dontSkip = b.MakeLabel();
+                    offsetSkipLabel = b.MakeLabel();
                     b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
                     b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                    b.AddOp2(Opcode.Goto, 0, skipTarget);
+                    b.AddOp2(Opcode.Goto, 0, offsetSkipLabel);
                     b.ResolveLabel(dontSkip);
                 }
                 b.AddOp2(Opcode.ResultRow, resultBase, nCols);
                 if (limitReg >= 0)
                     b.AddOp2(Opcode.DecrJumpZero, limitReg, skipTarget);
+                if (offsetReg >= 0)
+                    b.ResolveLabel(offsetSkipLabel);
             }
         }
 
@@ -123,16 +127,16 @@ internal static partial class PhysicalSelectCompiler
                 if (ctx.Tables.Count == 0)
                     result.Add(rc);
             }
-            else if (rc.TableStar != null)
+            else if ((rc.TableStar ?? (rc.Expression?.Kind == ExprKind.Star ? rc.Expression.TableName : null)) is { } tableStar)
             {
                 var entry = ctx.Tables.Find(t =>
-                    string.Equals(t.Alias, rc.TableStar, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(t.Table.Name, rc.TableStar, StringComparison.OrdinalIgnoreCase));
+                    string.Equals(t.Alias, tableStar, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(t.Table.Name, tableStar, StringComparison.OrdinalIgnoreCase));
                 if (entry != default)
                     foreach (var col in entry.Table.Columns)
                         result.Add(new ResultColumn
                         {
-                            Expression = new Expr { Kind = ExprKind.Column, TableName = rc.TableStar, Name = col.Name },
+                            Expression = new Expr { Kind = ExprKind.Column, TableName = tableStar, Name = col.Name },
                             Alias = col.Name,
                         });
                 else

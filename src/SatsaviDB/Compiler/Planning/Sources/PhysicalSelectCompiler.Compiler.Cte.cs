@@ -313,7 +313,9 @@ internal static partial class PhysicalSelectCompiler
             seedSelect.Where != null ||
             recursive.Columns.Count != 1 ||
             recursive.From.Count != 1 ||
-            !string.Equals(recursive.From[0].TableName, cte.Name, StringComparison.OrdinalIgnoreCase))
+            !string.Equals(recursive.From[0].TableName, cte.Name, StringComparison.OrdinalIgnoreCase) ||
+            recursive.Limit != null || recursive.Offset != null || recursive.OrderBy != null ||
+            seedSelect.Limit != null || seedSelect.Offset != null || seedSelect.OrderBy != null)
         {
             return false;
         }
@@ -495,6 +497,13 @@ internal static partial class PhysicalSelectCompiler
 
         int cteRowidReg = ctx.AllocTemp();
         b.AddOp2(Opcode.Integer, 0, cteRowidReg);
+        int rowLimitReg = -1;
+        if (recSel.Limit is { Kind: ExprKind.Lit_Int, IntVal: >= 0 } rowLimit)
+        {
+            rowLimitReg = ctx.AllocTemp();
+            EmitRecursiveCounterInteger(b, rowLimitReg, rowLimit.IntVal);
+        }
+        int loopEnd = b.MakeLabel();
 
         var seedEndLabels = new List<int>();
         var seedLoopTops = new List<int>();
@@ -519,6 +528,8 @@ internal static partial class PhysicalSelectCompiler
             ExprCompiler.Compile(seedCols[i].Expression!, seedBase + i, seedCtx);
 
         int seedRecReg = seedCtx.AllocTemp();
+        if (rowLimitReg >= 0)
+            b.AddOp3(Opcode.Ge, cteRowidReg, seedSkipL, rowLimitReg);
         b.AddOp2(Opcode.AddImm, cteRowidReg, 1);
         b.AddOp3(Opcode.MakeRecord, seedBase, Math.Max(nCteCols, 1), seedRecReg);
         b.AddOp3(Opcode.Insert, cteCursor, seedRecReg, cteRowidReg);
@@ -536,7 +547,6 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp2(Opcode.SCopy, cteRowidReg, frontierEndReg);
 
         int loopTop = b.MakeLabel();
-        int loopEnd = b.MakeLabel();
         b.ResolveLabel(loopTop);
         int loopTopPc = b.Vdbe.NOp;
 
@@ -644,6 +654,8 @@ internal static partial class PhysicalSelectCompiler
             ExprCompiler.Compile(recCols[i].Expression!, recBase + i, recCtx);
 
         int recRecReg = recCtx.AllocTemp();
+        if (rowLimitReg >= 0)
+            b.AddOp3(Opcode.Ge, cteRowidReg, loopEnd, rowLimitReg);
         b.AddOp2(Opcode.AddImm, cteRowidReg, 1);
         b.AddOp3(Opcode.MakeRecord, recBase, Math.Max(nCteCols, 1), recRecReg);
         b.AddOp3(Opcode.Insert, cteCursor, recRecReg, cteRowidReg);
