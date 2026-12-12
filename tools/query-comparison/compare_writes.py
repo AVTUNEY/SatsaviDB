@@ -143,7 +143,7 @@ class Generator:
                         f"{self.pick('', f' OR {row}.{self.pick(*table.columns)} IN (1, 2, {self.value()})')};")
         if self.chance(.15):
             other = self.pick(*self.tables)
-            self.undefined |= other is table and (timing == "BEFORE" or table.name == "w")
+            self.undefined |= other is table
             body.append(f"DELETE FROM {other.name} WHERE {self.pick(*other.columns)} = {row}.{self.pick(*table.columns)} AND {self.condition(other, 2)};")
         if self.chance(.12):
             self.undefined |= table.name == "w"
