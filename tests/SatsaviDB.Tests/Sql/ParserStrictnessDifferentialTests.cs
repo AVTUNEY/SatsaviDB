@@ -29,7 +29,7 @@ public sealed class ParserStrictnessDifferentialTests : IDisposable
         Assert.Contains("syntax error", sqliteMessage, StringComparison.Ordinal);
 
         var error = Assert.Throws<SatsaviException>(() => DbHelper.Query(_db.Satsavi, sql));
-        Assert.Contains($"near \"{nearToken}\": syntax error", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains($"near \"{nearToken}\": syntax error", error.Message, StringComparison.Ordinal);
         Assert.Equal(ResultCode.Error, error.ResultCode);
         _db.AssertSameRows("SELECT count(*) FROM n");
     }

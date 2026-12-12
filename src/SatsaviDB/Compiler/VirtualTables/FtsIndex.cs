@@ -1,3 +1,5 @@
+using SatsaviDB.Infrastructure.Common;
+
 namespace SatsaviDB.Compiler;
 
 internal readonly record struct FtsPhraseInstance(int Phrase, int Column, int Token, int Length);
@@ -9,7 +11,7 @@ internal class FtsIndex
     public List<string> ContentColumns = new();
     public string? ContentTable;
     public Dictionary<string, SortedSet<long>> Inverted =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(SqlIdentifier.Comparer);
     public Dictionary<long, string[]> Docs = new();
     private readonly Dictionary<long, string[][]> _docTokens = new();
     private readonly Dictionary<long, Dictionary<string, int>> _docTermFrequencies = new();
@@ -21,7 +23,7 @@ internal class FtsIndex
     private List<(string term, long doc, long cnt)>? _sortedVocabCache;
     private int _vocabCacheVersion = -1;
     private readonly Dictionary<string, string[]> _matchingTokenCache =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(SqlIdentifier.Comparer);
     private int _matchingTokenCacheVersion = -1;
 
     public List<(string term, long doc, long cnt)> GetSortedVocab()
@@ -44,7 +46,7 @@ internal class FtsIndex
         Docs[rowid] = vals;
         if (rowid > MaxRowid) MaxRowid = rowid;
         var tokenizedCols = new string[vals.Length][];
-        var termFrequencies = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var termFrequencies = new Dictionary<string, int>(SqlIdentifier.Comparer);
         int tokCount = 0;
         for (int i = 0; i < vals.Length; i++)
         {
@@ -154,7 +156,7 @@ internal class FtsIndex
     {
         var result = new List<(int col, int start, int end)>(16);
         if (!Docs.TryGetValue(rowid, out var vals)) return result;
-        var termSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var termSet = new HashSet<string>(SqlIdentifier.Comparer);
         foreach (var qt in queryTerms)
             foreach (var t in MatchingTokens(qt)) termSet.Add(t);
 
@@ -372,7 +374,7 @@ internal class FtsIndex
                 continue;
             foreach (string candidate in tokenizedVals[column])
             {
-                if (string.Equals(candidate, token, StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(candidate, token))
                     return true;
             }
         }
@@ -410,7 +412,7 @@ internal class FtsIndex
                 {
                     bool match = true;
                     for (int j = 0; j < phraseTerms.Count; j++)
-                        if (!string.Equals(tokens[i + j], phraseTerms[j], StringComparison.OrdinalIgnoreCase))
+                        if (!SqlIdentifier.Equals(tokens[i + j], phraseTerms[j]))
                         { match = false; break; }
                     if (match) { result.Add(rowid); goto nextDoc; }
                 }
@@ -459,7 +461,7 @@ internal class FtsIndex
     private QueryNode? ParseOr(List<string> toks, ref int pos)
     {
         var left = ParseAnd(toks, ref pos);
-        while (pos < toks.Count && string.Equals(toks[pos], "OR", StringComparison.OrdinalIgnoreCase))
+        while (pos < toks.Count && SqlIdentifier.Equals(toks[pos], "OR"))
         {
             pos++;
             var right = ParseAnd(toks, ref pos);
@@ -472,7 +474,7 @@ internal class FtsIndex
     {
         var left = ParseExclusion(null, toks, ref pos);
         while (pos < toks.Count &&
-               !string.Equals(toks[pos], "OR", StringComparison.OrdinalIgnoreCase) &&
+               !SqlIdentifier.Equals(toks[pos], "OR") &&
                toks[pos] != ")")
         {
             if (toks[pos] == "-" && !IsColumnFilterAt(toks, pos + 1))
@@ -480,7 +482,7 @@ internal class FtsIndex
                 left = ParseExclusion(left, toks, ref pos);
                 continue;
             }
-            if (string.Equals(toks[pos], "AND", StringComparison.OrdinalIgnoreCase)) pos++;
+            if (SqlIdentifier.Equals(toks[pos], "AND")) pos++;
             var right = ParseNot(toks, ref pos);
             if (right == null) break;
             left = left == null ? right : new QueryNode { Kind = QueryNodeKind.And, Left = left, Right = right };
@@ -499,11 +501,11 @@ internal class FtsIndex
 
     private QueryNode? ParseNot(List<string> toks, ref int pos)
     {
-        if (pos < toks.Count && string.Equals(toks[pos], "NOT", StringComparison.OrdinalIgnoreCase))
+        if (pos < toks.Count && SqlIdentifier.Equals(toks[pos], "NOT"))
             throw new SatsaviException("fts5: syntax error near \"NOT\"");
 
         var left = ParseAtom(toks, ref pos);
-        while (pos < toks.Count && string.Equals(toks[pos], "NOT", StringComparison.OrdinalIgnoreCase))
+        while (pos < toks.Count && SqlIdentifier.Equals(toks[pos], "NOT"))
         {
             pos++;
             var right = ParseAtom(toks, ref pos);
@@ -581,7 +583,7 @@ internal class FtsIndex
         var named = new HashSet<int>();
         foreach (string name in names)
         {
-            int index = ContentColumns.FindIndex(column => string.Equals(column, name, StringComparison.OrdinalIgnoreCase));
+            int index = ContentColumns.FindIndex(column => SqlIdentifier.Equals(column, name));
             if (index < 0)
                 throw new SatsaviException($"no such column: {name}");
             named.Add(index + 1);

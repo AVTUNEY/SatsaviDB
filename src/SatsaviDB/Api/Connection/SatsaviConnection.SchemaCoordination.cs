@@ -1,6 +1,7 @@
 using SatsaviDB.Compiler;
 using SatsaviDB.Storage;
 using SatsaviDB.Infrastructure.Statistics;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB;
 
@@ -155,7 +156,7 @@ public sealed partial class SatsaviConnection
         var memoryOnlyTables = new List<TableInfo>();
         foreach (var table in Schema.AllTables())
         {
-            if (table.IsRTree && string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase))
+            if (table.IsRTree && SqlIdentifier.Equals(table.Schema, "main"))
                 memoryOnlyTables.Add(table);
         }
 
@@ -263,10 +264,8 @@ public sealed partial class SatsaviConnection
         foreach (var table in Schema.Tables)
         {
             if (!DatabaseSchema.IsMainSchema(table.Schema) || table.Statistics == null ||
-                string.Equals(table.Name, SchemaTableNames.Master,
-                    StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(table.Name, SchemaTableNames.StatTable1,
-                    StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(table.Name, SchemaTableNames.Master) ||
+                SqlIdentifier.Equals(table.Name, SchemaTableNames.StatTable1))
                 continue;
             records.Add(("table:" + table.Name, table.Statistics.RowCount, string.Empty));
         }

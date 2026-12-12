@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -36,10 +37,10 @@ internal static class AccessPathPlanner
             WhereTerm? ubTerm = null;
             foreach (var t in terms)
             {
-                if (!string.Equals(t.ColName, pkCol.Name, StringComparison.OrdinalIgnoreCase))
+                if (!SqlIdentifier.Equals(t.ColName, pkCol.Name))
                     continue;
                 if (!string.IsNullOrEmpty(t.TableAlias) &&
-                    !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+                    !SqlIdentifier.Equals(t.TableAlias, alias))
                     continue;
 
                 if (t.Op == "=") { eqTerm = t; break; }
@@ -148,7 +149,7 @@ internal static class AccessPathPlanner
         string? firstCollation = idx.UsesCollatedOrder ? idx.KeyCollation(0) : null;
         if (isExprIdx && firstCollation != null)
             return false;
-        string firstExprSql = isExprIdx ? StatementSerializer.ExprToSql(firstExpr).ToLowerInvariant() : "";
+        string firstExprSql = isExprIdx ? SqlIdentifier.ToLowerAscii(StatementSerializer.ExprToSql(firstExpr)) : "";
 
         WhereTerm? eqTerm = null;
         WhereTerm? lbTerm = null;
@@ -160,10 +161,10 @@ internal static class AccessPathPlanner
         foreach (var t in terms)
         {
             bool colMatch = isExprIdx
-                ? t.ExprSql != null && string.Equals(t.ExprSql, firstExprSql, StringComparison.OrdinalIgnoreCase)
-                : string.Equals(t.ColName, firstCol, StringComparison.OrdinalIgnoreCase);
+                ? t.ExprSql != null && SqlIdentifier.Equals(t.ExprSql, firstExprSql)
+                : SqlIdentifier.Equals(t.ColName, firstCol);
 
-            if (!colMatch || (!string.IsNullOrEmpty(t.TableAlias) && !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase)))
+            if (!colMatch || (!string.IsNullOrEmpty(t.TableAlias) && !SqlIdentifier.Equals(t.TableAlias, alias)))
                 continue;
 
             if (t.Op == "=" && eqTerm == null) { eqTerm = t; }
@@ -489,10 +490,10 @@ internal static class AccessPathPlanner
 
             foreach (var t in terms)
             {
-                if (!string.Equals(t.ColName, col, StringComparison.OrdinalIgnoreCase))
+                if (!SqlIdentifier.Equals(t.ColName, col))
                     continue;
                 if (!string.IsNullOrEmpty(t.TableAlias) &&
-                    !string.Equals(t.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+                    !SqlIdentifier.Equals(t.TableAlias, alias))
                     continue;
 
                 if (t.Op == "=" && eqTerm == null) eqTerm = t;

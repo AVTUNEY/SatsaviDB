@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -20,7 +21,7 @@ internal static class FtsMatchTarget
         {
             if (!NamesTable(lhs.TableName, alias, table))
                 return false;
-            if (string.Equals(lhs.Name, table.Name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(lhs.Name, table.Name))
                 return true;
         }
 
@@ -36,7 +37,7 @@ internal static class FtsMatchTarget
         column = null;
         if (expr.Kind != ExprKind.Binary || expr.Args?.Count != 2)
             return false;
-        if (string.Equals(expr.Name, "MATCH", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(expr.Name, "MATCH"))
             return Resolves(expr.Args[0], alias, table, out column);
         return string.Equals(expr.Name, "=", StringComparison.Ordinal) &&
                Resolves(expr.Args[0], alias, table, out column) && column == null;
@@ -78,8 +79,8 @@ internal static class FtsMatchTarget
         => left == null ? right : new() { Kind = ExprKind.Binary, Name = "AND", Args = new List<Expr> { left, right } };
 
     private static bool NamesTable(string name, string? alias, TableInfo table)
-        => string.Equals(name, table.Name, StringComparison.OrdinalIgnoreCase) ||
-           (alias != null && string.Equals(name, alias, StringComparison.OrdinalIgnoreCase));
+        => SqlIdentifier.Equals(name, table.Name) ||
+           (alias != null && SqlIdentifier.Equals(name, alias));
 
     private static Expr Text(string value) => new() { Kind = ExprKind.Lit_String, StrVal = value };
 

@@ -1,8 +1,8 @@
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void EmitRTreeFilterIfNeeded(
@@ -47,7 +47,7 @@ internal static partial class PhysicalSelectCompiler
         {
             string op = term.Op;
             if (op != "<" && op != "<=" && op != ">" && op != ">=" && op != "=") continue;
-            if (term.TableAlias.Length > 0 && !string.Equals(term.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+            if (term.TableAlias.Length > 0 && !SqlIdentifier.Equals(term.TableAlias, alias))
                 continue;
 
             var ve = term.ValueExpr;
@@ -62,7 +62,7 @@ internal static partial class PhysicalSelectCompiler
             }
             if (literal == null) continue;
 
-            int colIdx = ti.Columns.FindIndex(c => string.Equals(c.Name, term.ColName, StringComparison.OrdinalIgnoreCase));
+            int colIdx = ti.Columns.FindIndex(c => SqlIdentifier.Equals(c.Name, term.ColName));
             if (colIdx <= 0) continue;
 
             int dim = (colIdx - 1) / 2;

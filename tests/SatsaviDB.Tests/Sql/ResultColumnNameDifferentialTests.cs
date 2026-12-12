@@ -37,7 +37,7 @@ public sealed class ResultColumnNameDifferentialTests
     [InlineData("SELECT a||'z' FROM t ORDER BY 1")]
     [InlineData("SELECT a, sum(b)*2 FROM r GROUP BY a HAVING sum(b) > 0 ORDER BY 1 LIMIT 5")]
     [InlineData("SELECT group_concat(DISTINCT a), min(b) FROM t")]
-    public void NamesMatchSqliteIgnoringCase(string sql)
+    public void NamesMatchSqlite(string sql)
     {
         using var harness = new SqliteDifferentialHarness();
         harness.ExecBoth(Setup);
@@ -59,6 +59,6 @@ public sealed class ResultColumnNameDifferentialTests
                 actual.Add(reader.GetName(i));
         }
 
-        Assert.Equal(string.Join(" | ", expected), string.Join(" | ", actual), ignoreCase: true);
+        Assert.Equal(string.Join(" | ", expected), string.Join(" | ", actual));
     }
 }

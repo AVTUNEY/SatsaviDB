@@ -169,7 +169,7 @@ public sealed class PartialAndExpressionIndexTests : IDisposable
     public void CreateIndex_UnknownColumn_FailsLikeSqlite()
     {
         var error = Assert.ThrowsAny<SatsaviException>(() => DbHelper.Exec(_pair.Satsavi, "CREATE INDEX bad ON pt(zz)"));
-        Assert.Contains("no such column: zz", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("no such column: zz", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

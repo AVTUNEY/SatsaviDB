@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -7,7 +8,7 @@ internal static partial class PhysicalSelectCompiler
 {
     private static bool IsForwardRowidOrderColumn(string columnName, TableInfo table)
     {
-        if (string.Equals(columnName, "rowid", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(columnName, "rowid"))
             return true;
 
         var column = table.FindColumn(columnName);
@@ -171,7 +172,7 @@ internal static partial class PhysicalSelectCompiler
         foreach (var candidate in schema.IndexesForTable(table))
         {
             if (candidate.HasCollatedKeyColumns) continue;
-            if (string.Equals(candidate.Name, plan.IndexName, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(candidate.Name, plan.IndexName))
                 continue;
             if (candidate.WhereExpr != null)
                 continue;
@@ -226,7 +227,7 @@ internal static partial class PhysicalSelectCompiler
 
     private static bool TermMatchesIndexColumn(WhereTerm term, string indexColumn)
         => term.ExprSql == null &&
-           string.Equals(term.ColName, indexColumn, StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(term.ColName, indexColumn);
 
     private static bool CoveredCacheNeedsRowid(TableInfo table, HashSet<int>? requiredColumns)
     {

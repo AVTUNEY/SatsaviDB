@@ -50,7 +50,8 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
 - AUTOINCREMENT (ADR-0019, `AutoincrementSequence`): when `satsavi_sequence` exists, the statement loads the
   table's `seq` into registers (cursor 95), every `NewRowid` is raised to at least `seq + 1` (when `seq` is already 2^63-1 the row fails with
   `SQLITE_FULL` "database or disk is full", `EmitSequenceExhaustedCheck`, as SQLite does), every stored rowid
-  raises `seq`, and `EmitSequenceStore` writes the row back before `Halt`.
+  raises `seq`, and `EmitSequenceStore` writes the row back before `Halt`. The row is found by the table's
+  catalog name under ASCII case folding, the largest `seq` winning (`AutoincrementSequence.EmitLoad`, schema.md).
 - Conflicts on the rowid (only when it came from a value) and on unique indexes: UPSERT targets covered by
   `ON CONFLICT(...)` (all constraints when no target) go to DO NOTHING or the DO UPDATE block; otherwise
   `OR IGNORE` skips the row, `OR REPLACE` deletes the conflicting row (index entries first, not counted as a

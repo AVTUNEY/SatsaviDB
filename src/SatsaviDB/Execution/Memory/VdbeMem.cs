@@ -7,6 +7,7 @@ using System.Text;
 using SatsaviDB.Functions;
 using SatsaviDB.Infrastructure;
 using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Execution;
 
@@ -343,9 +344,9 @@ internal static class VdbeMem
     {
         if (collation == null)
             return left.SequenceCompareTo(right);
-        if (string.Equals(collation, "NOCASE", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(collation, "NOCASE"))
             return NoCaseCompare(left, right);
-        if (string.Equals(collation, "RTRIM", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(collation, "RTRIM"))
             return left.TrimEnd((byte)' ').SequenceCompareTo(right.TrimEnd((byte)' '));
         return left.SequenceCompareTo(right);
     }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -44,7 +45,7 @@ internal static class IndexUsability
     private static bool IsConjunctImplied(Expr conjunct, IReadOnlyList<WhereTerm> queryTerms, string alias)
     {
         if (conjunct.Kind == ExprKind.Binary &&
-            string.Equals(conjunct.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(conjunct.Name, "AND") &&
             conjunct.Args is { Count: 2 })
         {
             return IsConjunctImplied(conjunct.Args[0], queryTerms, alias) &&
@@ -134,11 +135,11 @@ internal static class IndexUsability
 
     private static bool SameColumn(WhereTerm term, string columnName, string alias)
     {
-        if (!string.Equals(term.ColName, columnName, StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(term.ColName, columnName))
             return false;
 
         return string.IsNullOrEmpty(term.TableAlias) ||
-               string.Equals(term.TableAlias, alias, StringComparison.OrdinalIgnoreCase);
+               SqlIdentifier.Equals(term.TableAlias, alias);
     }
 
     private static bool SameValue(Expr? left, Expr? right)
@@ -177,7 +178,7 @@ internal static class IndexUsability
 
         if (left.Args[0].Kind != ExprKind.Column || right.Args[0].Kind != ExprKind.Column ||
             left.Args[0].Collation != null || right.Args[0].Collation != null ||
-            !string.Equals(left.Args[0].Name, right.Args[0].Name, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(left.Args[0].Name, right.Args[0].Name))
         {
             return false;
         }

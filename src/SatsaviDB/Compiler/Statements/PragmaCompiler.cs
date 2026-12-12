@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 using VdbeType = SatsaviDB.Execution.Vdbe;
 
 namespace SatsaviDB.Compiler;
@@ -12,7 +13,7 @@ internal static class PragmaCompiler
 
     private static void CompilePragma(PragmaStmt pr, VdbeBuilder b, DatabaseSchema schema)
     {
-        string name = pr.Name.ToLowerInvariant();
+        string name = SqlIdentifier.ToLowerAscii(pr.Name);
 
         switch (name)
         {
@@ -909,7 +910,7 @@ internal static class PragmaCompiler
             return "";
         foreach (string standard in StandardColumnTypes)
         {
-            if (string.Equals(typeName, standard, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(typeName, standard))
                 return standard;
         }
 
@@ -935,11 +936,11 @@ internal static class PragmaCompiler
         string text = (value.Kind == ExprKind.Lit_String ? value.StrVal : value.Name) ?? string.Empty;
         if (long.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long number))
             return number != 0;
-        return text.Equals("on", StringComparison.OrdinalIgnoreCase) ||
-               text.Equals("true", StringComparison.OrdinalIgnoreCase) ||
-               text.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
-               text.Equals("full", StringComparison.OrdinalIgnoreCase) ||
-               text.Equals("extra", StringComparison.OrdinalIgnoreCase);
+        return SqlIdentifier.Equals(text, "on") ||
+               SqlIdentifier.Equals(text, "true") ||
+               SqlIdentifier.Equals(text, "yes") ||
+               SqlIdentifier.Equals(text, "full") ||
+               SqlIdentifier.Equals(text, "extra");
     }
 
     private static void EmitDatabaseListRow(VdbeBuilder b, int register, int sequence, string name, string file)

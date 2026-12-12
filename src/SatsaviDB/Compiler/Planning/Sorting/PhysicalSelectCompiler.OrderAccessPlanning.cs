@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -82,10 +83,10 @@ internal static partial class PhysicalSelectCompiler
             for (int ci = 0; ci < cols.Count; ci++)
             {
                 var rc = cols[ci];
-                if (rc.Alias != null && string.Equals(rc.Alias, obExpr.Name, StringComparison.OrdinalIgnoreCase))
+                if (rc.Alias != null && SqlIdentifier.Equals(rc.Alias, obExpr.Name))
                     return ci;
                 if (rc.Expression?.Kind == ExprKind.Column &&
-                    string.Equals(rc.Expression.Name, obExpr.Name, StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(rc.Expression.Name, obExpr.Name))
                     return ci;
             }
         }
@@ -117,7 +118,7 @@ internal static partial class PhysicalSelectCompiler
         var expr = orderBy[0].Expr;
         if (!IsBinaryColumnReference(expr))
             return false;
-        if (!string.Equals(index.Columns[0], expr.Name, StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(index.Columns[0], expr.Name))
             return false;
 
         bool indexDesc = index.Descending.Count > 0 && index.Descending[0];
@@ -153,7 +154,7 @@ internal static partial class PhysicalSelectCompiler
             int indexCol = prefixCount + i;
             if (index.ColumnExprs.Count > indexCol && index.ColumnExprs[indexCol] != null)
                 return false;
-            if (!string.Equals(index.Columns[indexCol], expr.Name, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(index.Columns[indexCol], expr.Name))
                 return false;
 
             bool indexDesc = index.Descending.Count > indexCol && index.Descending[indexCol];
@@ -189,7 +190,7 @@ internal static partial class PhysicalSelectCompiler
         var first = orderBy[0];
         if (first.Desc || !IsBinaryColumnReference(first.Expr))
             return false;
-        if (!string.Equals(first.Expr.Name, index.Columns[0], StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(first.Expr.Name, index.Columns[0]))
             return false;
 
         if (orderBy.Count == 2)
@@ -201,7 +202,7 @@ internal static partial class PhysicalSelectCompiler
             if (second.Desc || second.Expr.Kind != ExprKind.Column || second.Expr.Name == null)
                 return false;
             int secondColIdx = table.ColumnIndex(second.Expr.Name);
-            bool rowidOrder = string.Equals(second.Expr.Name, "rowid", StringComparison.OrdinalIgnoreCase)
+            bool rowidOrder = SqlIdentifier.Equals(second.Expr.Name, "rowid")
                 || (secondColIdx >= 0 && IsIntegerPrimaryKey(table.Columns[secondColIdx]));
             if (!rowidOrder)
                 return false;

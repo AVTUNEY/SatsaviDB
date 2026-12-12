@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -241,7 +242,7 @@ internal static class LogicalPredicatePushdown
     private static void CollectAndConjuncts(BoundExpression expression, List<BoundExpression> predicates)
     {
         if (expression.Kind == BoundExpressionKind.Binary &&
-            string.Equals(expression.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expression.Name, "AND") &&
             expression.Args.Count == 2)
         {
             CollectAndConjuncts(expression.Args[0], predicates);
@@ -389,5 +390,5 @@ internal static class LogicalPredicatePushdown
     private static bool SameColumn(BoundColumn left, BoundColumn right)
         => left.Table.SourceIndex == right.Table.SourceIndex &&
            left.ColumnIndex == right.ColumnIndex &&
-           string.Equals(left.Table.BindingName, right.Table.BindingName, StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(left.Table.BindingName, right.Table.BindingName);
 }

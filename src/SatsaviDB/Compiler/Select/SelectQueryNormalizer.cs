@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -39,7 +40,7 @@ internal static class SelectNormalizer
             foreach (var item in select.From)
             {
                 string? sourceName = item.Alias ?? item.TableName ?? item.FuncName;
-                if (qualifier != null && !string.Equals(sourceName, qualifier, System.StringComparison.OrdinalIgnoreCase))
+                if (qualifier != null && !SqlIdentifier.Equals(sourceName, qualifier))
                     continue;
                 var names = DerivedTableColumns.SourceColumns(item, schema, select.Ctes);
                 if (names == null || sourceName == null)

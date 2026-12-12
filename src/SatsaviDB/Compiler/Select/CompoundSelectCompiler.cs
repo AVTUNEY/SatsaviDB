@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
 using VdbeType = SatsaviDB.Execution.Vdbe;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -1084,7 +1085,7 @@ internal static class CompoundSelectCompiler
             return true;
 
         if (where.Kind == ExprKind.Binary &&
-            string.Equals(where.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(where.Name, "AND") &&
             where.Args?.Count == 2)
         {
             return TryApplyRowidRange(where.Args[0], table, alias, ref plan) &&
@@ -1158,8 +1159,8 @@ internal static class CompoundSelectCompiler
     private static bool IsBranchRowidColumn(Expr expr, TableInfo table, string? alias)
     {
         if (expr.TableName != null &&
-            !string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(expr.TableName, alias) &&
+            !SqlIdentifier.Equals(expr.TableName, table.Name))
         {
             return false;
         }

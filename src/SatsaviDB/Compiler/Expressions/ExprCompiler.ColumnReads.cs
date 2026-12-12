@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -129,7 +130,7 @@ internal static partial class ExprCompiler
 
     private static bool IsStrictAnyColumn(ColumnInfo column)
         => string.IsNullOrWhiteSpace(column.TypeName) ||
-           string.Equals(column.TypeName.Trim(), "ANY", StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(column.TypeName.Trim(), "ANY");
 
     private static Affinity DeclaredTypeAffinity(string? typeName)
     {

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -101,7 +102,7 @@ internal static partial class PhysicalSelectCompiler
         {
             foreach (var column in sel.Columns)
                 if (column.Expression != null &&
-                    string.Equals(column.Alias, term.Name, StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(column.Alias, term.Name))
                     return ExprCompiler.GetOrderByCollation(column.Expression, ctx);
         }
         return ExprCompiler.GetOrderByCollation(term, ctx);

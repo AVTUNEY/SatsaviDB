@@ -75,9 +75,11 @@ exactly like `Parser.ParsePrimary`: `?` next, `?NNN` explicit, a name its slot
 from first use (`Parser._namedVariables`). The two must stay in step.
 `SatsaviCommand.BindParameters` binds explicit/`?NNN`/named parameters first,
 then fills the rest positionally, then binds NULL to every unbound slot so no
-value survives from an earlier execution. Plan-cache keys keep variable-name
-case (`SqlNormalizer.Normalize`); write statements never reach the plan cache,
-so no extracted-literal slot can collide with a user slot.
+value survives from an earlier execution. Plan-cache keys are the SQL text
+exactly as given (`SatsaviConnection.BuildPlanCacheKey`): spelling and
+whitespace change result names, so two spellings never share a plan
+(`Execution/QueryPlanCacheTests.CacheKey_*`). Write statements never reach the
+plan cache, so no extracted-literal slot can collide with a user slot.
 Tests: `Sql/ParameterBindingDifferentialTests.cs` (vs Microsoft.Data.Sqlite and
 raw slot numbering).
 

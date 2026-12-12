@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -225,19 +226,19 @@ internal static partial class PhysicalPlanCompiler
     {
         var expr = column.Expression;
         return expr?.Kind == ExprKind.Function &&
-               string.Equals(expr.Name, "count", System.StringComparison.OrdinalIgnoreCase) &&
+               SqlIdentifier.Equals(expr.Name, "count") &&
                expr.Args is { Count: 1 } &&
                expr.Args[0].Kind == ExprKind.Star;
     }
 
     private static bool IsSupportedPhysicalTableValuedFunction(string name)
-        => string.Equals(name, "json_each", System.StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "json_tree", System.StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "jsonb_each", System.StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "jsonb_tree", System.StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "generate_series", System.StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "pragma_table_info", System.StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "pragma_table_xinfo", System.StringComparison.OrdinalIgnoreCase);
+        => SqlIdentifier.Equals(name, "json_each") ||
+           SqlIdentifier.Equals(name, "json_tree") ||
+           SqlIdentifier.Equals(name, "jsonb_each") ||
+           SqlIdentifier.Equals(name, "jsonb_tree") ||
+           SqlIdentifier.Equals(name, "generate_series") ||
+           SqlIdentifier.Equals(name, "pragma_table_info") ||
+           SqlIdentifier.Equals(name, "pragma_table_xinfo");
 
     private static CompileContext CreateTableValuedFunctionContext(
         VdbeBuilder b,

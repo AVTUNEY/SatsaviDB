@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -36,7 +37,7 @@ internal static partial class PhysicalSelectCompiler
 
         if (select.OrderBy != null)
         {
-            var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var aliases = new HashSet<string>(SqlIdentifier.Comparer);
             foreach (var column in columns)
             {
                 if (column.Alias != null)
@@ -103,7 +104,7 @@ internal static partial class PhysicalSelectCompiler
             foreach (var column in select.Columns)
             {
                 if (column.Expression != null &&
-                    string.Equals(StatementSerializer.ExprToSql(column.Expression), key, StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(StatementSerializer.ExprToSql(column.Expression), key))
                 {
                     matchesResult = true;
                     break;
@@ -139,7 +140,7 @@ internal static partial class PhysicalSelectCompiler
     {
         if (select.WindowDefs is not { Count: > 0 })
             return;
-        var named = new Dictionary<string, WindowSpec>(StringComparer.OrdinalIgnoreCase);
+        var named = new Dictionary<string, WindowSpec>(SqlIdentifier.Comparer);
         foreach (var (name, spec) in select.WindowDefs)
             named[name] = spec;
         foreach (var column in select.Columns)
@@ -163,7 +164,7 @@ internal static partial class PhysicalSelectCompiler
         }
 
         var groups = new List<List<Expr>>();
-        var byKey = new Dictionary<string, List<Expr>>(StringComparer.OrdinalIgnoreCase);
+        var byKey = new Dictionary<string, List<Expr>>(SqlIdentifier.Comparer);
         foreach (var function in functions)
         {
             string key = WindowPartitionAndOrderKey(function.Over!);
@@ -282,7 +283,7 @@ internal static partial class PhysicalSelectCompiler
             foreach (var item in select.From)
             {
                 string? sourceName = item.Alias ?? item.TableName ?? item.FuncName;
-                if (qualifier != null && !string.Equals(sourceName, qualifier, StringComparison.OrdinalIgnoreCase))
+                if (qualifier != null && !SqlIdentifier.Equals(sourceName, qualifier))
                     continue;
                 var names = DerivedTableColumns.SourceColumns(item, schema, select.Ctes);
                 if (names == null || sourceName == null)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -13,7 +14,7 @@ internal sealed class SourceColumnLifter
     private readonly bool[] _lifted;
     private readonly string _prefix;
     private readonly List<List<string>?> _sourceColumns = new();
-    private readonly Dictionary<string, int> _slots = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _slots = new(SqlIdentifier.Comparer);
     private readonly List<Expr> _sources = new();
 
     internal SourceColumnLifter(IReadOnlyList<FromItem> from, DatabaseSchema schema,
@@ -136,8 +137,7 @@ internal sealed class SourceColumnLifter
         {
             var item = _from[i];
             if (expr.TableName != null &&
-                !string.Equals(expr.TableName, item.Alias ?? item.TableName ?? item.FuncName,
-                    StringComparison.OrdinalIgnoreCase))
+                !SqlIdentifier.Equals(expr.TableName, item.Alias ?? item.TableName ?? item.FuncName))
                 continue;
             if (!SourceHasColumn(i, name))
                 continue;
@@ -156,15 +156,15 @@ internal sealed class SourceColumnLifter
         {
             foreach (var column in columns)
             {
-                if (string.Equals(column, name, StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(column, name))
                     return true;
             }
         }
 
         var item = _from[index];
-        bool isRowidName = name.Equals("rowid", StringComparison.OrdinalIgnoreCase) ||
-                           name.Equals("oid", StringComparison.OrdinalIgnoreCase) ||
-                           name.Equals("_rowid_", StringComparison.OrdinalIgnoreCase);
+        bool isRowidName = SqlIdentifier.Equals(name, "rowid") ||
+                           SqlIdentifier.Equals(name, "oid") ||
+                           SqlIdentifier.Equals(name, "_rowid_");
         return isRowidName && item.TableName != null && item.SubSelect == null &&
                _schema.FindTable(item.TableName, item.SchemaName ?? "main") is { IsView: false, WithoutRowid: false };
     }

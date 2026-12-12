@@ -55,8 +55,12 @@ SQL text
   the parser's `ResultCode`, and stores `Statement.OriginalSql`. `Generate`
   calls `SqlStatementCompiler.Compile` and sets `Vdbe.ZSql`.
 - The connection (`SatsaviConnection.CompileStatement`) calls the pipeline
-  with the normalized SQL (`QueryPlanCache.Normalize`, outside this folder)
-  and caches the resulting `Vdbe` in the plan cache.
+  with the SQL as written and caches the resulting `Vdbe` in the plan cache
+  under that exact text (`SatsaviConnection.BuildPlanCacheKey`), because
+  result names keep the statement's spelling and whitespace.
+- Identifiers keep their spelling from the tokenizer to the schema and the
+  result metadata; every comparison of names folds ASCII letters only
+  (`SqlIdentifier`, ADR-0029, see schema.md).
 - `SatsaviCommand.TryExecuteScriptNonQuery` bypasses the pipeline: it calls
   `Parser.ParseAll` and `SqlStatementCompiler.Compile` per statement with no
   string pool.

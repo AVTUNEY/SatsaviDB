@@ -9,8 +9,8 @@ views, subqueries, compound branches, trigger bodies and expression keys.
 `Token.cs`, `Parser.cs`, `Parser.Select.cs`, `Parser.Expressions.cs`,
 `Parser.Dml.cs`, `Parser.Ddl.cs`, `Parser.Meta.cs`) and
 `src/SatsaviDB/Compiler/Ast/`. Namespace `SatsaviDB.Compiler`.
-SQL normalization for the plan cache (`QueryPlanCache.Normalize`) lives in
-`Infrastructure/Caching/QueryPlanCache.cs`, not here.
+The plan cache (`Infrastructure/Caching/QueryPlanCache.cs`) keys on the SQL as
+written; nothing rewrites the text before parsing.
 
 **Depends on / used by.** Uses `StringInterningPool` and
 `SatsaviResourceLimits`. Used by `SqlCompilationPipeline`, `SatsaviCommand`,
@@ -46,8 +46,15 @@ SQL normalization for the plan cache (`QueryPlanCache.Normalize`) lives in
   `ResultCode.TooBig`.
 - Parsers built without limits (view re-parse in Planning) use
   `Parser.s_defaultLimits`, not the connection's limits.
-- Function names are upper-cased (`ParsePrimary`: `name.ToUpperInvariant()`);
-  `SqlCompilerUtilities.AggNames` is case-insensitive.
+- Function names are upper-cased (`ParsePrimary`: `name.ToUpperInvariant()`)
+  and the spelling as written is kept in `FunctionCallExpr.Spelling` (a
+  subclass, so other nodes stay the same size), which only error messages read
+  (`NameResolver.CheckFunctionCall`: "no such function: Nofunc", as SQLite).
+  Copies made by the planner are plain `Expr`s without it. `StatementSerializer`
+  writes the upper-case name, so the round-trip test ignores `Spelling`. `SqlCompilerUtilities.AggNames` folds
+  ASCII case.
+- Identifiers keep the spelling of the source text (quoted ones without the
+  quotes); nothing lower-cases them.
 - `?` gets the next number; `?NNN` sets the counter to at least NNN; named
   variables (`:a`, `@a`, `$a`, `#a`) get a fresh number per occurrence and
   keep `VarName` (binding by name fills all occurrences; observed
@@ -138,7 +145,7 @@ compound's CTEs to a single branch.
 
 ## Process-wide state
 
-- `Tokenizer.Keywords`: static case-insensitive dictionary, read-only.
+- `Tokenizer.Keywords`: static dictionary with ASCII case folding (`SqlIdentifier.Comparer`), read-only.
 - `Parser.s_defaultLimits`: static default limits, private, never mutated.
 - No other statics. Interning state belongs to the caller's pool.
 

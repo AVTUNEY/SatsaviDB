@@ -1,4 +1,5 @@
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -156,8 +157,8 @@ internal static partial class ExprCompiler
     {
         var schema = ctx.Schema;
         if (expr.TableName != null && schema?.TriggerTableInfo != null &&
-            (string.Equals(expr.TableName, "NEW", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(expr.TableName, "OLD", StringComparison.OrdinalIgnoreCase)))
+            (SqlIdentifier.Equals(expr.TableName, "NEW") ||
+             SqlIdentifier.Equals(expr.TableName, "OLD")))
         {
             int index = schema.TriggerTableInfo.ColumnIndex(expr.Name ?? "");
             if (index >= 0)
@@ -166,7 +167,7 @@ internal static partial class ExprCompiler
 
         if (ctx.RowBaseReg >= 0 && ctx.RowTable != null &&
             ((expr.TableName == null && !ctx.RowRequiresQualifier) ||
-             string.Equals(expr.TableName, ctx.RowTableName, StringComparison.OrdinalIgnoreCase)))
+             SqlIdentifier.Equals(expr.TableName, ctx.RowTableName)))
         {
             int index = ctx.RowTable.ColumnIndex(expr.Name ?? "");
             if (index >= 0)
@@ -181,7 +182,7 @@ internal static partial class ExprCompiler
 
     private static bool IsAffinityTransparentFunction(Expr expr)
         => expr.Args is { Count: > 0 } &&
-           (string.Equals(expr.Name, "likely", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(expr.Name, "unlikely", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(expr.Name, "likelihood", StringComparison.OrdinalIgnoreCase));
+           (SqlIdentifier.Equals(expr.Name, "likely") ||
+            SqlIdentifier.Equals(expr.Name, "unlikely") ||
+            SqlIdentifier.Equals(expr.Name, "likelihood"));
 }

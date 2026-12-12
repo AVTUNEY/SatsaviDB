@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -23,9 +24,9 @@ internal static partial class DdlCompiler
             : schema.FindTable(alt.Table, alt.Schema ?? "main");
         if (table == null)
             throw new SatsaviException(alt.Schema == null
-                ? $"No such table: {alt.Table}"
+                ? $"no such table: {alt.Table}"
                 : $"no such table: {alt.Schema}.{alt.Table}", ResultCode.Error);
-        if (string.Equals(table.Name, CatalogWriter.MasterTable, StringComparison.OrdinalIgnoreCase) ||
+        if (SqlIdentifier.Equals(table.Name, CatalogWriter.MasterTable) ||
             AutoincrementSequence.IsSequenceTable(table.Name))
             throw new SatsaviException($"table {table.Name} may not be altered", ResultCode.Error);
         if (table.IsFts5 || table.IsFts5Vocab || table.IsRTree)
@@ -71,7 +72,7 @@ internal static partial class DdlCompiler
         foreach (var (type, name, newName, newTableName, sql) in plan.CatalogUpdates)
             CatalogWriter.UpdateRow(b, 0, type, name, newName, newTableName, sql, table.Schema);
         if (alt.Action == AlterAction.Rename && table.Autoincrement && AutoincrementSequence.Find(schema) is { } sequence)
-            AutoincrementSequence.EmitDeleteOrRename(b, sequence, 3, table.Name, alt.NewTableName!);
+            AutoincrementSequence.EmitDeleteOrRename(b, sequence, 3, CatalogWriter.NameOf(table), alt.NewTableName!);
         CatalogWriter.EmitSchemaCookieIncrement(b, table.Schema);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
@@ -113,7 +114,7 @@ internal static partial class DdlCompiler
         var triggers = new List<(TriggerInfo Current, TriggerInfo Replacement)>();
         foreach (var trigger in TriggersInSchema(schema, table.Schema))
         {
-            bool onTable = string.Equals(trigger.Table, oldName, StringComparison.OrdinalIgnoreCase);
+            bool onTable = SqlIdentifier.Equals(trigger.Table, oldName);
             if (trigger.Sql == null || (!onTable && !SchemaSqlRewriter.ReferencesTable(trigger.Sql, oldName)))
                 continue;
             string sql = SchemaSqlRewriter.RenameTableReferences(trigger.Sql, oldName, newName);
@@ -160,7 +161,7 @@ internal static partial class DdlCompiler
         var column = table.FindColumn(oldColumn)
             ?? throw new SatsaviException($"no such column: \"{oldColumn}\"", ResultCode.Error);
         if (table.FindColumn(newColumn) != null &&
-            !string.Equals(oldColumn, newColumn, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(oldColumn, newColumn))
             throw new SatsaviException($"duplicate column name: {newColumn}", ResultCode.Error);
 
         string tableName = table.Name;
@@ -188,7 +189,7 @@ internal static partial class DdlCompiler
         {
             if (trigger.Sql == null)
                 continue;
-            bool onTable = string.Equals(trigger.Table, tableName, StringComparison.OrdinalIgnoreCase);
+            bool onTable = SqlIdentifier.Equals(trigger.Table, tableName);
             string sql = SchemaSqlRewriter.RenameColumnReferences(trigger.Sql, tableName, column.Name, newColumn, onTable);
             if (sql == trigger.Sql)
                 continue;
@@ -227,7 +228,7 @@ internal static partial class DdlCompiler
                 {
                     for (int i = 0; i < index.Columns.Count; i++)
                     {
-                        if (string.Equals(index.Columns[i], oldName, StringComparison.OrdinalIgnoreCase))
+                        if (SqlIdentifier.Equals(index.Columns[i], oldName))
                             index.Columns[i] = newColumn;
                     }
                 }
@@ -278,7 +279,7 @@ internal static partial class DdlCompiler
             throw new SatsaviException($"cannot drop column \"{dropColName}\": it is part of the PRIMARY KEY");
 
         var referencingIndexes = schema.IndexesForTable(table)
-            .Where(ix => ix.Columns.Any(c => string.Equals(c, dropColName, StringComparison.OrdinalIgnoreCase)) ||
+            .Where(ix => ix.Columns.Any(c => SqlIdentifier.Equals(c, dropColName)) ||
                          (ix.Sql != null && ix.ColumnExprs.Any(e => e != null) &&
                           SchemaSqlRewriter.ContainsName(ix.Sql, dropColName)))
             .ToList();
@@ -288,8 +289,8 @@ internal static partial class DdlCompiler
 
         bool usedInFk = table.ForeignKeys.Any(fk => fk.LocalColIndex == dropIdx) ||
             TablesInSchema(schema, table.Schema).Any(t2 => t2.ForeignKeys.Any(fk2 =>
-                string.Equals(fk2.ParentTable, table.Name, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(fk2.ParentColName, dropColName, StringComparison.OrdinalIgnoreCase)));
+                SqlIdentifier.Equals(fk2.ParentTable, table.Name) &&
+                SqlIdentifier.Equals(fk2.ParentColName, dropColName)));
         if (usedInFk)
             throw new SatsaviException($"cannot drop column \"{dropColName}\": used in a foreign key constraint");
 
@@ -302,7 +303,7 @@ internal static partial class DdlCompiler
 
         foreach (var trigger in TriggersInSchema(schema, table.Schema))
         {
-            bool onTable = string.Equals(trigger.Table, table.Name, StringComparison.OrdinalIgnoreCase);
+            bool onTable = SqlIdentifier.Equals(trigger.Table, table.Name);
             if (trigger.Sql != null && (onTable || SchemaSqlRewriter.ReferencesTable(trigger.Sql, table.Name)) &&
                 SchemaSqlRewriter.ContainsName(trigger.Sql, dropColName))
                 throw new SatsaviException($"error in trigger {trigger.Name}: no such column: {dropColName}", ResultCode.Error);
@@ -359,7 +360,7 @@ internal static partial class DdlCompiler
     private static void PlanDropConstraint(TableInfo table, string? constraintName, DatabaseSchema schema, AlterPlan plan)
     {
         if (constraintName == null ||
-            !table.CheckExprs.Any(e => string.Equals(e.Alias, constraintName, StringComparison.OrdinalIgnoreCase)))
+            !table.CheckExprs.Any(e => SqlIdentifier.Equals(e.Alias, constraintName)))
             throw new SatsaviException($"no such constraint: {constraintName}", ResultCode.Error);
 
         string tableSql = SchemaSqlRewriter.RemoveCheckConstraint(table.Sql!, constraintName);
@@ -490,12 +491,12 @@ internal static partial class DdlCompiler
 
     private static List<TriggerInfo> TriggersInSchema(DatabaseSchema schema, string schemaName)
         => schema.AllTriggers()
-            .Where(trigger => string.Equals(trigger.Schema, schemaName, StringComparison.OrdinalIgnoreCase))
+            .Where(trigger => SqlIdentifier.Equals(trigger.Schema, schemaName))
             .ToList();
 
     private static List<TableInfo> TablesInSchema(DatabaseSchema schema, string schemaName)
         => schema.AllTables()
-            .Where(table => string.Equals(table.Schema, schemaName, StringComparison.OrdinalIgnoreCase))
+            .Where(table => SqlIdentifier.Equals(table.Schema, schemaName))
             .ToList();
 
     internal static void ApplyIndexDefinition(IndexInfo index, CreateIndexStmt definition, TableInfo table)

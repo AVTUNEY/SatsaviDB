@@ -6,6 +6,7 @@ using SatsaviDB.Infrastructure.Caching;
 using SatsaviDB.Infrastructure.Memory;
 using SatsaviDB.Infrastructure.Statistics;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB;
 
@@ -53,7 +54,6 @@ public sealed partial class SatsaviConnection : IDisposable
     private uint _observedSchemaCookie;
     private bool _schemaChangedInTransaction;
     private string? _lastExactSelectSql;
-    private string? _lastExactSelectNormalizedSql;
     private string? _lastExactSelectCacheKey;
     private Vdbe? _lastExactSelectTemplate;
     private int _lastExactSelectSchemaVersion = -1;
@@ -292,10 +292,8 @@ public sealed partial class SatsaviConnection : IDisposable
             if (!DatabaseSchema.IsMainSchema(table.Schema) ||
                 table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree ||
                 table.IsFts5Vocab ||
-                string.Equals(table.Name, SchemaTableNames.Master,
-                    StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(table.Name, SchemaTableNames.StatTable1,
-                    StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(table.Name, SchemaTableNames.Master) ||
+                SqlIdentifier.Equals(table.Name, SchemaTableNames.StatTable1))
                 continue;
 
             var openRc = _btree.OpenCursor(
@@ -739,7 +737,7 @@ public sealed partial class SatsaviConnection : IDisposable
 
     internal bool TryGetCachedFtsMatch(string tableName, string query, out HashSet<long>? matches)
     {
-        if (string.Equals(LastFtsMatchTable, tableName, StringComparison.OrdinalIgnoreCase) &&
+        if (SqlIdentifier.Equals(LastFtsMatchTable, tableName) &&
             string.Equals(LastFtsQuery, query, StringComparison.Ordinal))
         {
             matches = LastFtsMatchRows;
@@ -768,7 +766,7 @@ public sealed partial class SatsaviConnection : IDisposable
     internal bool TryGetCachedFtsMatch(
         string tableName, ReadOnlySpan<byte> query, out HashSet<long>? matches)
     {
-        if (string.Equals(LastFtsMatchTable, tableName, StringComparison.OrdinalIgnoreCase) &&
+        if (SqlIdentifier.Equals(LastFtsMatchTable, tableName) &&
             _lastFtsQueryUtf8 != null &&
             query.SequenceEqual(_lastFtsQueryUtf8))
         {
@@ -1327,8 +1325,8 @@ public sealed partial class SatsaviConnection : IDisposable
     internal void AttachDatabase(string filename, string schemaName)
     {
         if (FindAttachedDatabase(schemaName) != null ||
-            string.Equals(schemaName, "main", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(schemaName, "temp", StringComparison.OrdinalIgnoreCase))
+            SqlIdentifier.Equals(schemaName, "main") ||
+            SqlIdentifier.Equals(schemaName, "temp"))
             throw new SatsaviException($"database {schemaName} is already in use", ResultCode.Error);
         if (AttachedDatabaseCount() >= ResourceLimits.MaxAttached)
             throw new SatsaviException(

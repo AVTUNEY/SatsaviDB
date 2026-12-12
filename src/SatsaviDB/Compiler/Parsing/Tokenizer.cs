@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Text;
 using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -384,7 +385,7 @@ internal sealed class Tokenizer
     }
 
     private static readonly Dictionary<string, TokenType> Keywords =
-        new(StringComparer.OrdinalIgnoreCase)
+        new(SqlIdentifier.Comparer)
         {
             ["select"] = TokenType.Select,
             ["from"] = TokenType.From,

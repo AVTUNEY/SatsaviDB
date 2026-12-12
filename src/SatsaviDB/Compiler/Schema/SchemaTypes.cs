@@ -1,6 +1,7 @@
 namespace SatsaviDB.Compiler;
 
 using SatsaviDB.Infrastructure.Statistics;
+using SatsaviDB.Infrastructure.Common;
 
 internal class ColumnInfo
 {
@@ -69,7 +70,7 @@ internal class TableInfo
     {
         if (_colIndexCache != null && _colCacheVersion == Columns.Count)
             return _colIndexCache;
-        var dict = new Dictionary<string, int>(Columns.Count, StringComparer.OrdinalIgnoreCase);
+        var dict = new Dictionary<string, int>(Columns.Count, SqlIdentifier.Comparer);
         for (int i = 0; i < Columns.Count; i++)
             dict[Columns[i].Name] = i;
         _colIndexCache = dict;

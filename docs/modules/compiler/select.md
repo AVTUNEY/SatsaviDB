@@ -145,14 +145,17 @@ name. The parser keeps the trimmed text of every result expression that is not a
 `SqlStatementCompiler.Compile` computes `DerivedTableColumns.OutputNameOverrides` before planning (the
 planner rewrites and clones the AST) and, when the count matches `Vdbe.NResColumn`, overwrites the names
 the code generators chose: the first branch's `SourceName`s, `*` expanded through tables, derived tables,
-CTEs and views (view names come from the catalog text, `TableInfo.Sql`, not the serialized `ViewSql`), and
-`rowid`/`oid`/`_rowid_` named after the INTEGER PRIMARY KEY column. Derived-table and view columns use
-`SourceName` too, so `SELECT "a+1" FROM (SELECT a+1 FROM t)` resolves. Cached plans are compiled from
-`SqlNormalizer.Normalize` text, so names are lower-case and runs of whitespace collapse to one space
-(SQLite keeps the text as written; tests compare ignoring case, `Sql/ResultColumnNameDifferentialTests.cs`).
+CTEs and views (view names come from the catalog text, `TableInfo.Sql`, not the serialized `ViewSql`), column
+references into a derived source (`DerivedTableColumns.ReferencedName`: the source column's spelling, so
+`SELECT aa FROM c` over `WITH c(Aa)` is `Aa`), and `rowid`/`oid`/`_rowid_` in any spelling named after the
+INTEGER PRIMARY KEY column, else `rowid`. Derived-table and CTE columns keep a column reference as written
+(`SELECT * FROM (SELECT ID FROM t)` is `ID`), view columns resolve it to the declared spelling, as SQLite
+does; `SourceName` keeps the text, so `SELECT "a+1" FROM (SELECT a+1 FROM t)` resolves. Every plan is
+compiled from the SQL as written (the plan cache key is that exact text), so names keep their case and
+whitespace (`Sql/ResultColumnNameDifferentialTests.cs`, `Sql/IdentifierCaseDifferentialTests.cs`).
 Derived tables, CTEs (including explicit column lists) and views rename duplicate column names like SQLite's
 `sqlite3ColumnsFromExprList` (`DerivedTableColumns.UniqueNames`: strip a `:digits` suffix and append `:1`, `:2`,
-... until unique, case-insensitively; SQLite switches to random suffixes after three collisions), in
+... until unique under ASCII case folding; SQLite switches to random suffixes after three collisions), in
 `OutputNames`, `MakeSubSelectTableInfo`, view columns and `NameResolver.OutputColumns`; duplicate names used to
 make both columns read the same value. RETURNING expands `*` into the table's columns ("RETURNING may not use
 "TABLE.*" wildcards" for `t.*`) and names columns like SELECT (`DmlCompiler.ReturningColumnName`; a rowid name

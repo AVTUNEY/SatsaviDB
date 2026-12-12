@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
 using VdbeType = SatsaviDB.Execution.Vdbe;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -23,7 +24,7 @@ internal static partial class DdlCompiler
         => CompileAlterTable(alt, b, schema);
 
     internal static bool IsTempSchema(string? schemaName)
-        => string.Equals(schemaName, DatabaseSchema.TempSchemaName, StringComparison.OrdinalIgnoreCase);
+        => SqlIdentifier.Equals(schemaName, DatabaseSchema.TempSchemaName);
 
     internal static string CreationSchema(bool temp, string? schemaName, string kind, DatabaseSchema schema)
     {
@@ -113,7 +114,7 @@ internal static partial class DdlCompiler
             return;
         }
 
-        if (string.Equals(table.Name, CatalogWriter.MasterTable, StringComparison.OrdinalIgnoreCase) ||
+        if (SqlIdentifier.Equals(table.Name, CatalogWriter.MasterTable) ||
             AutoincrementSequence.IsSequenceTable(table.Name))
             throw new SatsaviException($"table {table.Name} may not be dropped", ResultCode.Error);
         if (dt.IsView && !table.IsView)
@@ -142,7 +143,7 @@ internal static partial class DdlCompiler
         foreach (var trigger in triggers)
             CatalogWriter.DeleteRow(b, 0, "trigger", CatalogWriter.NameOf(trigger), trigger.Schema);
         if (table.Autoincrement && AutoincrementSequence.Find(schema) is { } sequence)
-            AutoincrementSequence.EmitDeleteOrRename(b, sequence, 3, table.Name, null);
+            AutoincrementSequence.EmitDeleteOrRename(b, sequence, 3, CatalogWriter.NameOf(table), null);
         if (contentTable != null)
             CatalogWriter.DeleteRow(b, 0, "table", CatalogWriter.NameOf(contentTable), tableSchema);
         CatalogWriter.EmitSchemaCookieIncrement(b, tableSchema);

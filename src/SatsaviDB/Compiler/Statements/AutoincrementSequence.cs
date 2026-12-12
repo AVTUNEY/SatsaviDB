@@ -1,5 +1,6 @@
 using System;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -7,9 +8,11 @@ internal static class AutoincrementSequence
 {
     internal const string TableName = SchemaTableNames.Sequence;
     private const string CreateSql = "CREATE TABLE " + TableName + "(name,seq)";
+    private const string NameCollation = "NOCASE";
+    private const byte JumpIfNull = 0x10;
 
     internal static bool IsSequenceTable(string name)
-        => string.Equals(name, TableName, StringComparison.OrdinalIgnoreCase);
+        => SqlIdentifier.Equals(name, TableName);
 
     internal static TableInfo? Find(DatabaseSchema schema)
         => schema.FindTableInSchema(TableName, "main");
@@ -44,7 +47,8 @@ internal static class AutoincrementSequence
     internal static void EmitLoad(VdbeBuilder b, TableInfo sequence, int cursor, string tableName, int nameReg, int rowidReg)
     {
         int seqReg = nameReg + 1;
-        int valueReg = b.AllocReg(1);
+        int valueReg = b.AllocReg(2);
+        int candidateReg = valueReg + 1;
         b.AllocCursor(cursor + 1);
         b.AddOp3(Opcode.OpenWrite, cursor, sequence.RootPage, 0);
         b.AddOp4Str(Opcode.String8, 0, nameReg, 0, tableName);
@@ -54,11 +58,17 @@ internal static class AutoincrementSequence
         b.AddOp2(Opcode.Rewind, cursor, end);
         int top = b.Vdbe.NOp;
         int next = b.MakeLabel();
+        int take = b.MakeLabel();
         b.AddOp3(Opcode.Column, cursor, 0, valueReg);
-        b.AddOp3(Opcode.Ne, nameReg, next, valueReg);
-        b.AddOp3(Opcode.Column, cursor, 1, seqReg);
+        int nameTest = b.AddOp4(Opcode.Ne, nameReg, next, valueReg, new P4Union { Z = NameCollation }, P4Type.Static);
+        b.Vdbe.AOp[nameTest].P5 |= JumpIfNull;
+        b.AddOp3(Opcode.Column, cursor, 1, candidateReg);
+        b.AddOp2(Opcode.IsNull, rowidReg, take);
+        int seqTest = b.AddOp3(Opcode.Le, candidateReg, next, seqReg);
+        b.Vdbe.AOp[seqTest].P5 |= JumpIfNull;
+        b.ResolveLabel(take);
+        b.AddOp2(Opcode.SCopy, candidateReg, seqReg);
         b.AddOp2(Opcode.Rowid, cursor, rowidReg);
-        b.AddOp2(Opcode.Goto, 0, end);
         b.ResolveLabel(next);
         b.AddOp2(Opcode.Next, cursor, top);
         b.ResolveLabel(end);

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -115,7 +116,7 @@ internal static class SchemaSqlRewriter
         => token.Type == TokenType.Id || Parser.IsKeywordUsedAsId(token.Type);
 
     internal static bool IsName(SqlToken token, string name)
-        => IsNameToken(token) && string.Equals(token.Value, name, StringComparison.OrdinalIgnoreCase);
+        => IsNameToken(token) && SqlIdentifier.Equals(token.Value, name);
 
     internal static string RenameObjectName(string sql, string newName)
     {
@@ -447,7 +448,7 @@ internal static class SchemaSqlRewriter
 
     private static HashSet<string> FindTableAliases(List<SqlToken> tokens, bool[] tableReferences)
     {
-        var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var aliases = new HashSet<string>(SqlIdentifier.Comparer);
         for (int i = 0; i + 1 < tokens.Count; i++)
         {
             if (!tableReferences[i] || tokens[i + 1].Type == TokenType.Dot)

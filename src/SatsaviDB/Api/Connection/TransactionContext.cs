@@ -1,4 +1,5 @@
 using SatsaviDB.Compiler;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB;
 
@@ -43,7 +44,7 @@ internal sealed class TransactionContext
             return -1;
         for (int i = _savepoints.Count - 1; i >= 0; i--)
         {
-            if (string.Equals(_savepoints[i], name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(_savepoints[i], name))
                 return i;
         }
         return -1;

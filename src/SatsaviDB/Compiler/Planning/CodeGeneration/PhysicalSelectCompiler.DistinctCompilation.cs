@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -104,7 +105,7 @@ internal static partial class PhysicalSelectCompiler
             bool colsMatch = true;
             for (int k = 0; k < distinctColNames.Count; k++)
             {
-                if (!string.Equals(idx.Columns[k], distinctColNames[k], StringComparison.OrdinalIgnoreCase) ||
+                if (!SqlIdentifier.Equals(idx.Columns[k], distinctColNames[k]) ||
                     !string.Equals(idx.KeyCollation(k), distinctCollations[k], StringComparison.Ordinal))
                 {
                     colsMatch = false;

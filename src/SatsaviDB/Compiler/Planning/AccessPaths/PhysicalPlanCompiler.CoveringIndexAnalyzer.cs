@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -111,7 +112,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 if (index.ColumnExprs.Count > i && index.ColumnExprs[i] != null)
                     continue;
-                if (string.Equals(index.Columns[i], columnName, StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(index.Columns[i], columnName))
                     return i;
             }
 
@@ -178,6 +179,6 @@ internal static partial class PhysicalPlanCompiler
 
         private static bool TermMatchesIndexColumn(WhereTerm term, string indexColumn)
             => term.ExprSql == null &&
-               string.Equals(term.ColName, indexColumn, StringComparison.OrdinalIgnoreCase);
+               SqlIdentifier.Equals(term.ColName, indexColumn);
     }
 }

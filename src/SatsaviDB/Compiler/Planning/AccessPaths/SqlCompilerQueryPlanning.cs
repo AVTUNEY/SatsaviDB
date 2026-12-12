@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -74,7 +75,7 @@ internal static class QueryPlanningHelpers
     private static void CollectWhereTermsRec(Expr e, List<WhereTerm> result, bool exactKeyTermsOnly)
     {
         if (e.Kind == ExprKind.Binary &&
-            string.Equals(e.Name, "AND", StringComparison.OrdinalIgnoreCase))
+            SqlIdentifier.Equals(e.Name, "AND"))
         {
             if (e.Args?.Count > 0 && e.Args[0] != null) CollectWhereTermsRec(e.Args[0], result, exactKeyTermsOnly);
             if (e.Args?.Count > 1 && e.Args[1] != null) CollectWhereTermsRec(e.Args[1], result, exactKeyTermsOnly);
@@ -210,13 +211,13 @@ internal static class QueryPlanningHelpers
 
         if (lhs.Kind == ExprKind.Function && IsComparableOperand(rhs, exactKeys))
         {
-            string exprSql = StatementSerializer.ExprToSql(lhs).ToLowerInvariant();
+            string exprSql = SqlIdentifier.ToLowerAscii(StatementSerializer.ExprToSql(lhs));
             return new WhereTerm { ColName = "", TableAlias = "", Op = op, ValueExpr = rhs, ExprSql = exprSql };
         }
 
         if (rhs.Kind == ExprKind.Function && IsComparableOperand(lhs, exactKeys))
         {
-            string exprSql = StatementSerializer.ExprToSql(rhs).ToLowerInvariant();
+            string exprSql = SqlIdentifier.ToLowerAscii(StatementSerializer.ExprToSql(rhs));
             string flippedOp = op switch { "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", _ => op };
             return new WhereTerm { ColName = "", TableAlias = "", Op = flippedOp, ValueExpr = lhs, Reversed = true, ExprSql = exprSql };
         }

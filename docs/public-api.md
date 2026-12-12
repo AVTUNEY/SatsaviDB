@@ -179,7 +179,7 @@ values; access without a current row throws `InvalidOperationException`.
 | `GetBlob` | New `byte[]` (allocates); `null` for NULL |
 | `GetBlobLength`, `GetBytes(i, dest)`, `GetBytes(i, offset, dest)` | Copy into caller storage without allocating |
 | `GetColumnType`, `GetDataTypeName`, `IsDBNull` | Storage class of the current value |
-| `GetName`, `GetOrdinal`, `FieldCount` | Metadata; ordinal lookup is case-insensitive |
+| `GetName`, `GetOrdinal`, `FieldCount` | Metadata. `GetName` returns the name with SQLite's spelling (as written for aliases and expressions, declared spelling for columns). `GetOrdinal` returns the first exact match, else the first case-insensitive match (like Microsoft.Data.Sqlite) |
 | `Rows()`, `GetValues`, `GetSchemaTable` | Materialising helpers. `GetSchemaTable` is marked `RequiresUnreferencedCode`/`RequiresDynamicCode` (not for trimmed or NativeAOT apps) |
 
 **Zero-copy UTF-8.** `GetUtf8Span(i)` returns a `ReadOnlySpan<byte>` over

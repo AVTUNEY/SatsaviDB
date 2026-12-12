@@ -1,5 +1,6 @@
 using System.Numerics;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -24,7 +25,7 @@ internal static partial class PhysicalSelectCompiler
 
         var cte = sel.Ctes[0];
         var from = sel.From[0];
-        if (!string.Equals(from.TableName, cte.Name, StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(from.TableName, cte.Name))
             return false;
 
         if (!TryGetMaxColumn(sel.Columns[0].Expression, out var maxColumn))
@@ -33,7 +34,7 @@ internal static partial class PhysicalSelectCompiler
         string cteColumnName = cte.ColumnNames is { Count: > 0 }
             ? cte.ColumnNames[0]
             : maxColumn;
-        if (!string.Equals(maxColumn, cteColumnName, StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(maxColumn, cteColumnName))
             return false;
 
         if (!TryGetRecursiveCounterSpec(cte, cteColumnName, out long seed, out long step, out long bound, out bool inclusive))
@@ -71,7 +72,7 @@ internal static partial class PhysicalSelectCompiler
 
         var cte = sel.Ctes[0];
         var from = sel.From[0];
-        if (!string.Equals(from.TableName, cte.Name, StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(from.TableName, cte.Name))
             return false;
 
         string cteColumnName = cte.ColumnNames is { Count: > 0 }
@@ -100,7 +101,7 @@ internal static partial class PhysicalSelectCompiler
     {
         square = false;
         if (expr?.Kind != ExprKind.Function ||
-            !string.Equals(expr.Name, "SUM", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(expr.Name, "SUM") ||
             expr.Args == null ||
             expr.Args.Count != 1)
         {
@@ -146,8 +147,7 @@ internal static partial class PhysicalSelectCompiler
         }
 
         CteDefinition cte = sel.Ctes[0];
-        if (!string.Equals(sel.From[0].TableName, cte.Name,
-                StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(sel.From[0].TableName, cte.Name))
             return false;
 
         string columnName = cte.ColumnNames is { Count: 1 }
@@ -278,7 +278,7 @@ internal static partial class PhysicalSelectCompiler
     {
         columnName = "";
         if (expr?.Kind != ExprKind.Function ||
-            !string.Equals(expr.Name, "MAX", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(expr.Name, "MAX") ||
             expr.Args == null ||
             expr.Args.Count != 1 ||
             expr.Args[0].Kind != ExprKind.Column ||
@@ -314,7 +314,7 @@ internal static partial class PhysicalSelectCompiler
             seedSelect.Where != null ||
             recursive.Columns.Count != 1 ||
             recursive.From.Count != 1 ||
-            !string.Equals(recursive.From[0].TableName, cte.Name, StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(recursive.From[0].TableName, cte.Name) ||
             recursive.Limit != null || recursive.Offset != null || recursive.OrderBy != null ||
             seedSelect.Limit != null || seedSelect.Offset != null || seedSelect.OrderBy != null)
         {
@@ -394,7 +394,7 @@ internal static partial class PhysicalSelectCompiler
 
     private static bool ExprIsColumn(Expr expr, string columnName)
         => expr.Kind == ExprKind.Column &&
-           string.Equals(expr.Name, columnName, StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(expr.Name, columnName);
 
     private static bool TryComputeRecursiveCounterMax(long seed, long step, long bound, bool inclusive, out long max)
     {
@@ -567,8 +567,8 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < recCtx.Tables.Count; i++)
         {
             var (a, ti, _) = recCtx.Tables[i];
-            if (string.Equals(a, cte.Name, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(ti.Name, cte.Name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(a, cte.Name)
+                || SqlIdentifier.Equals(ti.Name, cte.Name))
             { recCtx.Tables[i] = (a, cteTi, cteCursor); replaced = true; break; }
         }
         if (!replaced)
@@ -582,13 +582,13 @@ internal static partial class PhysicalSelectCompiler
         {
             var rfi = recSel.From[i];
             if (rfi.TableName == null) continue;
-            if (string.Equals(rfi.TableName, cte.Name, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(rfi.Alias, cte.Name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(rfi.TableName, cte.Name)
+                || SqlIdentifier.Equals(rfi.Alias, cte.Name))
             {
 
                 string cteAlias = rfi.Alias ?? rfi.TableName;
                 bool aliasExists = recCtx.Tables.Exists(t =>
-                    string.Equals(t.Item1, cteAlias, StringComparison.OrdinalIgnoreCase));
+                    SqlIdentifier.Equals(t.Item1, cteAlias));
                 if (!aliasExists)
                     recCtx.Tables.Add((cteAlias, cteTi, cteCursor));
                 recJoinConds.Add(rfi.JoinOn);
@@ -626,8 +626,8 @@ internal static partial class PhysicalSelectCompiler
         {
             var rfi = recSel.From.Count > i ? recSel.From[i] : null;
             if (recJoinConds[i] == null) continue;
-            if (rfi != null && (string.Equals(rfi.TableName, cte.Name, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(rfi.Alias, cte.Name, StringComparison.OrdinalIgnoreCase))) continue;
+            if (rfi != null && (SqlIdentifier.Equals(rfi.TableName, cte.Name)
+                || SqlIdentifier.Equals(rfi.Alias, cte.Name))) continue;
             int jcReg = recCtx.AllocTemp();
             ExprCompiler.Compile(recJoinConds[i]!, jcReg, recCtx);
             b.AddOp2(Opcode.IfNot, jcReg, recSkipL);
@@ -637,8 +637,8 @@ internal static partial class PhysicalSelectCompiler
         {
             var rfi = recSel.From.Count > i ? recSel.From[i] : null;
             if (recJoinConds[i] == null) continue;
-            if (rfi == null || (!string.Equals(rfi.TableName, cte.Name, StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(rfi.Alias, cte.Name, StringComparison.OrdinalIgnoreCase))) continue;
+            if (rfi == null || (!SqlIdentifier.Equals(rfi.TableName, cte.Name)
+                && !SqlIdentifier.Equals(rfi.Alias, cte.Name))) continue;
             int jcReg2 = recCtx.AllocTemp();
             ExprCompiler.Compile(recJoinConds[i]!, jcReg2, recCtx);
             b.AddOp2(Opcode.IfNot, jcReg2, recSkipL);
@@ -683,8 +683,8 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < ctx.Tables.Count; i++)
         {
             var (alias, ti, oldCursor) = ctx.Tables[i];
-            if (string.Equals(ti.Name, cte.Name, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(alias, cte.Name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(ti.Name, cte.Name)
+                || SqlIdentifier.Equals(alias, cte.Name))
             {
                 ctx.Tables[i] = (alias, cteTi, cteCursor);
                 for (int j = 0; j < cursorMap.Count; j++)

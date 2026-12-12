@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text;
 using SatsaviDB.Execution;
 using VdbeType = SatsaviDB.Execution.Vdbe;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -67,7 +68,7 @@ internal static partial class DdlCompiler
         }
 
         var types = ResultColumnTypes(select, schema);
-        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var used = new HashSet<string>(SqlIdentifier.Comparer);
         var columns = new List<(string, string)>(names.Count);
         for (int i = 0; i < names.Count; i++)
         {
@@ -127,8 +128,8 @@ internal static partial class DdlCompiler
         foreach (var (alias, table, _) in ctx.Tables)
         {
             if (expression.TableName != null &&
-                !string.Equals(expression.TableName, alias, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(expression.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                !SqlIdentifier.Equals(expression.TableName, alias) &&
+                !SqlIdentifier.Equals(expression.TableName, table.Name))
                 continue;
             var column = table.FindColumn(expression.Name);
             if (column != null)

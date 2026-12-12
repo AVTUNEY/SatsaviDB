@@ -33,7 +33,7 @@ internal static class SqliteScriptDifferential
             actual.Append(sql).Append(" => ").AppendLine(RunSatsavi(harness.Satsavi, sql));
         }
 
-        Assert.Equal(expected.ToString(), actual.ToString(), ignoreCase: true);
+        Assert.Equal(expected.ToString(), actual.ToString());
     }
 
     public static string RunSqlite(SqliteConnection connection, string sql)

@@ -1,5 +1,6 @@
 using System;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -11,11 +12,11 @@ internal static partial class ExprCompiler
             return false;
 
         string name = expr.Name ?? "";
-        if ((name.Equals("LAG", StringComparison.OrdinalIgnoreCase) ||
-             name.Equals("LEAD", StringComparison.OrdinalIgnoreCase)) &&
+        if ((SqlIdentifier.Equals(name, "LAG") ||
+             SqlIdentifier.Equals(name, "LEAD")) &&
             ctx.WindowLagLeadSorterCols?.TryGetValue(expr, out int lagLeadColumn) == true)
         {
-            CompileLagLead(expr, name.Equals("LEAD", StringComparison.OrdinalIgnoreCase), lagLeadColumn, targetReg, ctx);
+            CompileLagLead(expr, SqlIdentifier.Equals(name, "LEAD"), lagLeadColumn, targetReg, ctx);
             return true;
         }
 
@@ -27,11 +28,11 @@ internal static partial class ExprCompiler
         int idxReg = ctx.AllocTemp();
         int empty = b.MakeLabel();
         int done = b.MakeLabel();
-        if (name.Equals("FIRST_VALUE", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(name, "FIRST_VALUE"))
         {
             b.AddOp2(Opcode.SCopy, frame.Start, idxReg);
         }
-        else if (name.Equals("LAST_VALUE", StringComparison.OrdinalIgnoreCase))
+        else if (SqlIdentifier.Equals(name, "LAST_VALUE"))
         {
             b.AddOp2(Opcode.SCopy, frame.End, idxReg);
         }

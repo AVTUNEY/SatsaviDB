@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -84,8 +85,8 @@ internal static partial class PhysicalSelectCompiler
 
             foreach (var (ci, _, _, _, _) in drain.AggInfoList)
             {
-                if (!string.Equals(StatementSerializer.ExprToSql(resultExprs[ci].Expression),
-                        key, StringComparison.OrdinalIgnoreCase))
+                if (!SqlIdentifier.Equals(StatementSerializer.ExprToSql(resultExprs[ci].Expression),
+                        key))
                     continue;
 
                 havingMap[key] = drain.ResultBase + ci;
@@ -107,7 +108,7 @@ internal static partial class PhysicalSelectCompiler
         {
             var havingAggExprs = new List<Expr>();
             CollectAggCalls(sel.Having, havingAggExprs);
-            var inSelectKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var inSelectKeys = new HashSet<string>(SqlIdentifier.Comparer);
             foreach (var (ci, _, _, _, _) in drain.AggInfoList)
                 inSelectKeys.Add(StatementSerializer.ExprToSql(resultExprs[ci].Expression));
 
@@ -118,7 +119,7 @@ internal static partial class PhysicalSelectCompiler
                     continue;
 
                 string fn = aggExpr.Name ?? "count";
-                bool countStar = fn.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
+                bool countStar = SqlIdentifier.Equals(fn, "COUNT")
                                  && aggExpr.Args?.Count == 1
                                  && aggExpr.Args[0].Kind == ExprKind.Star;
                 if (!countStar)
@@ -137,7 +138,7 @@ internal static partial class PhysicalSelectCompiler
     {
         if (tail.UseJoinHashAgg)
         {
-            var hashHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var hashHavingMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
             var hashHavingExprMap = new Dictionary<Expr, int>();
             BuildGroupedHavingResultMaps(tail.Sel, tail.ResultExprs, tail.AggInfoList, tail.GroupKeyResultColumns,
                 tail.ResultBase, hashHavingMap, hashHavingExprMap);
@@ -300,13 +301,12 @@ internal static partial class PhysicalSelectCompiler
             return -1;
         foreach (var (ci, _, _, _, _) in drain.AggInfoList)
         {
-            if (string.Equals(StatementSerializer.ExprToSql(drain.ResultExprs[ci].Expression), decider,
-                    StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(StatementSerializer.ExprToSql(drain.ResultExprs[ci].Expression), decider))
                 return drain.ResultBase + ci;
         }
         foreach (var (_, _, _, _, register, aggExpr) in drain.HiddenWrappedAggs)
         {
-            if (string.Equals(StatementSerializer.ExprToSql(aggExpr), decider, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(StatementSerializer.ExprToSql(aggExpr), decider))
                 return register;
         }
         return -1;
@@ -328,7 +328,7 @@ internal static partial class PhysicalSelectCompiler
         if (select.Having != null)
             CollectAggCalls(select.Having, calls);
 
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(SqlIdentifier.Comparer);
         string? last = null;
         foreach (Expr call in calls)
         {

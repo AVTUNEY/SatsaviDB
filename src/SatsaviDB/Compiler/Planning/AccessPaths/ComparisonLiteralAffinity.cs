@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text;
 using SatsaviDB.Execution;
 using SatsaviDB.Functions;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -54,7 +55,7 @@ internal static class ComparisonLiteralAffinity
         if (select.Ctes == null)
             return false;
         foreach (var cte in select.Ctes)
-            if (string.Equals(cte.Name, name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(cte.Name, name))
                 return true;
         return false;
     }
@@ -144,8 +145,8 @@ internal static class ComparisonLiteralAffinity
         foreach (var (alias, table) in scope)
         {
             if (column.TableName != null &&
-                !string.Equals(alias, column.TableName, StringComparison.OrdinalIgnoreCase) &&
-                !(table != null && string.Equals(table.Name, column.TableName, StringComparison.OrdinalIgnoreCase)))
+                !SqlIdentifier.Equals(alias, column.TableName) &&
+                !(table != null && SqlIdentifier.Equals(table.Name, column.TableName)))
                 continue;
             if (table == null)
                 return null;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
 using VdbeType = SatsaviDB.Execution.Vdbe;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -36,7 +37,7 @@ internal static partial class DmlCompiler
                 int viewLoopTop = b.Vdbe.NOp;
                 int oldReg = ctx2.AllocTemp(nCols2);
                 int newReg = ctx2.AllocTemp(nCols2);
-                var updColToIdx = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                var updColToIdx = new System.Collections.Generic.Dictionary<string, int>(SqlIdentifier.Comparer);
                 for (int ci = 0; ci < table.Columns.Count; ci++)
                     updColToIdx[table.Columns[ci].Name] = ci;
                 for (int ci = 0; ci < nCols2; ci++)
@@ -89,7 +90,7 @@ internal static partial class DmlCompiler
             throw new SatsaviException($"table {upd.Table} may not be modified");
 
         bool updIsAttached = !string.IsNullOrEmpty(table.Schema) &&
-                             !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase);
+                             !SqlIdentifier.Equals(table.Schema, "main");
         if (updIsAttached)
             b.AddOp4Str(Opcode.OpenWrite, cursor, rootPage, 0, $"{table.Schema}.{upd.Table}");
         else
@@ -595,7 +596,7 @@ internal static partial class DmlCompiler
         int cursor, int rowidReg, int newRowBase, int nUpdCols, int recReg)
     {
         b.AddOp2(Opcode.Rowid, cursor, rowidReg);
-        var setRegs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var setRegs = new Dictionary<string, int>(SqlIdentifier.Comparer);
         for (int i = 0; i < upd.Sets.Count; i++)
         {
             int setReg = ctx.AllocTemp();
@@ -657,9 +658,9 @@ internal static partial class DmlCompiler
             var col = upd.Sets[i].Col;
             int colIndex = table.ColumnIndex(col);
             if (colIndex < 0 || colIndex == table.PkColumnIndex ||
-                string.Equals(col, "rowid", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(col, "_rowid_", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(col, "oid", StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(col, "rowid") ||
+                SqlIdentifier.Equals(col, "_rowid_") ||
+                SqlIdentifier.Equals(col, "oid"))
                 return false;
         }
 
@@ -696,9 +697,9 @@ internal static partial class DmlCompiler
         }
 
         string column = upd.Sets[0].Col;
-        if (string.Equals(column, "rowid", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(column, "_rowid_", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(column, "oid", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(column, "rowid") ||
+            SqlIdentifier.Equals(column, "_rowid_") ||
+            SqlIdentifier.Equals(column, "oid"))
             return false;
 
         return !schema.HasTriggerForTable(table, TriggerEvent.Update);
@@ -707,11 +708,11 @@ internal static partial class DmlCompiler
     private static bool IsIdentityColumnAssignment(UpdateStmt update, string targetColumn, Expr value)
     {
         if (value.Kind != ExprKind.Column ||
-            !string.Equals(value.Name, targetColumn, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(value.Name, targetColumn))
             return false;
 
         return value.TableName == null ||
-               string.Equals(value.TableName, update.Alias, StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(value.TableName, update.Table, StringComparison.OrdinalIgnoreCase);
+               SqlIdentifier.Equals(value.TableName, update.Alias) ||
+               SqlIdentifier.Equals(value.TableName, update.Table);
     }
 }

@@ -1,4 +1,5 @@
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -40,8 +41,8 @@ internal static partial class ExprCompiler
     {
         string? function = expr.Name switch
         {
-            _ when string.Equals(expr.Name, "HIGHLIGHT", StringComparison.OrdinalIgnoreCase) => "fts_highlight",
-            _ when string.Equals(expr.Name, "SNIPPET", StringComparison.OrdinalIgnoreCase) => "fts_snippet",
+            _ when SqlIdentifier.Equals(expr.Name, "HIGHLIGHT") => "fts_highlight",
+            _ when SqlIdentifier.Equals(expr.Name, "SNIPPET") => "fts_snippet",
             _ => null,
         };
         if (function == null || expr.Args is not { Count: > 0 } args || args[0].Kind != ExprKind.Column)

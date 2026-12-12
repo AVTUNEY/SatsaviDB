@@ -1,4 +1,5 @@
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -45,7 +46,7 @@ internal static partial class ExprCompiler
             bool shadowed = false;
             if (own != null)
                 foreach (var inner in own)
-                    shadowed |= string.Equals(inner.Name, cte.Name, StringComparison.OrdinalIgnoreCase);
+                    shadowed |= SqlIdentifier.Equals(inner.Name, cte.Name);
             if (!shadowed)
                 merged.Add(cte);
         }
@@ -127,7 +128,7 @@ internal static partial class ExprCompiler
 
         var resultExpr = innerSel.Columns[0].Expression;
         if (resultExpr?.Kind != ExprKind.Function) return false;
-        if (!string.Equals(resultExpr.Name, "SUM", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!SqlIdentifier.Equals(resultExpr.Name, "SUM")) return false;
         if (resultExpr.Args == null || resultExpr.Args.Count != 1) return false;
 
         string innerAlias = fromItem.Alias ?? fromItem.TableName;
@@ -224,7 +225,7 @@ internal static partial class ExprCompiler
 
         var resultExpr = innerSel.Columns[0].Expression;
         if (resultExpr?.Kind != ExprKind.Function) return false;
-        if (!string.Equals(resultExpr.Name, "COUNT", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!SqlIdentifier.Equals(resultExpr.Name, "COUNT")) return false;
         bool isCountStar = resultExpr.Args == null || resultExpr.Args.Count == 0
             || (resultExpr.Args.Count == 1 && (resultExpr.Args[0].Kind == ExprKind.Star
                 || resultExpr.Args[0].Kind == ExprKind.Lit_Int));
@@ -586,7 +587,7 @@ internal static partial class ExprCompiler
 
     private static void CollectAndConjuncts(Expr e, List<Expr> sink)
     {
-        if (e.Kind == ExprKind.Binary && string.Equals(e.Name, "AND", StringComparison.OrdinalIgnoreCase)
+        if (e.Kind == ExprKind.Binary && SqlIdentifier.Equals(e.Name, "AND")
             && e.Args != null && e.Args.Count == 2)
         {
             CollectAndConjuncts(e.Args[0], sink);
@@ -620,8 +621,8 @@ internal static partial class ExprCompiler
         colIdx = -1;
         if (e.Kind != ExprKind.Column) return false;
         if (e.TableName != null
-            && !string.Equals(e.TableName, innerAlias, StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(e.TableName, innerTable.Name, StringComparison.OrdinalIgnoreCase))
+            && !SqlIdentifier.Equals(e.TableName, innerAlias)
+            && !SqlIdentifier.Equals(e.TableName, innerTable.Name))
             return false;
         if (e.Name == null) return false;
         int idx = innerTable.ColumnIndex(e.Name);
@@ -639,8 +640,8 @@ internal static partial class ExprCompiler
                 if (innerTable.ColumnIndex(e.Name ?? "") >= 0) return true;
                 return false;
             }
-            return string.Equals(e.TableName, innerAlias, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(e.TableName, innerTable.Name, StringComparison.OrdinalIgnoreCase);
+            return SqlIdentifier.Equals(e.TableName, innerAlias)
+                || SqlIdentifier.Equals(e.TableName, innerTable.Name);
         }
         if (e.Args != null) foreach (var a in e.Args) if (ReferencesInner(a, innerAlias, innerTable)) return true;
         if (e.LeftExpr != null && ReferencesInner(e.LeftExpr, innerAlias, innerTable)) return true;

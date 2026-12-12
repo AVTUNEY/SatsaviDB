@@ -1,4 +1,5 @@
 using System;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -22,7 +23,7 @@ internal static partial class PhysicalPlanCompiler
             if (indexColumn >= index.Columns.Count ||
                 order.Expr.Kind != ExprKind.Column ||
                 string.IsNullOrEmpty(order.Expr.Name) ||
-                !string.Equals(index.Columns[indexColumn], order.Expr.Name, StringComparison.OrdinalIgnoreCase))
+                !SqlIdentifier.Equals(index.Columns[indexColumn], order.Expr.Name))
             {
                 return false;
             }
@@ -83,13 +84,13 @@ internal static partial class PhysicalPlanCompiler
             return false;
 
         if (accessPath.LowerBound != null &&
-            !string.Equals(accessPath.LowerBound.Value.ColName, orderColumn.Name, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(accessPath.LowerBound.Value.ColName, orderColumn.Name))
         {
             return false;
         }
 
         if (accessPath.UpperBound != null &&
-            !string.Equals(accessPath.UpperBound.Value.ColName, orderColumn.Name, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(accessPath.UpperBound.Value.ColName, orderColumn.Name))
         {
             return false;
         }

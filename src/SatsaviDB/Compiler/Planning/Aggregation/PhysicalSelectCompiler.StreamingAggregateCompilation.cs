@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void EmitStreamingGroupByAggregate(
@@ -41,7 +41,7 @@ internal static partial class PhysicalSelectCompiler
 
         foreach (var (ci, fn, _, star, _) in aggInfoList)
         {
-            if (star && string.Equals(fn, "count", StringComparison.OrdinalIgnoreCase))
+            if (star && SqlIdentifier.Equals(fn, "count"))
                 b.AddOp2(Opcode.Integer, 0, resultBase + ci);
             else
                 b.AddOp2(Opcode.Null, 0, resultBase + ci);
@@ -53,7 +53,7 @@ internal static partial class PhysicalSelectCompiler
         for (int k = 0; k < nGroupBy; k++) b.AddOp2(Opcode.Null, 0, prevGbBase + k);
         b.AddOp2(Opcode.Integer, 1, firstRowFlagS);
 
-        var havingMapS = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var havingMapS = new Dictionary<string, int>(SqlIdentifier.Comparer);
         var havingExprMapS = new Dictionary<Expr, int>();
         foreach (var (ciH, _, _, _, _) in aggInfoList)
         {
@@ -134,7 +134,7 @@ internal static partial class PhysicalSelectCompiler
         b.ResolveLabel(gbChangedLabel);
         foreach (var (ci3, fn3, _, star3Final, _) in aggInfoList)
         {
-            if (!(star3Final && string.Equals(fn3, "count", StringComparison.OrdinalIgnoreCase)))
+            if (!(star3Final && SqlIdentifier.Equals(fn3, "count")))
                 b.AddOp4Str(Opcode.AggFinal, resultBase + ci3, resultBase + ci3, 0, fn3);
         }
 
@@ -142,7 +142,7 @@ internal static partial class PhysicalSelectCompiler
             -1, 0, -1, null, aggLimitReg, aggOffsetReg, havingExprMapS);
         foreach (var (ci3, fn3, _, star3, _) in aggInfoList)
         {
-            if (star3 && string.Equals(fn3, "count", StringComparison.OrdinalIgnoreCase))
+            if (star3 && SqlIdentifier.Equals(fn3, "count"))
                 b.AddOp2(Opcode.Integer, 0, resultBase + ci3);
             else
                 b.AddOp2(Opcode.Null, 0, resultBase + ci3);
@@ -160,7 +160,7 @@ internal static partial class PhysicalSelectCompiler
                 int gbSlot = 0;
                 for (int k = 0; k < nGroupBy; k++)
                 {
-                    if (string.Equals(sel.GroupBy![k].Name, e2?.Name, StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(sel.GroupBy![k].Name, e2?.Name))
                     {
                         gbSlot = k;
                         break;
@@ -178,7 +178,7 @@ internal static partial class PhysicalSelectCompiler
 
         foreach (var (ci4, fn4, na4, star4, _) in aggInfoList)
         {
-            if (star4 && string.Equals(fn4, "count", StringComparison.OrdinalIgnoreCase))
+            if (star4 && SqlIdentifier.Equals(fn4, "count"))
             {
                 b.AddOp2(Opcode.AddImm, resultBase + ci4, 1);
                 continue;
@@ -206,7 +206,7 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp2(Opcode.If, firstRowFlagS, afterFinalSL);
         foreach (var (ci6, fn6, _, star6Final, _) in aggInfoList)
         {
-            if (!(star6Final && string.Equals(fn6, "count", StringComparison.OrdinalIgnoreCase)))
+            if (!(star6Final && SqlIdentifier.Equals(fn6, "count")))
                 b.AddOp4Str(Opcode.AggFinal, resultBase + ci6, resultBase + ci6, 0, fn6);
         }
 

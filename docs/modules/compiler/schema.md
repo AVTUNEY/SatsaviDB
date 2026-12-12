@@ -21,8 +21,19 @@ cross-connection refresh), `PersistentIndexStore` and the executor
 
 ## Invariants
 
-- Lookups are case-insensitive (`StringComparer.OrdinalIgnoreCase` on all
-  dictionaries; `TableInfo.ColumnIndex` cache likewise).
+- Names are stored as written in CREATE (`TableInfo.Name`, `ColumnInfo.Name`, the catalog `name`/`tbl_name`)
+  and lookups fold ASCII letters only, like SQLite's `sqlite3StrICmp`: every dictionary, set and name
+  comparison uses `SqlIdentifier.Comparer`/`SqlIdentifier.Equals` (`Infrastructure/Common/SqlIdentifier.cs`,
+  ADR-0029), so `Ä` and `ä` are different names and `K` never matches the Kelvin sign. `IndexInfo.Columns`
+  holds the table's declared column spelling (`PRAGMA index_info`, UNIQUE messages), and constraint
+  messages name the table by `TableInfo.Name`, not by the statement's spelling.
+- Files written by older builds hold lower-cased `name`/`tbl_name` catalog values (and lower-cased
+  `satsavi_sequence` names) beside `sql` text as written. They load unchanged: objects take the spelling of
+  the `sql` text, `CatalogName` keeps the stored value, catalog rows are matched on it and never rewritten.
+  The AUTOINCREMENT counter is read under ASCII case folding and the largest matching `seq` wins
+  (`AutoincrementSequence.EmitLoad`, called with `CatalogWriter.NameOf`), because older builds could leave
+  a lower-cased row from the creating session and a second row in the declared spelling written after a
+  reopen (`Sql/IdentifierCaseDifferentialTests.LowerCasedCatalogRowsFromOlderBuilds_KeepWorking`).
 - Every object lives in one schema namespace. Keys are `DatabaseSchema.QualifiedKey(schema, name)`: the
   bare name in `main`, `"schema.name"` elsewhere. Tables: `KeyOf(table)` from `TableInfo.Schema`/`Name`.
   Indexes: `IndexInfo.Name` **is the key** (`IndexInfo.AssignName`; for non-main indexes `CatalogName`

@@ -1,6 +1,7 @@
 using SatsaviDB.Compiler;
 using SatsaviDB.Infrastructure.Memory;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB;
 
@@ -299,7 +300,7 @@ public sealed class SatsaviCommand : IDisposable
 
         if (ast is not PragmaStmt pragma ||
             pragma.Value == null ||
-            !string.Equals(pragma.Name, "cache_size", StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(pragma.Name, "cache_size"))
         {
             return false;
         }

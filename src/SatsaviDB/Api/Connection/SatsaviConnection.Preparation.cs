@@ -1,5 +1,4 @@
 using SatsaviDB.Compiler;
-using SatsaviDB.Infrastructure;
 using SatsaviDB.Infrastructure.Memory;
 using SatsaviDB.Execution;
 
@@ -33,21 +32,12 @@ public sealed partial class SatsaviConnection
 
     private SatsaviStatement PrepareWithPlanCache(string sql)
     {
-        string normalized;
-        string cacheKey;
+        string cacheKey = BuildPlanCacheKey(sql);
         bool exactSelectCacheable = IsSelectLikeSql(sql);
         if (exactSelectCacheable &&
-            TryGetLastExactSelectCacheKey(sql, out normalized, out var cachedExactKey))
-        {
-            cacheKey = BuildPlanCacheKey(normalized);
-            if (!string.Equals(cacheKey, cachedExactKey, StringComparison.Ordinal))
-                ClearLastExactSelectCache();
-        }
-        else
-        {
-            normalized = SqlNormalizer.Normalize(sql);
-            cacheKey = BuildPlanCacheKey(normalized);
-        }
+            TryGetLastExactSelectCacheKey(sql, out var cachedExactKey) &&
+            !string.Equals(cacheKey, cachedExactKey, StringComparison.Ordinal))
+            ClearLastExactSelectCache();
 
         SatsaviStatement? statement = null;
         if (exactSelectCacheable &&
@@ -65,15 +55,15 @@ public sealed partial class SatsaviConnection
         if (statement == null && _queryPlanCache.TryGetPlan(cacheKey, out var cachedVdbe))
         {
             if (exactSelectCacheable)
-                StoreLastExactSelectCacheEntry(sql, normalized, cacheKey, cachedVdbe!);
+                StoreLastExactSelectCacheEntry(sql, cacheKey, cachedVdbe!);
             statement = RentCachedStatement(cachedVdbe!);
         }
         else if (statement == null)
         {
-            statement = CompileStatement(normalized, sql);
+            statement = CompileStatement(sql, sql);
             _queryPlanCache.CachePlan(cacheKey, statement.Vdbe);
             if (exactSelectCacheable)
-                StoreLastExactSelectCacheEntry(sql, normalized, cacheKey, statement.Vdbe);
+                StoreLastExactSelectCacheEntry(sql, cacheKey, statement.Vdbe);
         }
 
         return statement;
@@ -142,28 +132,24 @@ public sealed partial class SatsaviConnection
 
     internal void InvalidateSchemaKey() => _cachedSchemaKey = null;
 
-    private string BuildPlanCacheKey(string normalizedSql)
+    private string BuildPlanCacheKey(string sql)
     {
         string schemaKey = GetSchemaKey();
-        return $"{schemaKey}:stats={Schema.StatisticsVersion}:like={(CaseSensitiveLike ? 1 : 0)}:{normalizedSql}";
+        return $"{schemaKey}:stats={Schema.StatisticsVersion}:like={(CaseSensitiveLike ? 1 : 0)}:{sql}";
     }
 
-    private bool TryGetLastExactSelectCacheKey(
-        string sql, out string normalizedSql, out string cacheKey)
+    private bool TryGetLastExactSelectCacheKey(string sql, out string cacheKey)
     {
         if (_lastExactSelectSql != null &&
             string.Equals(_lastExactSelectSql, sql, StringComparison.Ordinal) &&
             _lastExactSelectSchemaVersion == Schema.SchemaVersion &&
             _lastExactSelectStatisticsVersion == Schema.StatisticsVersion &&
             _lastExactSelectCaseSensitiveLike == CaseSensitiveLike &&
-            _lastExactSelectNormalizedSql != null &&
             _lastExactSelectCacheKey != null)
         {
-            normalizedSql = _lastExactSelectNormalizedSql;
             cacheKey = _lastExactSelectCacheKey;
             return true;
         }
-        normalizedSql = string.Empty;
         cacheKey = string.Empty;
         return false;
     }
@@ -171,7 +157,7 @@ public sealed partial class SatsaviConnection
     private bool TryGetLastExactSelectTemplate(string sql, out Vdbe? template)
     {
         template = null;
-        if (TryGetLastExactSelectCacheKey(sql, out _, out _) &&
+        if (TryGetLastExactSelectCacheKey(sql, out _) &&
             _lastExactSelectTemplate != null)
         {
             template = _lastExactSelectTemplate;
@@ -180,11 +166,9 @@ public sealed partial class SatsaviConnection
         return false;
     }
 
-    private void StoreLastExactSelectCacheEntry(
-        string sql, string normalizedSql, string cacheKey, Vdbe templateSource)
+    private void StoreLastExactSelectCacheEntry(string sql, string cacheKey, Vdbe templateSource)
     {
         _lastExactSelectSql = sql;
-        _lastExactSelectNormalizedSql = normalizedSql;
         _lastExactSelectCacheKey = cacheKey;
         _lastExactSelectTemplate = templateSource.CloneTemplate();
         _lastExactSelectSchemaVersion = Schema.SchemaVersion;
@@ -195,7 +179,6 @@ public sealed partial class SatsaviConnection
     private void ClearLastExactSelectCache()
     {
         _lastExactSelectSql = null;
-        _lastExactSelectNormalizedSql = null;
         _lastExactSelectCacheKey = null;
         _lastExactSelectTemplate = null;
         _lastExactSelectSchemaVersion = -1;

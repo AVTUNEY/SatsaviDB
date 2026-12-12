@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -84,7 +85,7 @@ internal static class PhysicalJoinReorderRules
                 return false;
         }
 
-        var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var aliases = new HashSet<string>(SqlIdentifier.Comparer);
         foreach (var column in sel.Columns)
         {
             if (column.Alias != null)
@@ -191,7 +192,7 @@ internal static class PhysicalJoinReorderRules
             {
                 string itemName = item.Alias ?? item.TableName ?? "";
                 if (tableStar != null &&
-                    !string.Equals(tableStar, itemName, StringComparison.OrdinalIgnoreCase))
+                    !SqlIdentifier.Equals(tableStar, itemName))
                 {
                     continue;
                 }
@@ -293,9 +294,9 @@ internal static class PhysicalJoinReorderRules
         string dimAAlias = dimA.Alias ?? dimA.TableName!;
         string factAlias = fact.Alias ?? fact.TableName!;
         string dimBAlias = dimB.Alias ?? dimB.TableName!;
-        if (string.Equals(dimAAlias, factAlias, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(dimAAlias, dimBAlias, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(factAlias, dimBAlias, StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(dimAAlias, factAlias) ||
+            SqlIdentifier.Equals(dimAAlias, dimBAlias) ||
+            SqlIdentifier.Equals(factAlias, dimBAlias))
             return;
 
         if (!AllGroupByColumnsFromEitherAlias(sel.GroupBy, dimAAlias, dimBAlias))
@@ -369,7 +370,7 @@ internal static class PhysicalJoinReorderRules
 
             aliases[i] = item.Alias ?? item.TableName!;
             for (int j = 0; j < i; j++)
-                if (string.Equals(aliases[i], aliases[j], StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(aliases[i], aliases[j]))
                     return;
 
             tables[i] = schema.FindTable(item.TableName!, item.SchemaName ?? "main");
@@ -400,7 +401,7 @@ internal static class PhysicalJoinReorderRules
 
         var placed = new bool[count];
         var consumedPredicate = new bool[count];
-        var placedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { aliases[driver] };
+        var placedAliases = new HashSet<string>(SqlIdentifier.Comparer) { aliases[driver] };
         var reordered = new List<FromItem>(count)
         {
             CloneFromItem(sel.From[driver], JoinType.None, null)
@@ -476,7 +477,7 @@ internal static class PhysicalJoinReorderRules
 
         string leftAlias = left.Alias ?? left.TableName!;
         string rightAlias = right.Alias ?? right.TableName!;
-        if (string.Equals(leftAlias, rightAlias, StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(leftAlias, rightAlias))
             return;
 
         var leftTable = schema.FindTable(left.TableName!, left.SchemaName ?? "main");
@@ -569,7 +570,7 @@ internal static class PhysicalJoinReorderRules
 
     private static bool IsColumnFromAlias(Expr? expr, string alias)
         => expr?.Kind == ExprKind.Column &&
-           string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(expr.TableName, alias);
 
     private static bool HasLocalSelectiveWhereTerm(Expr? where, string alias)
     {
@@ -577,7 +578,7 @@ internal static class PhysicalJoinReorderRules
         for (int i = 0; i < terms.Count; i++)
         {
             var term = terms[i];
-            if (!string.Equals(term.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(term.TableAlias, alias))
                 continue;
             if (term.Op is "=" or "IN" or "IS NULL" or "LIKE_PREFIX" or ">" or ">=" or "<" or "<=")
                 return true;
@@ -592,7 +593,7 @@ internal static class PhysicalJoinReorderRules
         for (int i = 0; i < terms.Count; i++)
         {
             var term = terms[i];
-            if (!string.Equals(term.TableAlias, alias, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(term.TableAlias, alias))
                 continue;
 
             score += term.Op switch
@@ -660,7 +661,7 @@ internal static class PhysicalJoinReorderRules
     private static void CollectAndConjuncts(Expr expr, List<Expr> result)
     {
         if (expr.Kind == ExprKind.Binary &&
-            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expr.Name, "AND") &&
             expr.Args != null && expr.Args.Count == 2)
         {
             CollectAndConjuncts(expr.Args[0], result);
@@ -693,7 +694,7 @@ internal static class PhysicalJoinReorderRules
             return false;
         if (expr.Kind == ExprKind.Column)
             return expr.TableName != null &&
-                   !string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase);
+                   !SqlIdentifier.Equals(expr.TableName, alias);
         if (expr.Args == null)
             return false;
         for (int i = 0; i < expr.Args.Count; i++)
@@ -730,7 +731,7 @@ internal static class PhysicalJoinReorderRules
                 return false;
             for (int i = 0; i < aliases.Length; i++)
             {
-                if (!string.Equals(expr.TableName, aliases[i], StringComparison.OrdinalIgnoreCase))
+                if (!SqlIdentifier.Equals(expr.TableName, aliases[i]))
                     continue;
                 return !placed[i] && i != allowedUnplaced;
             }
@@ -822,7 +823,7 @@ internal static class PhysicalJoinReorderRules
             if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr == null &&
                 index.Columns.Count > 0 &&
-                string.Equals(index.Columns[0], columnName, StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(index.Columns[0], columnName))
                 return true;
         }
         return false;
@@ -835,7 +836,7 @@ internal static class PhysicalJoinReorderRules
         for (int i = 0; i < table.Columns.Count; i++)
         {
             var column = table.Columns[i];
-            if (string.Equals(column.Name, columnName, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(column.Name, columnName))
                 return column;
         }
         return null;

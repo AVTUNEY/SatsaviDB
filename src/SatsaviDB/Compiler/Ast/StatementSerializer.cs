@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -467,9 +468,9 @@ internal static class StatementSerializer
 
     private static bool IsBareDateTimeKeyword(Expr e)
         => (e.Args == null || e.Args.Count == 0) && e.Over == null && e.Filter == null && !e.Distinct &&
-           (string.Equals(e.Name, "current_date", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(e.Name, "current_time", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(e.Name, "current_timestamp", StringComparison.OrdinalIgnoreCase));
+           (SqlIdentifier.Equals(e.Name, "current_date") ||
+            SqlIdentifier.Equals(e.Name, "current_time") ||
+            SqlIdentifier.Equals(e.Name, "current_timestamp"));
 
     private static void AppendFunction(StringBuilder sb, Expr e)
     {

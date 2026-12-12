@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void SplitWhereForCursor(
@@ -27,7 +27,7 @@ internal static partial class PhysicalSelectCompiler
         Func<Expr, bool> predicate)
     {
         if (expr.Kind == ExprKind.Binary &&
-            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expr.Name, "AND") &&
             expr.Args?.Count == 2)
         {
             SplitAndConjuncts(expr.Args[0], matches, remaining, predicate);
@@ -114,7 +114,7 @@ internal static partial class PhysicalSelectCompiler
     private static void RemovePlannedAccessTerms(Expr expr, List<WhereTerm> usedTerms, List<Expr> kept)
     {
         if (expr.Kind == ExprKind.Binary &&
-            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expr.Name, "AND") &&
             expr.Args?.Count == 2)
         {
             RemovePlannedAccessTerms(expr.Args[0], usedTerms, kept);
@@ -135,7 +135,7 @@ internal static partial class PhysicalSelectCompiler
             return false;
 
         var op = expr.Name ?? "";
-        if (string.Equals(op, term.Op, StringComparison.OrdinalIgnoreCase) &&
+        if (SqlIdentifier.Equals(op, term.Op) &&
             ExprSideMatchesWhereTerm(expr.Args[0], term, matchColumn: true) &&
             ExprSideMatchesWhereTerm(expr.Args[1], term, matchColumn: false))
         {
@@ -143,7 +143,7 @@ internal static partial class PhysicalSelectCompiler
         }
 
         var flippedOp = QueryPlanningHelpers.FlipOp(op);
-        return string.Equals(flippedOp, term.Op, StringComparison.OrdinalIgnoreCase) &&
+        return SqlIdentifier.Equals(flippedOp, term.Op) &&
                ExprSideMatchesWhereTerm(expr.Args[1], term, matchColumn: true) &&
                ExprSideMatchesWhereTerm(expr.Args[0], term, matchColumn: false);
     }
@@ -151,24 +151,23 @@ internal static partial class PhysicalSelectCompiler
     private static bool ExprSideMatchesWhereTerm(Expr expr, WhereTerm term, bool matchColumn)
     {
         if (!matchColumn)
-            return string.Equals(StatementSerializer.ExprToSql(expr),
-                StatementSerializer.ExprToSql(term.ValueExpr),
-                StringComparison.OrdinalIgnoreCase);
+            return SqlIdentifier.Equals(StatementSerializer.ExprToSql(expr),
+                StatementSerializer.ExprToSql(term.ValueExpr));
 
         if (term.ExprSql != null)
-            return string.Equals(StatementSerializer.ExprToSql(expr), term.ExprSql, StringComparison.OrdinalIgnoreCase);
+            return SqlIdentifier.Equals(StatementSerializer.ExprToSql(expr), term.ExprSql);
 
         if (expr.Kind == ExprKind.Column)
         {
-            if (!string.Equals(expr.Name ?? "", term.ColName, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(expr.Name ?? "", term.ColName))
                 return false;
             return string.IsNullOrEmpty(term.TableAlias) ||
-                   string.Equals(expr.TableName ?? "", term.TableAlias, StringComparison.OrdinalIgnoreCase);
+                   SqlIdentifier.Equals(expr.TableName ?? "", term.TableAlias);
         }
 
         if (expr.Kind == ExprKind.Rowid)
-            return string.Equals(term.ColName, "rowid", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(term.ColName, "id", StringComparison.OrdinalIgnoreCase);
+            return SqlIdentifier.Equals(term.ColName, "rowid") ||
+                   SqlIdentifier.Equals(term.ColName, "id");
 
         return false;
     }

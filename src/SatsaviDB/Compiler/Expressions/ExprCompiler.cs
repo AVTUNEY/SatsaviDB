@@ -1,4 +1,5 @@
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -18,8 +19,8 @@ internal partial class CompileContext
             var (alias, table, cursor) = Tables[ScopeOrderIndex(n)];
             if (tbl != null)
             {
-                bool matchAlias = alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase);
-                bool matchName = string.Equals(table.Name, tbl, StringComparison.OrdinalIgnoreCase);
+                bool matchAlias = alias != null && SqlIdentifier.Equals(alias, tbl);
+                bool matchName = SqlIdentifier.Equals(table.Name, tbl);
                 if (!matchAlias && !matchName) continue;
             }
             int col = table.ColumnIndex(colName);
@@ -36,8 +37,8 @@ internal partial class CompileContext
             var (alias, table, cursor) = Tables[ScopeOrderIndex(n)];
             if (tbl != null)
             {
-                bool matchAlias = alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase);
-                bool matchName = string.Equals(table.Name, tbl, StringComparison.OrdinalIgnoreCase);
+                bool matchAlias = alias != null && SqlIdentifier.Equals(alias, tbl);
+                bool matchName = SqlIdentifier.Equals(table.Name, tbl);
                 if (!matchAlias && !matchName) continue;
             }
             int col = table.ColumnIndex(colName);
@@ -49,9 +50,9 @@ internal partial class CompileContext
     public int InlineScopeDepth;
 
     public static bool IsRowidName(string? name)
-        => string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "oid", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "_rowid_", StringComparison.OrdinalIgnoreCase);
+        => SqlIdentifier.Equals(name, "rowid") ||
+           SqlIdentifier.Equals(name, "oid") ||
+           SqlIdentifier.Equals(name, "_rowid_");
 
     public bool TryResolveRowidCursor(string? tbl, out int cursor)
     {
@@ -59,8 +60,8 @@ internal partial class CompileContext
         {
             var (alias, table, candidate) = Tables[ScopeOrderIndex(n)];
             if (tbl != null &&
-                !(alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase)) &&
-                !string.Equals(table.Name, tbl, StringComparison.OrdinalIgnoreCase))
+                !(alias != null && SqlIdentifier.Equals(alias, tbl)) &&
+                !SqlIdentifier.Equals(table.Name, tbl))
                 continue;
             cursor = candidate;
             return true;
@@ -89,7 +90,7 @@ internal partial class CompileContext
 
     public int AllocTemp(int n = 1) => Builder.AllocReg(n);
 
-    public Dictionary<string, (int cursor, TableInfo ti)> CteDefs = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, (int cursor, TableInfo ti)> CteDefs = new(SqlIdentifier.Comparer);
     public string CtePrefix = "";
     public List<CteDefinition>? VisibleCtes;
     public int RowBaseReg = -1;
@@ -276,7 +277,7 @@ internal static partial class ExprCompiler
 
                     if (expr.TableName != null && ctx.Schema.TriggerTableInfo != null)
                     {
-                        if (string.Equals(expr.TableName, "NEW", StringComparison.OrdinalIgnoreCase)
+                        if (SqlIdentifier.Equals(expr.TableName, "NEW")
                             && ctx.Schema.TriggerNewRow != null)
                         {
                             int ci = ctx.Schema.TriggerTableInfo.ColumnIndex(expr.Name ?? "");
@@ -286,7 +287,7 @@ internal static partial class ExprCompiler
                                 break;
                             }
                         }
-                        if (string.Equals(expr.TableName, "OLD", StringComparison.OrdinalIgnoreCase)
+                        if (SqlIdentifier.Equals(expr.TableName, "OLD")
                             && ctx.Schema.TriggerOldRow != null)
                         {
                             int ci = ctx.Schema.TriggerTableInfo.ColumnIndex(expr.Name ?? "");
@@ -301,7 +302,7 @@ internal static partial class ExprCompiler
                     if (ctx.RowBaseReg >= 0 && ctx.RowTable != null)
                     {
                         if ((expr.TableName == null && !ctx.RowRequiresQualifier) ||
-                            string.Equals(expr.TableName, ctx.RowTableName, StringComparison.OrdinalIgnoreCase))
+                            SqlIdentifier.Equals(expr.TableName, ctx.RowTableName))
                         {
                             int colIdx2 = ctx.RowTable.ColumnIndex(expr.Name ?? "");
                             if (colIdx2 >= 0)
@@ -343,7 +344,7 @@ internal static partial class ExprCompiler
             case ExprKind.Rowid:
                 {
                     if (ctx.RowRowidReg >= 0 &&
-                        (expr.TableName == null || string.Equals(expr.TableName, ctx.RowTableName, StringComparison.OrdinalIgnoreCase)))
+                        (expr.TableName == null || SqlIdentifier.Equals(expr.TableName, ctx.RowTableName)))
                     {
                         b.AddOp2(Opcode.SCopy, ctx.RowRowidReg, targetReg);
                         break;
@@ -623,21 +624,21 @@ internal static partial class ExprCompiler
                         break;
 
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 &&
-                        string.Equals(expr.Name, "ROW_NUMBER", StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(expr.Name, "ROW_NUMBER"))
                     {
                         b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, targetReg);
                         break;
                     }
 
                     if (expr.Over != null && ctx.WindowRankReg >= 0 &&
-                        string.Equals(expr.Name, "RANK", StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(expr.Name, "RANK"))
                     {
                         b.AddOp2(Opcode.SCopy, ctx.WindowRankReg, targetReg);
                         break;
                     }
 
                     if (expr.Over != null && ctx.WindowDenseRankReg >= 0 &&
-                        string.Equals(expr.Name, "DENSE_RANK", StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(expr.Name, "DENSE_RANK"))
                     {
                         b.AddOp2(Opcode.SCopy, ctx.WindowDenseRankReg, targetReg);
                         break;
@@ -672,7 +673,7 @@ internal static partial class ExprCompiler
                     }
 
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
-                        string.Equals(expr.Name, "NTILE", StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(expr.Name, "NTILE"))
                     {
                         int nTileReg = ctx.AllocTemp();
                         int iRowReg = ctx.AllocTemp();
@@ -724,7 +725,7 @@ internal static partial class ExprCompiler
                     }
 
                     if (expr.Over != null && ctx.WindowCounterReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
-                        string.Equals(expr.Name, "CUME_DIST", StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(expr.Name, "CUME_DIST"))
                     {
                         int oneRealR = ctx.AllocTemp();
                         int realCntReg = ctx.AllocTemp();
@@ -739,7 +740,7 @@ internal static partial class ExprCompiler
                     }
 
                     if (expr.Over != null && ctx.WindowRankReg >= 0 && ctx.WindowTotalRowsReg >= 0 &&
-                        string.Equals(expr.Name, "PERCENT_RANK", StringComparison.OrdinalIgnoreCase))
+                        SqlIdentifier.Equals(expr.Name, "PERCENT_RANK"))
                     {
 
                         int denomReg = ctx.AllocTemp();

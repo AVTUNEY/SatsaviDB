@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -225,7 +226,7 @@ internal static partial class PhysicalSelectCompiler
                         bool matches = true;
                         for (int i = 0; i < gbCols.Count; i++)
                         {
-                            if (!string.Equals(idx.Columns[i], gbCols[i], StringComparison.OrdinalIgnoreCase) ||
+                            if (!SqlIdentifier.Equals(idx.Columns[i], gbCols[i]) ||
                                 (requestedAggOrderBy && idx.Descending[i]))
                             {
                                 matches = false;
@@ -274,10 +275,8 @@ internal static partial class PhysicalSelectCompiler
                             bool matches = true;
                             for (int i = 0; i < nGroupBy; i++)
                             {
-                                if (!string.Equals(
-                                        idx.Columns[prefixCount + i],
-                                        sel.GroupBy![i].Name,
-                                        StringComparison.OrdinalIgnoreCase) ||
+                                if (!SqlIdentifier.Equals(idx.Columns[prefixCount + i],
+                                        sel.GroupBy![i].Name) ||
                                     (requestedAggOrderBy &&
                                      prefixCount + i < idx.Descending.Count &&
                                      idx.Descending[prefixCount + i]))
@@ -346,7 +345,7 @@ internal static partial class PhysicalSelectCompiler
                     var tblQual = gbExpr.TableName;
                     string outerRefName = outerTblEntry.Alias ?? outerTblEntry.Table.Name;
                     if (tblQual != null
-                        && !string.Equals(tblQual, outerRefName, StringComparison.OrdinalIgnoreCase))
+                        && !SqlIdentifier.Equals(tblQual, outerRefName))
                     {
                         allGbOuter = false;
                         break;
@@ -357,14 +356,13 @@ internal static partial class PhysicalSelectCompiler
                         for (int ti2 = 1; ti2 < ctx.Tables.Count && allGbOuter; ti2++)
                         {
                             if (ctx.Tables[ti2].Table?.Columns.Any(c =>
-                                    string.Equals(c.Name, gbExpr.Name,
-                                        StringComparison.OrdinalIgnoreCase)) == true)
+                                    SqlIdentifier.Equals(c.Name, gbExpr.Name)) == true)
                                 allGbOuter = false;
                         }
                     }
 
                     var outerCol = outerTblEntry.Table.Columns.FirstOrDefault(c =>
-                        string.Equals(c.Name, gbExpr.Name, StringComparison.OrdinalIgnoreCase));
+                        SqlIdentifier.Equals(c.Name, gbExpr.Name));
                     if (outerCol != null && IsIntegerPrimaryKey(outerCol)) hasOuterPk = true;
                 }
 
@@ -398,7 +396,7 @@ internal static partial class PhysicalSelectCompiler
                     bool found = false;
                     for (int k = 0; k < nGroupBy; k++)
                     {
-                        if (string.Equals(sel.GroupBy![k].Name, e2c.Name, StringComparison.OrdinalIgnoreCase))
+                        if (SqlIdentifier.Equals(sel.GroupBy![k].Name, e2c.Name))
                         {
                             found = true;
                             break;

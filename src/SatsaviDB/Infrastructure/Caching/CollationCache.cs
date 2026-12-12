@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Infrastructure.Caching
 {
@@ -27,14 +28,14 @@ namespace SatsaviDB.Infrastructure.Caching
         {
             if (collation == null || collation.Length == 0) return false;
             if (ReferenceEquals(collation, "NOCASE")) return true;
-            return string.Equals(collation, "NOCASE", StringComparison.OrdinalIgnoreCase);
+            return SqlIdentifier.Equals(collation, "NOCASE");
         }
 
         public static bool IsRtrim(string? collation)
         {
             if (collation == null || collation.Length == 0) return false;
             if (ReferenceEquals(collation, "RTRIM")) return true;
-            return string.Equals(collation, "RTRIM", StringComparison.OrdinalIgnoreCase);
+            return SqlIdentifier.Equals(collation, "RTRIM");
         }
 
         public static void Clear()

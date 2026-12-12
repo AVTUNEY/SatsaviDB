@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Functions;
 
@@ -152,10 +153,10 @@ internal static class FunctionRegistry
     public const string ScalarMinName = "__scalar_min";
 
     private static readonly ConcurrentDictionary<string, FuncDef[]> _funcs =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(SqlIdentifier.Comparer);
 
     private static readonly Dictionary<string, (int Min, int Max)> s_windowFunctions =
-        new(StringComparer.OrdinalIgnoreCase)
+        new(SqlIdentifier.Comparer)
         {
             ["row_number"] = (0, 0),
             ["rank"] = (0, 0),
@@ -297,18 +298,18 @@ internal static class FunctionRegistry
     {
         if (argCount < 2)
             return null;
-        if (string.Equals(name, "max", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(name, "max"))
             return ScalarMaxName;
-        if (string.Equals(name, "min", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(name, "min"))
             return ScalarMinName;
         return null;
     }
 
     public static string DisplayName(string name)
     {
-        if (string.Equals(name, ScalarMaxName, StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(name, ScalarMaxName))
             return "MAX";
-        if (string.Equals(name, ScalarMinName, StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(name, ScalarMinName))
             return "MIN";
         return name;
     }

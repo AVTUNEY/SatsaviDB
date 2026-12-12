@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -25,7 +26,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 if (candidate.HasCollatedKeyColumns) continue;
                 if (accessPath.IndexName != null &&
-                    string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(candidate.Name, accessPath.IndexName))
                 {
                     continue;
                 }
@@ -67,7 +68,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 if (candidate.HasCollatedKeyColumns) continue;
                 if (accessPath.IndexName != null &&
-                    string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(candidate.Name, accessPath.IndexName))
                 {
                     continue;
                 }

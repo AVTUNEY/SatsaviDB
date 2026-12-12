@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -381,10 +382,10 @@ internal sealed partial class Parser
             _tok.Next(); _tok.Expect(TokenType.LParen);
             var raiseHow = RaiseType.Abort;
             var raiseT = _tok.Peek();
-            if (raiseT.Type == TokenType.Abort || (raiseT.Type == TokenType.Id && string.Equals(raiseT.Value, "ABORT", StringComparison.OrdinalIgnoreCase))) { _tok.Next(); raiseHow = RaiseType.Abort; }
-            else if (raiseT.Type == TokenType.Fail || (raiseT.Type == TokenType.Id && string.Equals(raiseT.Value, "FAIL", StringComparison.OrdinalIgnoreCase))) { _tok.Next(); raiseHow = RaiseType.Fail; }
-            else if (raiseT.Type == TokenType.Ignore || (raiseT.Type == TokenType.Id && string.Equals(raiseT.Value, "IGNORE", StringComparison.OrdinalIgnoreCase))) { _tok.Next(); raiseHow = RaiseType.Ignore; }
-            else if (raiseT.Type == TokenType.Rollback2 || (raiseT.Type == TokenType.Id && string.Equals(raiseT.Value, "ROLLBACK", StringComparison.OrdinalIgnoreCase))) { _tok.Next(); raiseHow = RaiseType.Rollback; }
+            if (raiseT.Type == TokenType.Abort || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "ABORT"))) { _tok.Next(); raiseHow = RaiseType.Abort; }
+            else if (raiseT.Type == TokenType.Fail || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "FAIL"))) { _tok.Next(); raiseHow = RaiseType.Fail; }
+            else if (raiseT.Type == TokenType.Ignore || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "IGNORE"))) { _tok.Next(); raiseHow = RaiseType.Ignore; }
+            else if (raiseT.Type == TokenType.Rollback2 || (raiseT.Type == TokenType.Id && SqlIdentifier.Equals(raiseT.Value, "ROLLBACK"))) { _tok.Next(); raiseHow = RaiseType.Rollback; }
             string? raiseMsg = null;
             if (_tok.TryConsume(TokenType.Comma))
             {
@@ -464,10 +465,10 @@ internal sealed partial class Parser
                         over = new WindowSpec { WindowName = wrefName };
                     }
                 }
-                return new Expr { Kind = ExprKind.Function, Name = name.ToUpperInvariant(), Args = args, Distinct = distinct, Over = over, Filter = filterExpr };
+                return new FunctionCallExpr { Kind = ExprKind.Function, Name = name.ToUpperInvariant(), Spelling = name, Args = args, Distinct = distinct, Over = over, Filter = filterExpr };
             }
 
-            if (string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(name, "rowid"))
                 return new Expr { Kind = ExprKind.Rowid };
 
             return new Expr { Kind = ExprKind.Column, Name = name, DoubleQuoted = _tok.IsDoubleQuoted(t) };
@@ -564,7 +565,7 @@ internal sealed partial class Parser
         var rhs = ParseBinaryExpr(5);
         Expr? escape = null;
         if (_tok.Check(TokenType.Escape) ||
-            (_tok.Check(TokenType.Id) && string.Equals(_tok.Peek().Value, "ESCAPE", StringComparison.OrdinalIgnoreCase)))
+            (_tok.Check(TokenType.Id) && SqlIdentifier.Equals(_tok.Peek().Value, "ESCAPE")))
         {
             _tok.Next();
             escape = ParsePrimary();

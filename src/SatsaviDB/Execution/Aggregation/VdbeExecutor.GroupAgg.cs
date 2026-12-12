@@ -1,6 +1,7 @@
 using System.Buffers;
 using SatsaviDB.Functions;
 using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Execution;
 
@@ -428,24 +429,24 @@ internal sealed partial class VdbeExecutor
             return kind;
 
         kind = GroupAggFastKind.None;
-        if (string.Equals(fn.FunctionName, "count", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(fn.FunctionName, "count"))
         {
             kind = fn.ArgCount == 0 ? GroupAggFastKind.CountAll :
                 fn.ArgCount == 1 ? GroupAggFastKind.CountNonNull : GroupAggFastKind.None;
         }
-        else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "sum", StringComparison.OrdinalIgnoreCase))
+        else if (fn.ArgCount == 1 && SqlIdentifier.Equals(fn.FunctionName, "sum"))
         {
             kind = GroupAggFastKind.Sum;
         }
-        else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "avg", StringComparison.OrdinalIgnoreCase))
+        else if (fn.ArgCount == 1 && SqlIdentifier.Equals(fn.FunctionName, "avg"))
         {
             kind = GroupAggFastKind.Avg;
         }
-        else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "min", StringComparison.OrdinalIgnoreCase))
+        else if (fn.ArgCount == 1 && SqlIdentifier.Equals(fn.FunctionName, "min"))
         {
             kind = GroupAggFastKind.Min;
         }
-        else if (fn.ArgCount == 1 && string.Equals(fn.FunctionName, "max", StringComparison.OrdinalIgnoreCase))
+        else if (fn.ArgCount == 1 && SqlIdentifier.Equals(fn.FunctionName, "max"))
         {
             kind = GroupAggFastKind.Max;
         }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Infrastructure.Caching;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -91,7 +92,7 @@ internal static partial class PhysicalPlanCompiler
             if (expr.Kind != ExprKind.Column || expr.Name == null)
                 continue;
 
-            if (!string.Equals(expr.Name, projectedColumn.Name, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(expr.Name, projectedColumn.Name))
                 continue;
 
             if (!string.IsNullOrEmpty(expr.TableName))
@@ -101,8 +102,8 @@ internal static partial class PhysicalPlanCompiler
                 {
                     if (BindingScope.IsHiddenRowidColumn(projectedColumn))
                     {
-                        if (string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                        if (SqlIdentifier.Equals(expr.TableName, alias) ||
+                            SqlIdentifier.Equals(expr.TableName, table.Name))
                         {
                             matchesTable = true;
                             break;
@@ -118,8 +119,8 @@ internal static partial class PhysicalPlanCompiler
                         continue;
                     }
 
-                    if (string.Equals(expr.TableName, alias, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(expr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(expr.TableName, alias) ||
+                        SqlIdentifier.Equals(expr.TableName, table.Name))
                     {
                         matchesTable = true;
                         break;

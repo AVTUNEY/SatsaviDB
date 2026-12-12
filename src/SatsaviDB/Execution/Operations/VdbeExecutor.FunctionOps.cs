@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Text;
 using SatsaviDB.Functions;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Execution;
 
@@ -11,20 +12,20 @@ internal sealed partial class VdbeExecutor
         if (name == null)
             return false;
 
-        if (string.Equals(name, "length", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(name, "char_length", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(name, "length") ||
+            SqlIdentifier.Equals(name, "char_length"))
         {
             FastLength(in arg, ref result);
             return true;
         }
 
-        if (string.Equals(name, "lower", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(name, "lower"))
         {
             FastAsciiCase(in arg, ref result, toUpper: false);
             return true;
         }
 
-        if (string.Equals(name, "upper", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(name, "upper"))
         {
             FastAsciiCase(in arg, ref result, toUpper: true);
             return true;
@@ -196,15 +197,15 @@ internal sealed partial class VdbeExecutor
             return false;
 
         if ((argumentCount == 2 || argumentCount == 3) &&
-            (string.Equals(name, "substr", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(name, "substring", StringComparison.OrdinalIgnoreCase)))
+            (SqlIdentifier.Equals(name, "substr") ||
+             SqlIdentifier.Equals(name, "substring")))
         {
             return TryFastAsciiSubstring(
                 registers, argumentBase, argumentCount, ref result);
         }
 
         if (argumentCount == 3 &&
-            string.Equals(name, "replace", StringComparison.OrdinalIgnoreCase))
+            SqlIdentifier.Equals(name, "replace"))
         {
             return TryFastUtf8Replace(registers, argumentBase, ref result);
         }

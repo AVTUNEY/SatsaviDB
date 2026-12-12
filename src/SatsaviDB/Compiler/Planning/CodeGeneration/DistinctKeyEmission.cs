@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -33,9 +34,9 @@ internal static class DistinctKeyEmission
 
     public static int CollationCode(string? collation)
     {
-        if (string.Equals(collation, "NOCASE", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(collation, "NOCASE"))
             return VdbeOpFlags.DistinctKeyNoCase;
-        if (string.Equals(collation, "RTRIM", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(collation, "RTRIM"))
             return VdbeOpFlags.DistinctKeyRtrim;
         return VdbeOpFlags.DistinctKeyBinary;
     }

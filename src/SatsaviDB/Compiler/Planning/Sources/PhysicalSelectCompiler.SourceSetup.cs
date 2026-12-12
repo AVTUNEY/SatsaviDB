@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Infrastructure.Caching;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private sealed class PhysicalSourceSetup
@@ -27,7 +27,7 @@ internal static partial class PhysicalSelectCompiler
     {
         var setup = new PhysicalSourceSetup();
 
-        var cteNameSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cteNameSet = new HashSet<string>(SqlIdentifier.Comparer);
         if (sel.Ctes != null)
             foreach (var cte in sel.Ctes) cteNameSet.Add(cte.Name);
 

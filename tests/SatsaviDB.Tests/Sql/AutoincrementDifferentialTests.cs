@@ -18,7 +18,7 @@ public sealed class AutoincrementDifferentialTests
                 .AppendLine(SqliteScriptDifferential.RunSatsavi(harness.Satsavi, sql.Replace("SEQUENCE", "satsavi_sequence")));
         }
 
-        Assert.Equal(expected.ToString(), actual.ToString(), ignoreCase: true);
+        Assert.Equal(expected.ToString(), actual.ToString());
     }
 
     [Fact]

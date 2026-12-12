@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
 using VdbeType = SatsaviDB.Execution.Vdbe;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -72,7 +73,7 @@ internal static partial class DmlCompiler
         {
             bool delIsAttached = table != null &&
                                  !string.IsNullOrEmpty(table.Schema) &&
-                                 !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase);
+                                 !SqlIdentifier.Equals(table.Schema, "main");
             if (delIsAttached)
                 b.AddOp4Str(Opcode.OpenWrite, cursor, rootPage, 0, $"{table!.Schema}.{del.Table}");
             else
@@ -283,8 +284,7 @@ internal static partial class DmlCompiler
                 int seekIndexPosition = -1;
                 for (int ii = 0; ii < delIndexes.Count; ii++)
                 {
-                    if (string.Equals(delIndexes[ii].Name, delQPlan.IndexName,
-                            StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(delIndexes[ii].Name, delQPlan.IndexName))
                     {
                         seekIndexPosition = ii;
                         break;
