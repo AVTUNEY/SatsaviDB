@@ -18,7 +18,7 @@ Bug: <SYMPTOM, failing test or repro, PLAN item ID>.
 3. Make the smallest fix. Run the focused tests, then the full suite. For storage/transaction code also run
    tools/durability-gate.ps1.
 4. Update the module doc (invariants / process-wide state / known issues) and the PLAN item status.
-5. Run scripts/check-comments.sh and scripts/check-doc-sizes.sh.
+5. Run scripts/check-comments.sh --all and scripts/check-doc-sizes.sh.
 Report: root cause, the test, the fix, actual test summary lines. Do not commit unless asked.
 ```
 

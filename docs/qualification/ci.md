@@ -53,6 +53,7 @@ Triggers: `push` to `main`, every `pull_request`, `schedule` cron `17 2 * * *`
 
 | Job | Runs on | Timeout | When | What it runs |
 | --- | --- | --- | --- | --- |
+| `source-hygiene` | ubuntu | 10 min | always | `scripts/check-comments.sh --all` (no comments in any tracked `.cs` file, ADR-0001); `dotnet build src/SatsaviDB/SatsaviDB.csproj -p:CheckUnusedUsings=true` (IDE0005, see below) |
 | `package-contract` | ubuntu | 15 min | always | `dotnet restore SatsaviDB.slnx`; `tools/package-smoke.ps1 -Configuration Release -NoRestore` |
 | `native-cli` | ubuntu, macOS, Windows (`fail-fast: false`) | 20 min | always | `tools/native-cli-smoke.ps1 -Configuration Release` |
 | `durability` | ubuntu, macOS, Windows (`fail-fast: false`) | 20 min | always | Full test suite; power-cut smoke; OS-specific shared-WAL filter (below) |
@@ -62,6 +63,19 @@ Triggers: `push` to `main`, every `pull_request`, `schedule` cron `17 2 * * *`
 | `storage-soak` | ubuntu | 75 min | schedule, dispatch | `tools/storage-soak.ps1 -DurationMinutes 60 -NoBuild` |
 | `ext4-device-loss` | ubuntu | 30 min | schedule, dispatch | Docker image build, six campaigns, manifest + validation, uploads `powercut-ci-device-loss` |
 | `release-candidate` | ubuntu | 120 min | dispatch with `release_candidate: true` | `tools/release-candidate-gate.ps1 -SkipTiming` |
+
+### `source-hygiene` job
+
+`scripts/check-comments.sh --all` fails on any `//`, `/* */`, `///` or
+`#region` in a tracked `.cs` file. The second step exists because XML
+documentation generation is off (`Directory.Build.props`, ADR-0001): Roslyn
+runs IDE0005 (unnecessary `using`, a warning for `src/SatsaviDB/Api` and
+`src/SatsaviDB/Storage/VirtualFileSystem` in `.editorconfig`) during a build
+only when documentation comments are parsed. A normal build suppresses the
+`EnableGenerateDocumentationFile` notice and so does not check IDE0005;
+`-p:CheckUnusedUsings=true` turns `GenerateDocumentationFile` back on (with
+CS1591 suppressed) for this one build so the check still runs. Run the same
+command locally after editing `using` directives in those folders.
 
 ### `durability` job steps
 
