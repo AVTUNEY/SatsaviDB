@@ -41,7 +41,7 @@ The earlier tier-2 fast-path chain also handles `TryCompileSimpleCountStar`, `Tr
 
 ## Invariants
 
-- `TryEmitIndexedCountStar` requires `RemainingTerms.Count == 0` before using `IndexCountRange`, i.e. it trusts the index bounds to be the whole WHERE. Other `FilteredAggregateEmitter` paths evaluate the full `select.Where` per row (`EmitWherePredicate`).
+- `TryEmitIndexedCountStar` uses `IndexCountRange` only when every WHERE conjunct is a term of the access path (`WhereFullyCoveredByAccessPath`; `RemainingTerms` lists only sargable terms, so an expression conjunct such as `amount * 1 < 30` used to be dropped). The only remaining terms it accepts are both range bounds given as parameters (`OnlyParameterRangeBoundsRemain`, the `category = ?1 AND amount >= ?2 AND amount < ?3` shape): it then applies the indexed columns' comparison affinity to the seek and stop keys (`Opcode.Affinity`) and exits with count 0 when a bound is NULL, and it declines unless every key column has numeric affinity, so the result matches the per-row comparison of the general path. Other `FilteredAggregateEmitter` paths evaluate the full `select.Where` per row (`EmitWherePredicate`).
 - A GROUP BY with no aggregates reaches this area only when some group key is not projected; otherwise `QueryOptimizer.NormalizeGroupByWithoutAggregates` turns it into DISTINCT first ([access-paths.md](access-paths.md)).
 - Group boundaries in the sorter-based and streaming emitters (`EmitGroupedSorterDrainLoop`, `StreamingAggregateCompilation`) compare keys with `NeNull`, so NULL keys form their own group and NULL to non-NULL is a change.
 - OFFSET in `EmitHavingAndResult` (`ResultEmission.cs`) skips only the current group's row; LIMIT exhaustion jumps to the caller's end label.

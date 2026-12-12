@@ -7,6 +7,7 @@ at most 300 lines; the text of each part is unchanged from the original file.
 | --- | --- | --- |
 | Runtime allocation review (2026-07-16) | [allocation-review/README.md](allocation-review/README.md) | `docs/allocation-review.md` |
 | Scale optimization execution plan (2026-07-17) | [scale-optimization/README.md](scale-optimization/README.md) | `docs/scale-optimization-execution-plan.md` |
+| Parameterized range count, W5.32 (2026-12-12) | [parameterized-range-count-2026-12.md](parameterized-range-count-2026-12.md) | new |
 
 Related current documentation:
 

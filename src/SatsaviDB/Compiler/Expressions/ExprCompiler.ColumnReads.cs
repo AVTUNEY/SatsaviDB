@@ -81,6 +81,14 @@ internal static partial class ExprCompiler
         }
     }
 
+    internal static Affinity ColumnComparisonAffinity(ColumnInfo column)
+    {
+        if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
+            return Affinity.Integer;
+        var affinity = DeclaredTypeAffinity(column.TypeName);
+        return affinity == Affinity.Text ? Affinity.Text : affinity == Affinity.Blob ? Affinity.Blob : Affinity.Numeric;
+    }
+
     private static Affinity DeclaredTypeAffinity(string? typeName)
     {
         if (string.IsNullOrEmpty(typeName))
