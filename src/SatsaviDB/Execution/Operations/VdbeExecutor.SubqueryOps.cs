@@ -13,6 +13,11 @@ internal sealed partial class VdbeExecutor
             if (!string.IsNullOrEmpty(encoded) && _v.Db is global::SatsaviDB.SatsaviConnection trigConn)
             {
                 var commands = GetOrCreateTriggerCommands(trigConn, encoded);
+                if (commands.ReadsRowValues && op.P2 > 0)
+                {
+                    commands.WhenCommand?.DiscardCompiledStatement();
+                    commands.BodyCommand?.DiscardCompiledStatement();
+                }
                 string tableName = commands.TableName;
 
                 int newBase = op.P1;
@@ -145,6 +150,7 @@ internal sealed partial class VdbeExecutor
                 TableName = tableName,
                 WhenCommand = whenCommand,
                 BodyCommand = bodyCommand,
+                ReadsRowValues = ReferencesTriggerRow(whenSql) || ReferencesTriggerRow(sql),
             };
             _frame.TriggerCommands.Add(encoded, commands);
             return commands;
@@ -156,6 +162,12 @@ internal sealed partial class VdbeExecutor
             throw;
         }
     }
+
+    private static bool ReferencesTriggerRow(string sql)
+        => sql.Contains("NEW.", StringComparison.OrdinalIgnoreCase) ||
+           sql.Contains("OLD.", StringComparison.OrdinalIgnoreCase) ||
+           sql.Contains("\"NEW\"", StringComparison.OrdinalIgnoreCase) ||
+           sql.Contains("\"OLD\"", StringComparison.OrdinalIgnoreCase);
 
     private void ExecuteSubquery(in VdbeOp op, Mem[] aMem)
     {

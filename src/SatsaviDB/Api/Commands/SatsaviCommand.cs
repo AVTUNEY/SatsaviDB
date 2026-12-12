@@ -672,6 +672,8 @@ public sealed class SatsaviCommand : IDisposable
         }
     }
 
+    internal void DiscardCompiledStatement() => ReleaseCompiled();
+
     private void ReleaseCompiled()
     {
         if (_compiled == null)

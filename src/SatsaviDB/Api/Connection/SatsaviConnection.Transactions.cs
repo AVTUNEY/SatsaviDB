@@ -97,19 +97,17 @@ public sealed partial class SatsaviConnection
         EnsureOpen();
         SatsaviApiGuard.ThrowIfNoActiveTransaction(
             InExplicitTransaction || _currentTransaction?.IsActive == true);
+        if (!ResolveDeferredForeignKeyViolations())
+        {
+            throw new SatsaviException(
+                "FOREIGN KEY constraint failed",
+                (int)ResultCode.Constraint,
+                ExtendedResultCode.ConstraintForeignKey);
+        }
 
         try
         {
             _transactionContext?.BeginCommit();
-            if (DeferredFkViolations > 0)
-            {
-                DeferredFkViolations = 0;
-                throw CompleteFailedCommit(new SatsaviException(
-                    "FOREIGN KEY constraint failed",
-                    (int)ResultCode.Constraint,
-                    ExtendedResultCode.ConstraintForeignKey));
-            }
-
             var rc = _btree?.Commit() ?? ResultCode.OK;
             if (rc == ResultCode.OK)
             {

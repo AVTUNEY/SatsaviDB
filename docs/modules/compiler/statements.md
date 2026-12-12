@@ -116,8 +116,12 @@ Called by `SqlStatementCompiler.Compile`.
   ephemeral cursor 50 (`CompileDelete`/`CompileUpdate`).
 - Triggers fire through `Opcode.VCallStmt` whose P4 is
   `table \x01 whenSql \x02 bodySql`, built by `TriggerCompiler.EmitTriggers`
-  from `StatementSerializer` output; the executor re-parses and compiles it
-  per row.
+  from `StatementSerializer` output; the executor caches one command per
+  encoded body (`ExecutionFrame.TriggerCommands`) and, because OLD/NEW values
+  are compiled into the body as literals, discards its compiled statement
+  before every row when the SQL mentions `NEW.`/`OLD.`
+  (`TriggerCommandSet.ReadsRowValues`); before this a multi-row statement ran
+  every row's trigger with the first row's values.
 - TCL: `BEGIN` -> `Transaction` (mode 0/1/2) + `AutoCommit 0`; `COMMIT` ->
   `AutoCommit 1`; `ROLLBACK` -> `AutoCommit 1,1` or `Savepoint 2 name`;
   `SAVEPOINT` -> `Savepoint 0`; `RELEASE` -> `Savepoint 1`.
@@ -207,15 +211,12 @@ All "observed" items were reproduced with the built library.
 - `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).
-- Foreign keys: `PRAGMA foreign_keys` reads and sets
-  `DatabaseSchema.ForeignKeysEnabled` (default ON, SQLite's default is OFF;
-  a no-op inside a transaction, as in SQLite; a change clears the plan cache)
-  and the DML compilers skip FK code when it is OFF. Parent-side actions are
-  not enforced: with ON, `DELETE`/`UPDATE` of a referenced parent row neither
-  cascades nor sets NULL/DEFAULT, and RESTRICT / NO ACTION did not stop
-  `DELETE FROM p WHERE id = 3` (observed with a rowid-equality delete);
-  only the UPDATE of a referenced key raised an error. Child-side checks on
-  INSERT work. `foreign_key_list` reports `id` per column and `seq` 0.
+- Foreign keys (`DmlCompiler.ForeignKeys.cs`, ADR-0014): off by default; `ForeignKeyEmitter` emits child
+  checks after INSERT/UPDATE writes, RESTRICT checks before parent writes, CASCADE / SET NULL / SET DEFAULT
+  as nested statements through `VCallStmt` after the write, and NO ACTION checks after the actions. FK cursors
+  start at 150 (`ForeignKeyCursorBase`). Deferred violations are re-checked at COMMIT
+  (`SatsaviConnection.ResolveDeferredForeignKeyViolations`, `ForeignKeyViolationQuery`). Known gaps are listed
+  in the ADR.
 - PRAGMA gaps: boolean flags treat any string other than `"0"` as on, so
   `PRAGMA recursive_triggers = false` reads back 1 (observed);
   `table_info` always returns NULL `dflt_value` and `pk` as 0/1 instead of

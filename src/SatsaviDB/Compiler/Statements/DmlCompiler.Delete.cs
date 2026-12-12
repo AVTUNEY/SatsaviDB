@@ -114,7 +114,10 @@ internal static partial class DmlCompiler
             b.AddOp2(Opcode.Rowid, rowCursor, rowidForFk2);
             TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.Before, schema, b,
                 oldRowBase: delOldBase, nCols: nOldCols);
-            EmitForeignKeyDeleteCheck(del.Table, rowidForFk2, ctx, b, schema);
+            var foreignKeys = schema.ForeignKeysEnabled && table != null && IsReferencedByForeignKey(del.Table, schema)
+                ? new ForeignKeyEmitter(b, ctx, schema)
+                : null;
+            foreignKeys?.EmitParentRestrictChecks(table!, delOldBase, 0, restrictOnly: true, onDelete: true, null);
             if (delIndexes.Count > 0)
             {
                 for (int ii2 = 0; ii2 < delIndexes.Count; ii2++)
@@ -133,6 +136,8 @@ internal static partial class DmlCompiler
                 }
             }
             b.AddOp1(Opcode.Delete, rowCursor);
+            foreignKeys?.EmitParentActions(table!, delOldBase, 0, onDelete: true, null);
+            foreignKeys?.EmitParentRestrictChecks(table!, delOldBase, 0, restrictOnly: false, onDelete: true, null);
             TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.After, schema, b,
                 oldRowBase: delOldBase, nCols: nOldCols);
         }
@@ -400,12 +405,6 @@ internal static partial class DmlCompiler
         b.SetNumCols(del.Returning != null ? del.Returning.Count : 0);
     }
 
-    private static void EmitForeignKeyDeleteCheck(string tableName, int rowidReg, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
-    {
-        if (schema.ForeignKeysEnabled)
-            EmitForeignKeyDeleteCheckCore(tableName, rowidReg, ctx, b, schema);
-    }
-
     private static bool CanUseRowidDeleteFastPath(DeleteStmt del, TableInfo table, DatabaseSchema schema, IReadOnlyList<IndexInfo> indexes)
     {
         if (del.Returning is { Count: > 0 } ||
@@ -414,6 +413,7 @@ internal static partial class DmlCompiler
             del.Ctes is { Count: > 0 } ||
             table.IsView ||
             table.ForeignKeys.Count > 0 ||
+            (schema.ForeignKeysEnabled && IsReferencedByForeignKey(del.Table, schema)) ||
             indexes.Count > 0)
             return false;
 

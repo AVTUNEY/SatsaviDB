@@ -287,6 +287,7 @@ internal static class SchemaObjectFactory
             if (table.Columns[i].PrimaryKey)
             {
                 table.PkColumnIndex = i;
+                table.PrimaryKeyColumns.Add(i);
                 return;
             }
         }
@@ -296,6 +297,8 @@ internal static class SchemaObjectFactory
             if (constraint.Type == TableConstraint.Kind.PrimaryKey && constraint.Columns.Count > 0)
             {
                 table.PkColumnIndex = table.ColumnIndex(constraint.Columns[0]);
+                foreach (string column in constraint.Columns)
+                    table.PrimaryKeyColumns.Add(table.ColumnIndex(column));
                 return;
             }
         }
@@ -349,37 +352,37 @@ internal static class SchemaObjectFactory
         {
             if (definition.FkTable == null)
                 continue;
-            table.ForeignKeys.Add(new ForeignKeyInfo
+            var foreignKey = new ForeignKeyInfo
             {
-                LocalColIndex = table.ColumnIndex(definition.Name),
                 ParentTable = definition.FkTable,
-                ParentColName = definition.FkColumn,
                 OnDelete = definition.FkOnDelete,
                 OnUpdate = definition.FkOnUpdate,
                 Deferrable = definition.FkDeferrable,
                 InitiallyDeferred = definition.FkInitiallyDeferred,
-            });
+            };
+            foreignKey.ChildColumns.Add(table.ColumnIndex(definition.Name));
+            if (definition.FkColumn != null)
+                foreignKey.ParentColumns.Add(definition.FkColumn);
+            table.ForeignKeys.Add(foreignKey);
         }
 
         foreach (var constraint in ct.Constraints)
         {
             if (constraint.Type != TableConstraint.Kind.ForeignKey || constraint.FkTable == null)
                 continue;
-            for (int i = 0; i < constraint.Columns.Count; i++)
+            var foreignKey = new ForeignKeyInfo
             {
-                table.ForeignKeys.Add(new ForeignKeyInfo
-                {
-                    LocalColIndex = table.ColumnIndex(constraint.Columns[i]),
-                    ParentTable = constraint.FkTable,
-                    ParentColName = constraint.FkColumns != null && i < constraint.FkColumns.Count
-                        ? constraint.FkColumns[i]
-                        : null,
-                    OnDelete = constraint.FkOnDelete,
-                    OnUpdate = constraint.FkOnUpdate,
-                    Deferrable = constraint.FkDeferrable,
-                    InitiallyDeferred = constraint.FkInitiallyDeferred,
-                });
-            }
+                ParentTable = constraint.FkTable,
+                OnDelete = constraint.FkOnDelete,
+                OnUpdate = constraint.FkOnUpdate,
+                Deferrable = constraint.FkDeferrable,
+                InitiallyDeferred = constraint.FkInitiallyDeferred,
+            };
+            foreach (string column in constraint.Columns)
+                foreignKey.ChildColumns.Add(table.ColumnIndex(column));
+            if (constraint.FkColumns != null)
+                foreignKey.ParentColumns.AddRange(constraint.FkColumns);
+            table.ForeignKeys.Add(foreignKey);
         }
     }
 }

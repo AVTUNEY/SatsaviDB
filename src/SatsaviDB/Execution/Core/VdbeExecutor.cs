@@ -98,6 +98,14 @@ internal sealed partial class VdbeExecutor
                         bool inExplicit = _v.Db is global::SatsaviDB.SatsaviConnection hc && hc.InExplicitTransaction;
                         if (!_v.NoAutoCommit && !inExplicit && !_statementJoinedWriteTransaction)
                         {
+                            if (_v.Db is global::SatsaviDB.SatsaviConnection fkConnection &&
+                                !fkConnection.ResolveDeferredForeignKeyViolations())
+                            {
+                                fkConnection.DeferredFkViolations = 0;
+                                _v.Rc = ExtendedResultCode.ConstraintForeignKey;
+                                _v.ZErrMsg = "FOREIGN KEY constraint failed";
+                                return StepResult.Error;
+                            }
                             bool wasWrite = _v.Btree?.TxnState() == (int)TransactionStatePublic.Write;
                             var commitRc = _v.Btree?.Commit() ?? ResultCode.OK;
                             if (commitRc != ResultCode.OK)
@@ -1523,11 +1531,6 @@ internal sealed partial class VdbeExecutor
 
                 case Opcode.ReadDbPageSize:
                     ExecuteReadDatabasePageSize(in op, aMem);
-                    break;
-
-                case Opcode.ForeignKeyCheck:
-                    if (ExecuteForeignKeyCheck(in op, nextPc, aMem))
-                        return StepResult.Row;
                     break;
 
                 case Opcode.SetSubtype:

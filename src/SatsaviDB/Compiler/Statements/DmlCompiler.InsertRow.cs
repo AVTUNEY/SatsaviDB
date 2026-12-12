@@ -96,7 +96,6 @@ internal static partial class DmlCompiler
                 EmitStrictTypeChecks(_table, _baseReg, _b);
             EmitRowid();
             EmitNotNullAndCheckConstraints(rowDone);
-            EmitForeignKeyInsertCheck(_table, _baseReg, InsertTableCursor + 1, Context, _b, _schema);
             EmitPrimaryKeyConflict(rowDone, upsertLabel);
             EmitUniqueConflicts(rowDone, upsertLabel);
 
@@ -105,6 +104,8 @@ internal static partial class DmlCompiler
             _b.AddOp3(Opcode.MakeRecord, _baseReg, _columnCount, _recordReg);
             _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
             EmitIndexWrites(Opcode.IdxInsert, _baseReg, _rowidReg);
+            if (_schema.ForeignKeysEnabled && _table.ForeignKeys.Count > 0)
+                new ForeignKeyEmitter(_b, Context, _schema).EmitChildChecks(_table, _baseReg, null);
             if (_ins.Returning is { Count: > 0 })
                 EmitReturningFromRegs(_ins.Returning, _baseReg, _columnCount, _rowidReg, _table, Context, _b);
             TriggerCompiler.EmitTriggers(_ins.Table, TriggerEvent.Insert, TriggerTiming.After, _schema, _b,

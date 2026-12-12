@@ -167,12 +167,6 @@ internal static partial class DmlCompiler
         return probe.InternalVdbe.NResColumn;
     }
 
-    private static void EmitForeignKeyInsertCheck(TableInfo? table, int baseReg, int nextCursor, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
-    {
-        if (schema.ForeignKeysEnabled)
-            EmitForeignKeyInsertCheckCore(table, baseReg, nextCursor, ctx, b, schema);
-    }
-
     private static bool CanSkipInsertStatementJournal(
         InsertStmt ins, TableInfo table, IReadOnlyList<IndexInfo> indexes, DatabaseSchema schema)
     {
@@ -181,7 +175,8 @@ internal static partial class DmlCompiler
         bool singleRow = ins.DefaultValues || ins.Values is { Count: 1 };
         if (!singleRow || ins.SelectSource != null || ins.Returning is { Count: > 0 } ||
             ins.OnConflict == ConflictClause.Replace || ins.UpsertSetClauses is { Count: > 0 } ||
-            schema.HasTriggerForTable(ins.Table, TriggerEvent.Insert))
+            schema.HasTriggerForTable(ins.Table, TriggerEvent.Insert) ||
+            (schema.ForeignKeysEnabled && table.ForeignKeys.Count > 0))
             return false;
         foreach (var index in indexes)
         {

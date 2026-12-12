@@ -123,6 +123,19 @@ internal static partial class DmlCompiler
         var ctx = new CompileContext { Builder = b, Schema = schema };
         var ti = table ?? throw new SatsaviException($"no such table: {upd.Table}");
         ctx.Tables.Add((upd.Alias ?? upd.Table, ti, cursor));
+        var updateForeignKeys = ForeignKeysApply(ti, schema) ? new ForeignKeyEmitter(b, ctx, schema) : null;
+
+        void EmitForeignKeysBeforeWrite(int oldBase, int newBase)
+            => updateForeignKeys?.EmitParentRestrictChecks(ti, oldBase, newBase, restrictOnly: true, onDelete: false, updatedColNames);
+
+        void EmitForeignKeysAfterWrite(int oldBase, int newBase)
+        {
+            if (updateForeignKeys == null)
+                return;
+            updateForeignKeys.EmitChildChecks(ti, newBase, updatedColNames);
+            updateForeignKeys.EmitParentActions(ti, oldBase, newBase, onDelete: false, updatedColNames);
+            updateForeignKeys.EmitParentRestrictChecks(ti, oldBase, newBase, restrictOnly: false, onDelete: false, updatedColNames);
+        }
 
         if (upd.Ctes != null && upd.Ctes.Count > 0)
             SetupDmlCtes(upd.Ctes, ctx, b, schema, 200);
@@ -236,6 +249,7 @@ internal static partial class DmlCompiler
             TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
                 newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
                 updatedCols: updatedColNames);
+            EmitForeignKeysBeforeWrite(oldRowBase2, newRowBase2);
             for (int ii = 0; ii < updIndexes.Count; ii++)
             {
                 var idx2 = updIndexes[ii];
@@ -265,6 +279,7 @@ internal static partial class DmlCompiler
                 b.AddOp2(Opcode.SCopy, rowidReg, newKeyReg + nKeyCols);
                 b.AddOp3(Opcode.IdxInsert, updIdxBase + ii, newKeyReg, nKeyCols);
             }
+            EmitForeignKeysAfterWrite(oldRowBase2, newRowBase2);
             TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
                 newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
                 updatedCols: updatedColNames);
@@ -342,6 +357,7 @@ internal static partial class DmlCompiler
                 TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
                     newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
                     updatedCols: updatedColNames);
+                EmitForeignKeysBeforeWrite(oldRowBase, newRowBase);
                 EmitPositionedUpdateInsert(b, cursor, recReg, rowidReg);
                 for (int ii = 0; ii < updIndexes.Count; ii++)
                 {
@@ -364,7 +380,7 @@ internal static partial class DmlCompiler
                     b.AddOp2(Opcode.SCopy, rowidReg, newKeyReg + nKeyCols);
                     b.AddOp3(Opcode.IdxInsert, updIdxBase + ii, newKeyReg, nKeyCols);
                 }
-                EmitForeignKeyUpdateCheck(upd.Table, rowidReg, rowidReg, ctx, b, schema);
+                EmitForeignKeysAfterWrite(oldRowBase, newRowBase);
                 TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
                     newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
                     updatedCols: updatedColNames);
@@ -701,12 +717,6 @@ internal static partial class DmlCompiler
         b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertUseCurrentPosition;
     }
 
-    private static void EmitForeignKeyUpdateCheck(string tableName, int oldRowidReg, int newRowidReg, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema)
-    {
-        if (schema.ForeignKeysEnabled)
-            EmitForeignKeyUpdateCheckCore(tableName, oldRowidReg, newRowidReg, ctx, b, schema);
-    }
-
     private static bool CanUseRowidUpdateFastPath(UpdateStmt upd, TableInfo table, DatabaseSchema schema, IReadOnlyList<IndexInfo> allIndexes)
     {
         if (upd.Returning is { Count: > 0 } ||
@@ -718,6 +728,7 @@ internal static partial class DmlCompiler
             table.IsStrict ||
             table.CheckExprs.Count > 0 ||
             table.ForeignKeys.Count > 0 ||
+            (schema.ForeignKeysEnabled && IsReferencedByForeignKey(upd.Table, schema)) ||
             allIndexes.Count > 0)
             return false;
 
@@ -756,6 +767,7 @@ internal static partial class DmlCompiler
             upd.Ctes is { Count: > 0 } ||
             table.IsView || table.WithoutRowid || table.IsStrict ||
             table.CheckExprs.Count > 0 || table.ForeignKeys.Count > 0 ||
+            (schema.ForeignKeysEnabled && IsReferencedByForeignKey(upd.Table, schema)) ||
             affectedIndexes.Count > 0 ||
             table.Columns.Any(column => column.IsGenerated))
             return false;
