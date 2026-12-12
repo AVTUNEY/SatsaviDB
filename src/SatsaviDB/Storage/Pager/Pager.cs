@@ -72,9 +72,7 @@ internal sealed partial class Pager : IDisposable
 
     private Wal? _wal;
     private Func<Wal, SyncFlags, ResultCode>? _walGroupCommit;
-    private Func<bool>? _sharedWithLocalConnections;
-    private Func<bool>? _holdsWriterLease;
-    private Func<bool>? _processCommitInFlight;
+    private StorageConnectionProbe? _connectionProbe;
     private bool _snapshotMovedDuringLock;
     private const int DbFileVersionLength = 20;
     private readonly byte[] _dbFileVersion = new byte[DbFileVersionLength];
@@ -814,14 +812,8 @@ internal sealed partial class Pager : IDisposable
     }
     internal void ConfigureWalGroupCommit(Func<Wal, SyncFlags, ResultCode>? coordinator)
         => _walGroupCommit = coordinator;
-    internal void ConfigureLocalConnectionProbe(Func<bool>? sharedWithLocalConnections)
-        => _sharedWithLocalConnections = sharedWithLocalConnections;
-    internal void ConfigureWalOpenProbes(Func<bool>? holdsWriterLease,
-        Func<bool>? processCommitInFlight)
-    {
-        _holdsWriterLease = holdsWriterLease;
-        _processCommitInFlight = processCommitInFlight;
-    }
+    internal void ConfigureConnectionProbe(StorageConnectionProbe? probe)
+        => _connectionProbe = probe;
     public int SetSpillSize(int n) { _pcache.SetSpillSize(n); return (int)_pageSize; }
     public void SetMmapLimit(long limit) { }
     public void Shrink() => _pcache.Shrink();
@@ -894,8 +886,7 @@ internal sealed partial class Pager : IDisposable
         {
             _wal = new Wal();
             var rc = _wal.Open(_vfs, _filename + "-wal", (int)_pageSize,
-                ownsWriterRole: _holdsWriterLease?.Invoke() == true,
-                processCommitInFlight: _processCommitInFlight);
+                _connectionProbe);
             if (rc != ResultCode.OK)
             {
                 _wal.Close();
@@ -942,7 +933,7 @@ internal sealed partial class Pager : IDisposable
         try
         {
             if (rc != ResultCode.OK) return rc;
-            if (_sharedWithLocalConnections?.Invoke() == true || _wal.HasLiveForeignProcess)
+            if (_connectionProbe?.SharedWithLocalConnections == true || _wal.HasLiveForeignProcess)
                 return ResultCode.Busy;
 
             rc = _wal.RefreshSnapshot();

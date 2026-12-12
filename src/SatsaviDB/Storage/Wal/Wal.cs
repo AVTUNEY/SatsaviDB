@@ -48,9 +48,10 @@ internal sealed class Wal
     private byte[]? _batchWriteBuffer;
 
     public ResultCode Open(IVirtualFileSystem vfs, string walPath, int pageSize,
-        bool ownsWriterRole = false, Func<bool>? processCommitInFlight = null)
+        StorageConnectionProbe? connectionProbe = null)
     {
-        _processCommitInFlight = processCommitInFlight;
+        _connectionProbe = connectionProbe;
+        bool ownsWriterRole = connectionProbe?.HoldsWriterRole == true;
         _vfs = vfs;
         _walPath = walPath;
         _pageSize = pageSize;
@@ -83,7 +84,7 @@ internal sealed class Wal
     }
 
     private const int MaxOpenReconciliationAttempts = 1000;
-    private Func<bool>? _processCommitInFlight;
+    private StorageConnectionProbe? _connectionProbe;
 
     private bool ScanWal()
     {
@@ -121,7 +122,7 @@ internal sealed class Wal
         var current = _sharedIndex!.ReadState();
         if (current.Sequence != published.Sequence)
             return false;
-        if (_sharedIndex.HasLiveStagedCommit(_processCommitInFlight?.Invoke() == true))
+        if (_sharedIndex.HasLiveStagedCommit(_connectionProbe?.ProcessCommitInFlight == true))
         {
             TrimSnapshotTo(published.CommittedFrame);
             return true;

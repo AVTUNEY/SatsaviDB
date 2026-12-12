@@ -61,9 +61,7 @@ public sealed partial class SatsaviConnection
             {
                 _databaseEnvironment = DatabaseEnvironment.Acquire(dataSource);
                 _btree?.ConfigureWalGroupCommit(CommitWalGroup);
-                _btree?.ConfigureLocalConnectionProbe(SharesDatabaseWithOtherConnections);
-                _btree?.ConfigureWalOpenProbes(() => HoldsWriterLease,
-                    () => _databaseEnvironment?.HasGroupCommitInFlight == true);
+                _btree?.ConfigureConnectionProbe(new ConnectionStorageProbe(this));
             }
             _btree?.Bt?.Pager?.SetBusyTimeout(_busyTimeout);
             ValidateAndInitializeStorage(dataSource);

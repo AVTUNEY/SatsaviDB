@@ -23,9 +23,7 @@ public sealed partial class SatsaviConnection
     }
 
     internal bool OwnsWriterRole
-        => _writerOwnership != null || Volatile.Read(ref _transientWriterLeases) > 0;
-
-    private bool HoldsWriterLease => Volatile.Read(ref _heldWriterLeases) > 0;
+        => _writerOwnership != null || Volatile.Read(ref _heldWriterLeases) > 0;
 
     internal void YieldWriterOwnership()
     {
@@ -317,6 +315,17 @@ public sealed partial class SatsaviConnection
         ReleaseWriterOwnership();
     }
 
+    private sealed class ConnectionStorageProbe(SatsaviConnection connection) : StorageConnectionProbe
+    {
+        internal override bool SharedWithLocalConnections
+            => connection.SharesDatabaseWithOtherConnections();
+
+        internal override bool HoldsWriterRole => connection.OwnsWriterRole;
+
+        internal override bool ProcessCommitInFlight
+            => connection._databaseEnvironment?.HasGroupCommitInFlight == true;
+    }
+
     private void TransientWriterDisposed(TransientWriterLease lease)
         => Interlocked.CompareExchange(ref _activeTransientWriterLease, null, lease);
 
@@ -370,7 +379,6 @@ public sealed partial class SatsaviConnection
         {
             _connection = connection;
             _lease = lease;
-            Interlocked.Increment(ref connection._transientWriterLeases);
         }
 
         public void Dispose()
@@ -381,7 +389,6 @@ public sealed partial class SatsaviConnection
             try { lease.Dispose(); }
             finally
             {
-                Interlocked.Decrement(ref _connection._transientWriterLeases);
                 _connection.TransientWriterDisposed(this);
             }
         }

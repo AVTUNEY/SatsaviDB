@@ -46,10 +46,10 @@ reloading its own change.
 | `AutoCheckpointWalIfNeeded` | `CommitTransactionDirect` | Passive checkpoint, or schedule background checkpoint |
 
 `AcquireWriterGate` returns a `WalWriterLease`, which counts itself in
-`_heldWriterLeases` until disposed; `HoldsWriterLease` (true while this
-connection holds the in-process ticket and the cross-process writer lock, also
-during open-time initialisation, which bypasses `OwnsWriterRole`) is the probe
-`Wal.Open` uses to reconcile `-shm` under a lock the connection already holds.
+`_heldWriterLeases` until disposed (transient leases wrap one). `OwnsWriterRole`
+is true while that count is positive or ownership is retained, so it also
+covers open-time initialisation, which takes the gate directly; `Wal.Open` uses
+it to reconcile `-shm` under a lock the connection already holds.
 
 ## Background checkpoints
 

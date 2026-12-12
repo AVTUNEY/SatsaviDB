@@ -111,16 +111,19 @@ only a fallback when no snapshot exists.
 handler or a sleep loop (1-5 ms steps up to `_busyTimeoutMs`), counting
 contention. `UnlockDb(None)` also disposes the WAL reader registration.
 
-**Opening the WAL.** `OpenWal` passes two probes that `SatsaviConnection.Open`
-installs through `BTree.ConfigureWalOpenProbes` into `Wal.Open`: whether this
-connection holds the writer lease, and whether a connection of this process is
-inside group commit ([wal.md](wal.md), recovery and open). A failed `Wal.Open`
-closes the WAL handle.
+**Connection probe.** `SatsaviConnection.Open` installs one
+`StorageConnectionProbe` per file connection (`BTree.ConfigureConnectionProbe`;
+`Storage/Core/StorageConnectionProbe.cs`): whether other connections of this
+process share the database, whether this connection holds the writer role, and
+whether a connection of this process is inside group commit. It is a single
+object rather than delegates, so it adds no field to `:memory:` pagers and no
+allocation to their open (`ApiAllocationBaselineTests`, `connection_open_close`).
+`OpenWal` passes it to `Wal.Open` ([wal.md](wal.md), recovery and open); a
+failed `Wal.Open` closes the WAL handle.
 
 **Leaving WAL.** `LeaveWal` releases an idle read snapshot, takes SHARED ->
-RESERVED -> EXCLUSIVE, checks the local-connection probe
-(`ConfigureLocalConnectionProbe`, installed by `SatsaviConnection.Open`) and
-foreign processes, checkpoints (TRUNCATE), deletes `-wal`, and unlocks.
+RESERVED -> EXCLUSIVE, checks the connection probe
+(`SharedWithLocalConnections`) and foreign processes, checkpoints (TRUNCATE), deletes `-wal`, and unlocks.
 
 **Checkpoint and backup.** `Pager.Checkpoint` takes RESERVED, refreshes the
 WAL snapshot, runs `Wal.Checkpoint`, then drops back to SHARED. `BackupTo`

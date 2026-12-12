@@ -200,10 +200,10 @@ A staged batch is live when its owner is another live process, or this process
 with a connection inside group commit (`WalIndexFile.HasLiveStagedCommit`,
 `DatabaseEnvironment.HasGroupCommitInFlight`, counted from before the committer
 releases the writer role until its result is handled). "Holding the writer
-lock" includes a connection that already holds the writer lease
-(`SatsaviConnection.HoldsWriterLease`, passed as `ownsWriterRole`), for example
-one switching to WAL inside `BEGIN IMMEDIATE`. Both come from probes that
-`SatsaviConnection.Open` installs (`BTree.ConfigureWalOpenProbes`). A failed
+lock" includes a connection that already holds the writer role
+(`SatsaviConnection.OwnsWriterRole`), for example one switching to WAL inside
+`BEGIN IMMEDIATE`. Both come from the `StorageConnectionProbe` that
+`SatsaviConnection.Open` installs ([pager-and-cache.md](pager-and-cache.md)). A failed
 open closes the WAL handle (`Pager.OpenWal`). Finally the local frame map
 represents exactly the adopted published state and `RefreshSnapshot` catches up
 from that baseline.
