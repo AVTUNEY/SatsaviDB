@@ -229,7 +229,8 @@ internal static partial class PhysicalSelectCompiler
 
             long ordinal = expr.IntVal;
             if (ordinal < 1 || ordinal > resultExprs.Count)
-                continue;
+                throw new SatsaviException(
+                    $"{CompoundOrdering.Ordinal(i + 1)} GROUP BY term out of range - should be between 1 and {resultExprs.Count}", ResultCode.Error);
 
             var resultExpr = resultExprs[(int)ordinal - 1].Expression;
             if (resultExpr != null)

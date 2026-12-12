@@ -257,7 +257,8 @@ internal static class QueryOptimizer
                 return true;
         }
 
-        return ClausesMentionTable(select, tableName);
+        return ClausesMentionTable(select, tableName) ||
+               (select.Prior != null && SelectMentionsTable(select.Prior, tableName));
     }
 
     private static bool SelectMentionsTable(Select select, string tableName)
@@ -481,7 +482,8 @@ internal static class QueryOptimizer
         var outputMap = BuildDerivedOutputMap(sub);
         if (outputMap.Count == 0)
             return select;
-        if (!CanCollapseWrapperColumns(select.Columns, from.Alias, outputMap))
+        if (!CanCollapseWrapperColumns(select.Columns, from.Alias, outputMap) ||
+            DerivedTableMerge.TurnsKeysIntoOrdinals(select, from.Alias, outputMap))
             return select;
         if (select.OrderBy != null && !CanRewriteOrderBy(select.OrderBy, from.Alias, outputMap))
             return select;
@@ -560,7 +562,8 @@ internal static class QueryOptimizer
             if (!CanFlattenSimpleDerivedTable(from.SubSelect, out var outputMap))
                 continue;
             TableInfo? exposed = allowUnqualified ? null : ExposedTable(from.SubSelect.From[0], schema);
-            if (ReadsUnmappedColumns(select, outputMap, exposed))
+            if (ReadsUnmappedColumns(select, outputMap, exposed) ||
+                DerivedTableMerge.TurnsKeysIntoOrdinals(select, from.Alias, outputMap))
                 continue;
             if (expandStar && (select.From.Count != 1 || outputMap.Count != from.SubSelect.Columns.Count))
                 continue;
@@ -702,7 +705,7 @@ internal static class QueryOptimizer
             return false;
 
         if (sub.CompoundOp != CompoundOp.None || sub.Prior != null || sub.Distinct || sub.Limit != null || sub.Offset != null ||
-            SubqueryComputesWindows(sub))
+            SubqueryComputesWindows(sub) || DerivedTableMerge.HasRightOrFullJoin(sub))
             return false;
 
         var alias = from.Alias;
@@ -1178,7 +1181,7 @@ internal static class QueryOptimizer
             return false;
         if (sub.Distinct || sub.GroupBy != null || sub.Having != null || sub.OrderBy != null ||
             sub.Limit != null || sub.Offset != null || sub.Prior != null || sub.CompoundOp != CompoundOp.None ||
-            sub.Ctes != null || sub.WindowDefs != null)
+            sub.Ctes != null || sub.WindowDefs != null || DerivedTableMerge.ContainsSubquery(sub.Where))
             return false;
 
         var subFrom = sub.From[0];
@@ -1220,7 +1223,11 @@ internal static class QueryOptimizer
         joinItem.JoinOn = joinOn;
         joinItem.JoinUsing = null;
 
-        replacementWhere = sub.Where == null ? null : QualifyUnqualifiedColumns(CloneExpr(sub.Where), alias);
+        if (sub.Where != null)
+        {
+            replacementWhere = QualifyUnqualifiedColumns(CloneExpr(sub.Where), alias);
+            RequalifyTableColumns(replacementWhere, subFrom.Alias ?? subFrom.TableName, subFrom.TableName, alias);
+        }
         return true;
     }
 
@@ -1243,7 +1250,7 @@ internal static class QueryOptimizer
             return false;
         if (sub.Distinct || sub.GroupBy != null || sub.Having != null || sub.OrderBy != null ||
             sub.Limit != null || sub.Offset != null || sub.Prior != null || sub.CompoundOp != CompoundOp.None ||
-            sub.Ctes != null || sub.WindowDefs != null)
+            sub.Ctes != null || sub.WindowDefs != null || DerivedTableMerge.ContainsSubquery(sub.Where))
             return false;
 
         var subFrom = sub.From[0];

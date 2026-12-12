@@ -298,7 +298,7 @@ internal sealed partial class VdbeExecutor
             return false;
 
         if (cacheCtr.HasValue &&
-            cur.CacheStatus == cacheCtr.Value &&
+            cur.HoldsCurrentRow(cacheCtr.Value) &&
             cur.AType != null &&
             cur.AOffset != null &&
             column < cur.NField)
@@ -426,7 +426,7 @@ internal sealed partial class VdbeExecutor
             return false;
 
         if (cacheCtr.HasValue &&
-            cur.CacheStatus == cacheCtr.Value &&
+            cur.HoldsCurrentRow(cacheCtr.Value) &&
             cur.AType != null &&
             cur.AOffset != null)
         {
@@ -539,7 +539,7 @@ internal sealed partial class VdbeExecutor
             return false;
 
         if (cacheCtr.HasValue &&
-            cur.CacheStatus == cacheCtr.Value &&
+            cur.HoldsCurrentRow(cacheCtr.Value) &&
             cur.AType != null &&
             cur.AOffset != null)
         {
@@ -606,7 +606,7 @@ internal sealed partial class VdbeExecutor
             return false;
 
         if (cacheCtr.HasValue &&
-            cur.CacheStatus == cacheCtr.Value &&
+            cur.HoldsCurrentRow(cacheCtr.Value) &&
             cur.AType != null &&
             cur.AOffset != null)
         {

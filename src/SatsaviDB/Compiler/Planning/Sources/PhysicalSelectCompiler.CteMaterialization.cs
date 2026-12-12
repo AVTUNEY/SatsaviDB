@@ -42,7 +42,7 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp4Str(Opcode.SubQueryEval, cteCursor, 0, 0, SqlReading(cte.Body, processedCteDefs));
             ctx.CteDefs[cte.Name] = (cteCursor, cteTi);
 
-            RewriteCteSourceCursors(cte.Name, cteTi, cteCursor, ctx, cursorMap);
+            RewriteCteSourceCursors(cte.Name, cteTi, cteCursor, ctx, cursorMap, b);
             processedCteDefs.Add(cte);
         }
     }
@@ -80,14 +80,24 @@ internal static partial class PhysicalSelectCompiler
         TableInfo cteTi,
         int cteCursor,
         CompileContext ctx,
-        List<(int cursor, int endLabel)> cursorMap)
+        List<(int cursor, int endLabel)> cursorMap,
+        VdbeBuilder b)
     {
+        bool isFirstReader = true;
         for (int i = 0; i < ctx.Tables.Count; i++)
         {
             var (alias, ti, oldCursor) = ctx.Tables[i];
             if (!ti.IsTransient || ti.Columns.Count > 0 || !SqlIdentifier.Equals(ti.Name, cteName))
                 continue;
 
+            if (!isFirstReader)
+            {
+                b.AddOp2(Opcode.OpenDup, oldCursor, cteCursor);
+                ctx.Tables[i] = (alias, cteTi, oldCursor);
+                continue;
+            }
+
+            isFirstReader = false;
             ctx.Tables[i] = (alias, cteTi, cteCursor);
             for (int j = 0; j < cursorMap.Count; j++)
             {

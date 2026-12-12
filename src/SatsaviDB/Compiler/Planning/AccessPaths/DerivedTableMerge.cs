@@ -9,7 +9,10 @@ internal static class DerivedTableMerge
 
     internal static bool MayBeNullExtended(Select select, FromItem item)
         => (item.Join & JoinType.Left) != 0 ||
-           select.From.Exists(static source => (source.Join & NullExtendingJoins) != 0);
+           HasRightOrFullJoin(select);
+
+    internal static bool HasRightOrFullJoin(Select select)
+        => select.From.Exists(static source => (source.Join & NullExtendingJoins) != 0);
 
     internal static bool TryQualify(
         Select select, int position, TableInfo? table, ref Dictionary<string, Expr> outputs, ref Expr? where)
@@ -48,6 +51,17 @@ internal static class DerivedTableMerge
         }
 
         return true;
+    }
+
+    internal static bool TurnsKeysIntoOrdinals(Select select, string? alias, Dictionary<string, Expr> outputs)
+    {
+        bool BecomesInteger(Expr key)
+            => key is { Kind: ExprKind.Column, Name: { } name } &&
+               (key.TableName == null || SqlIdentifier.Equals(key.TableName, alias)) &&
+               outputs.TryGetValue(name, out Expr? output) && output.Kind == ExprKind.Lit_Int;
+
+        return select.GroupBy?.Exists(BecomesInteger) == true ||
+               select.OrderBy?.Exists(item => BecomesInteger(item.Expr)) == true;
     }
 
     internal static bool ReadsFromSubqueries(Select select)

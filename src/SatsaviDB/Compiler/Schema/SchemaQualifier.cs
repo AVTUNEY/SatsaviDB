@@ -8,7 +8,7 @@ internal sealed partial class SchemaQualifier
     private readonly bool _bindQualifiedColumns;
     private DatabaseSchema? _ensureTemp;
     private DatabaseSchema? _shadowedCatalog;
-    private readonly List<(string Name, CteDefinition Definition)> _ctes = new();
+    private readonly List<(string Name, CteDefinition Definition, List<CteDefinition> Siblings)> _ctes = new();
     private readonly List<List<FromItem>> _scopes = new();
 
     private SchemaQualifier(Func<string, string?> schemaOf, bool bindQualifiedColumns)
@@ -171,7 +171,7 @@ internal sealed partial class SchemaQualifier
         }
         VisitResultColumns(insert.Returning);
         PopScope();
-        _ctes.RemoveRange(mark, _ctes.Count - mark);
+        CloseCtes(mark);
     }
 
     private void VisitUpdate(UpdateStmt update)
@@ -189,7 +189,7 @@ internal sealed partial class SchemaQualifier
         VisitExpr(update.Offset);
         VisitResultColumns(update.Returning);
         PopScope();
-        _ctes.RemoveRange(mark, _ctes.Count - mark);
+        CloseCtes(mark);
     }
 
     private void VisitDelete(DeleteStmt delete)
@@ -203,7 +203,7 @@ internal sealed partial class SchemaQualifier
         VisitExpr(delete.Offset);
         VisitResultColumns(delete.Returning);
         PopScope();
-        _ctes.RemoveRange(mark, _ctes.Count - mark);
+        CloseCtes(mark);
     }
 
     private static FromItem TargetItem(string table, string? schema, string? alias)
@@ -241,7 +241,12 @@ internal sealed partial class SchemaQualifier
             }
             PopScope();
         }
-        _ctes.RemoveRange(mark, _ctes.Count - mark);
+        CloseCtes(mark);
+        for (var current = select; current != null; current = current.Prior)
+        {
+            if (current.Ctes is { Count: 0 })
+                current.Ctes = null;
+        }
     }
 
     private int AddCtes(List<CteDefinition>? definitions)

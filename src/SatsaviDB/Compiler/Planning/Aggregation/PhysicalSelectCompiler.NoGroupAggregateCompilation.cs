@@ -690,16 +690,6 @@ internal static partial class PhysicalSelectCompiler
             OuterInValueCursor = -1,
         });
 
-        var cursorMap = execution.CursorMap;
-        for (int i = 1; i < cursorMap.Count; i++)
-        {
-            if ((execution.Sel.From[i].Join & JoinType.Full) == 0)
-                continue;
-
-            EmitPhysicalFullOuterUnmatchedRows(cursorMap[i - 1].cursor, cursorMap[i].cursor, execution.JoinOnConds[i], ctx, b,
-                () => EmitNoGroupAggregateVisibleAggSteps(b, ctx, execution.ResultExprs, execution.ResultBase, execution.NCols));
-        }
-
         EmitNoGroupAggregateFinalResult(
             execution.Sel,
             b,

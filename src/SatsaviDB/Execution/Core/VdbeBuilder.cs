@@ -130,11 +130,13 @@ internal sealed class VdbeBuilder
         return AddOp4(Opcode.Real, 0, reg, 0, new P4Union { R = value }, P4Type.Real);
     }
 
+    private const int UnresolvedLabel = -1;
+
     public int MakeLabel()
     {
         if (_nLabel >= _aLabel.Length)
             Array.Resize(ref _aLabel, _aLabel.Length * 2);
-        _aLabel[_nLabel] = 0;
+        _aLabel[_nLabel] = UnresolvedLabel;
         return ~(_nLabel++);
     }
 
@@ -151,17 +153,22 @@ internal sealed class VdbeBuilder
             ref VdbeOp op = ref _v.AOp[i];
             if (!IsJumpOp(op.Opcode)) continue;
             if (op.P2 < 0)
-            {
-                int idx = ~op.P2;
-                op.P2 = idx < _nLabel ? _aLabel[idx] : 0;
-            }
-            if (op.P3 < 0)
-            {
-                int idx = ~op.P3;
-                op.P3 = idx < _nLabel ? _aLabel[idx] : 0;
-            }
+                op.P2 = LabelAddress(op.P2, op.Opcode, i);
+            if (op.P3 < 0 && !ComparesWithImmediate(op.Opcode))
+                op.P3 = LabelAddress(op.P3, op.Opcode, i);
         }
     }
+
+    private int LabelAddress(int label, Opcode opcode, int address)
+    {
+        int index = ~label;
+        if (index >= _nLabel || _aLabel[index] == UnresolvedLabel)
+            throw new SatsaviException($"internal error: {opcode} at {address} jumps to an unresolved label", ResultCode.Internal);
+        return _aLabel[index];
+    }
+
+    private static bool ComparesWithImmediate(Opcode op)
+        => op is Opcode.EqInt or Opcode.NeInt or Opcode.LtInt or Opcode.LeInt or Opcode.GtInt or Opcode.GeInt;
 
     private static bool IsJumpOp(Opcode op) => op switch
     {

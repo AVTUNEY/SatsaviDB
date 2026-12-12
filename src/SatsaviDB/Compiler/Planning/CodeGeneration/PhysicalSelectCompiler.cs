@@ -532,7 +532,7 @@ internal static partial class PhysicalSelectCompiler
                 });
 
                 if (limitReg >= 0) b.ResolveLabel(limitHitLabel);
-                EmitPhysicalResultMetadata(resultExprs, nCols, -1, limitZeroLabel, b);
+                EmitPhysicalResultMetadata(resultExprs, nCols, limitReg, limitZeroLabel, b);
                 return;
             }
             else
@@ -596,8 +596,6 @@ internal static partial class PhysicalSelectCompiler
                         for (int k = 0; k < nCols; k++)
                             ExprCompiler.Compile(resultExprs[k].Expression!, baseReg + k, ctx);
                         b.AddOp2(Opcode.ResultRow, baseReg, nCols);
-                        if (limitReg >= 0)
-                            b.AddOp2(Opcode.DecrJumpZero, limitReg, limitHitLabel);
                     });
                 }
 
@@ -620,15 +618,6 @@ internal static partial class PhysicalSelectCompiler
                 OuterInValueAdvanceLabel = outerInValueAdvanceLabel,
                 OuterInValueLoopTop = outerInValueLoopTop
             });
-
-            for (int i = 1; i < cursorMap.Count; i++)
-            {
-                if ((sel.From[i].Join & JoinType.Full) == 0)
-                    continue;
-
-                EmitPhysicalFullOuterUnmatchedRows(cursorMap[i - 1].cursor, cursorMap[i].cursor, joinOnConds[i], ctx, b,
-                    () => EmitPhysicalOrderedSorterRow(sel, resultExprs, sorterCursor, sortBase, nOrderBy, nCols, ctx, b));
-            }
 
             EmitPhysicalOrderedResultDrain(
                 sel,

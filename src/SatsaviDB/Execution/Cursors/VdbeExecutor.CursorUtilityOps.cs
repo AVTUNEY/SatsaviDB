@@ -64,7 +64,7 @@ internal sealed partial class VdbeExecutor
 
     private bool EnsureCurrentRowPayload(VdbeCursor cursor)
     {
-        if (cursor.ARow != null && cursor.CacheStatus == _v.CacheCtr)
+        if (cursor.ARow != null && cursor.HoldsCurrentRow(_v.CacheCtr))
             return true;
         if (cursor.PBtCursor == null)
             return false;

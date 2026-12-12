@@ -8,6 +8,7 @@ internal sealed partial class SchemaQualifier
 
     private readonly List<CteDefinition> _openBodies = new();
     private readonly Dictionary<CteDefinition, HashSet<CteDefinition>> _readsFrom = new();
+    private readonly HashSet<CteDefinition> _readByStatement = new();
 
     internal static void PrepareCommonTables(Statement statement, DatabaseSchema schema)
     {
@@ -29,16 +30,17 @@ internal sealed partial class SchemaQualifier
     private void DeclareCtes(List<CteDefinition> definitions)
     {
         var names = definitions.ConvertAll(static cte => cte.Name);
-        for (int i = 0; i < definitions.Count; i++)
+        for (int i = 0; _shadowedCatalog != null && i < definitions.Count; i++)
         {
             string declaredName = names[i];
-            if (_shadowedCatalog != null && IsTaken(declaredName) &&
-                names.FindAll(other => SqlIdentifier.Equals(other, declaredName)).Count == 1)
+            if (names.FindIndex(other => SqlIdentifier.Equals(other, declaredName)) < i)
+                throw new SatsaviException($"duplicate WITH table name: {declaredName}", ResultCode.Error);
+            if (IsTaken(declaredName))
                 definitions[i].Name = UnusedName(declaredName);
         }
 
         for (int i = 0; i < definitions.Count; i++)
-            _ctes.Add((names[i], definitions[i]));
+            _ctes.Add((names[i], definitions[i], definitions));
     }
 
     private bool IsTaken(string name)
@@ -62,9 +64,19 @@ internal sealed partial class SchemaQualifier
             VisitSelect(cte.Body);
             _openBodies.RemoveAt(_openBodies.Count - 1);
         }
+    }
 
+    private void CloseCtes(int mark)
+    {
         if (_shadowedCatalog != null)
-            OrderByDependency(definitions);
+        {
+            var lists = new HashSet<List<CteDefinition>>();
+            for (int i = mark; i < _ctes.Count; i++)
+                lists.Add(_ctes[i].Siblings);
+            foreach (var definitions in lists)
+                KeepReadTablesInDependencyOrder(definitions);
+        }
+        _ctes.RemoveRange(mark, _ctes.Count - mark);
     }
 
     private CteDefinition? FindCte(string name)
@@ -79,6 +91,9 @@ internal sealed partial class SchemaQualifier
 
     private void ReadCommonTable(FromItem item, CteDefinition definition)
     {
+        List<CteDefinition> siblings = _ctes.Find(entry => ReferenceEquals(entry.Definition, definition)).Siblings;
+        if (!_openBodies.Exists(siblings.Contains))
+            _readByStatement.Add(definition);
         foreach (CteDefinition reader in _openBodies)
         {
             if (!_readsFrom.TryGetValue(reader, out var sources))
@@ -92,12 +107,15 @@ internal sealed partial class SchemaQualifier
         item.TableName = definition.Name;
     }
 
-    private void OrderByDependency(List<CteDefinition> definitions)
+    private void KeepReadTablesInDependencyOrder(List<CteDefinition> definitions)
     {
         var ordered = new List<CteDefinition>(definitions.Count);
         var states = new Dictionary<CteDefinition, OrderingState>();
         foreach (var cte in definitions)
-            Place(cte, definitions, states, ordered);
+        {
+            if (_readByStatement.Contains(cte))
+                Place(cte, definitions, states, ordered);
+        }
         definitions.Clear();
         definitions.AddRange(ordered);
     }

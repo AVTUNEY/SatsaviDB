@@ -431,6 +431,9 @@ internal sealed class VdbeCursor
     public bool SmallRowidSetDense;
     public long CachedPayloadRowid;
     public bool HasCachedPayloadRowid;
+
+    internal bool HoldsCurrentRow(uint cacheCounter) => CacheStatus == cacheCounter || HasCachedPayloadRowid;
+
     public int PseudoReg;
 
     internal void ReleaseEphemeralRows()

@@ -832,18 +832,6 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp2(Opcode.Goto, 0, loopTopPc);
         b.ResolveLabel(loopEnd);
 
-        for (int i = 0; i < ctx.Tables.Count; i++)
-        {
-            var (alias, ti, oldCursor) = ctx.Tables[i];
-            if (SqlIdentifier.Equals(ti.Name, cte.Name)
-                || SqlIdentifier.Equals(alias, cte.Name))
-            {
-                ctx.Tables[i] = (alias, cteTi, cteCursor);
-                for (int j = 0; j < cursorMap.Count; j++)
-                    if (cursorMap[j].cursor == oldCursor)
-                    { cursorMap[j] = (cteCursor, cursorMap[j].endLabel); break; }
-            }
-        }
+        RewriteCteSourceCursors(cte.Name, cteTi, cteCursor, ctx, cursorMap, b);
     }
-
 }
