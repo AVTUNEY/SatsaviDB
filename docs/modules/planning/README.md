@@ -32,7 +32,8 @@ File: `CodeGeneration/PhysicalPlanCompiler.cs`. Order of attempts (first match w
 7. `TryMatchSimpleProjectionAccess` on the physical tree, then a `switch` over `AccessKind` that calls `TableAccessEmitter` or `IndexAccessEmitter`. See [access-paths.md](access-paths.md).
 
 ### Tier 2: `PhysicalSelectCompiler.EmitSelect`
-File: `CodeGeneration/PhysicalSelectCompiler.cs`; the other `PhysicalSelectCompiler.*` parts hold specialized
+File: `CodeGeneration/PhysicalSelectCompiler.cs`; the other `PhysicalSelectCompiler.*` parts (in `AccessPaths/`,
+`Aggregation/`, `CodeGeneration/`, `Sorting/` and the other planning folders) hold specialized
 emission for SELECT shapes the generic node emitter does not handle. Order:
 1. `SelectNormalizer.NormalizeForCompilation` again (on the same, already-normalised `Select` when tier 1 rejected).
 2. `SelectPlanBuilder.Build` (`Core/SelectPlanBuilder.cs`): clone, `JoinOrderPlanner.Plan`/`ApplyBestOrder`, single-table `AccessPathPlanner.Plan`, `BuildJoinStrategies`, relational and physical trees, `PlanCostEstimator.Estimate`, `PlanInvariantValidator.Validate`. The executed `Select` is the planner's clone (`plannedForExecution`).

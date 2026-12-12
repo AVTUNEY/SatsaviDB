@@ -5,15 +5,6 @@ using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB;
 
-/// <summary>
-/// Represents a reusable SQL command associated with a connection.
-/// </summary>
-/// <remarks>
-/// Commands execute synchronously. A command and any active reader it produces
-/// must not be used concurrently. Reusing the command and its typed parameters
-/// avoids repeated setup allocations; dispose it to return internal statements
-/// and buffers to their owning connection.
-/// </remarks>
 public sealed class SatsaviCommand : IDisposable
 {
     private SatsaviStatement? _compiled;
@@ -33,31 +24,19 @@ public sealed class SatsaviCommand : IDisposable
     private static readonly Action NoopReleaseOperation = static () => { };
     internal bool BypassOperationLease { get; set; }
 
-    /// <summary>
-    /// Initializes a new instance of the satsavi command type.
-    /// </summary>
     public SatsaviCommand() { }
 
-    /// <summary>
-    /// Initializes a new instance of the satsavi command type.
-    /// </summary>
     public SatsaviCommand(string sql)
     {
         CommandText = sql;
     }
 
-    /// <summary>
-    /// Initializes a new instance of the satsavi command type.
-    /// </summary>
     public SatsaviCommand(string sql, SatsaviConnection connection)
     {
         CommandText = sql;
         Connection = connection;
     }
 
-    /// <summary>
-    /// Initializes a new instance of the satsavi command type.
-    /// </summary>
     public SatsaviCommand(string sql, SatsaviConnection connection, SatsaviTransaction? transaction)
     {
         CommandText = sql;
@@ -66,9 +45,6 @@ public sealed class SatsaviCommand : IDisposable
     }
 
     private string _commandText = string.Empty;
-    /// <summary>
-    /// Gets command text.
-    /// </summary>
     public string CommandText
     {
         get => _commandText;
@@ -86,13 +62,6 @@ public sealed class SatsaviCommand : IDisposable
             }
         }
     }
-    /// <summary>
-    /// Gets or sets the connection that owns command execution.
-    /// </summary>
-    /// <remarks>
-    /// Assigning a different connection releases any active reader and prepared
-    /// statement so the next execution compiles against the new database.
-    /// </remarks>
     public SatsaviConnection? Connection
     {
         get => _connection;
@@ -105,9 +74,6 @@ public sealed class SatsaviCommand : IDisposable
             _connection = value;
         }
     }
-    /// <summary>
-    /// Gets or sets the transaction associated with this command.
-    /// </summary>
     public SatsaviTransaction? Transaction
     {
         get => _transaction;
@@ -117,14 +83,8 @@ public sealed class SatsaviCommand : IDisposable
             _transaction = value;
         }
     }
-    /// <summary>
-    /// Gets parameters.
-    /// </summary>
     public SatsaviParameterCollection Parameters => _parameters ??= new();
 
-    /// <summary>
-    /// Compiles the current SQL text for repeated execution.
-    /// </summary>
     public void Prepare()
     {
         ThrowIfDisposed();
@@ -159,10 +119,6 @@ public sealed class SatsaviCommand : IDisposable
         return schemaChanged;
     }
 
-    /// <summary>
-    /// Executes the command and returns a forward-only streaming reader.
-    /// </summary>
-    /// <remarks>The caller owns and must dispose the returned reader.</remarks>
     public SatsaviDataReader ExecuteReader()
     {
         ThrowIfDisposed();
@@ -212,9 +168,6 @@ public sealed class SatsaviCommand : IDisposable
         }
     }
 
-    /// <summary>
-    /// Executes the command and returns the number of affected rows.
-    /// </summary>
     public int ExecuteNonQuery()
     {
         ThrowIfDisposed();
@@ -484,10 +437,6 @@ public sealed class SatsaviCommand : IDisposable
         }
     }
 
-    /// <summary>
-    /// Executes the command and returns the first column of the first row, or
-    /// <see langword="null"/> when no value is produced.
-    /// </summary>
     public object? ExecuteScalar()
     {
         ThrowIfDisposed();
@@ -695,9 +644,6 @@ public sealed class SatsaviCommand : IDisposable
             Compile();
     }
 
-    /// <summary>
-    /// Releases the resources used by this instance.
-    /// </summary>
     public void Dispose()
     {
         if (_disposed) return;

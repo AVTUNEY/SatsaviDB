@@ -4,8 +4,6 @@ namespace SatsaviDB.Infrastructure.Memory;
 
 internal sealed class EphemeralRowFingerprintIndex : Dictionary<RowFingerprint, int>, IPoolable
 {
-    // Dictionary capacity is prime-rounded; 100k entries currently require
-    // roughly 156k slots, so retain that common workspace but not larger ones.
     internal const int MaximumRetainedCapacity = 200_000;
 
     public void Reset()
@@ -18,8 +16,6 @@ internal sealed class EphemeralRowFingerprintIndex : Dictionary<RowFingerprint, 
 
 internal static class EphemeralRowFingerprintIndexPool
 {
-    // Compound queries can require two workspaces concurrently. Keeping the pool
-    // deliberately small bounds retained memory for unusually large result sets.
     private static readonly ObjectPool<EphemeralRowFingerprintIndex> s_pool = new(maxPoolSize: 2);
 
     internal static EphemeralRowFingerprintIndex Rent() => s_pool.Rent();

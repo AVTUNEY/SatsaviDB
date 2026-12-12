@@ -7,7 +7,7 @@ Read `docs/PLAN.md` (status and next work) before starting any task, then the mo
 ## Where things are
 - Doc map: `docs/README.md`. Module docs: `docs/modules/<area>` (purpose, invariants, process-wide state, tests, recipes).
 - Conventions and reasoning: `docs/CODING.md`. Design decisions: `docs/adr/`. Ready-made task prompts: `docs/PROMPTS.md`.
-- Public API contract: `docs/public-api.md`, pinned by `docs/public-api-manifest.txt` and `PublicApiSurfaceTests`.
+- Public API contract: `docs/public-api/`, pinned by `docs/public-api-manifest.txt` and `PublicApiSurfaceTests`.
 - Test and qualification guides: `docs/testing.md`, `docs/qualification/`. Perf history: `docs/perf/`.
 
 ## Correctness priority (strict order)
@@ -26,9 +26,9 @@ Read `docs/PLAN.md` (status and next work) before starting any task, then the mo
 - No comments of any kind in `.cs` files: no `//`, `/* */`, `///` XML docs, `#region`, commented-out code, TODO/FIXME.
 - Code explains itself through names, small methods and types. Reasoning goes to docs instead:
   design → `docs/adr/`; invariants, ordering rules, state ownership → `docs/modules/<area>`; SQLite differences → `docs/sqlite-compatibility.md`.
-- Existing comments are being migrated (see `docs/PLAN.md`). When you touch a file, move its comments' content to
-  the module doc, then delete them. Never delete a durability/ordering comment without recording it in docs first.
-- Before reporting done: `scripts/check-comments.sh` (checks lines you added against `main`) must pass.
+- No XML docs are generated (ADR-0001): a public member's contract (units, ranges, exceptions, ownership,
+  threading) is documented in `docs/public-api/`.
+- Before reporting done: `scripts/check-comments.sh --all` must report no comments (CI job `source-hygiene`).
 
 ## Docs
 - Every `.md` under `docs/` ≤ 300 lines; this file ≤ 100. Split into a folder with a `README.md` index when it grows.
@@ -60,7 +60,7 @@ the gain is not meaningful. Never trade a durability or correctness guarantee fo
    Paste the actual summary line when reporting.
 3. Storage/WAL/transaction changes: `tools/durability-gate.ps1` passes. SQL semantic changes: differential tests pass.
 4. Module docs, `docs/PLAN.md` status and (if needed) an ADR are updated.
-5. `scripts/check-comments.sh` and `scripts/check-doc-sizes.sh` pass.
+5. `scripts/check-comments.sh --all` and `scripts/check-doc-sizes.sh` pass.
 
 Never weaken, skip or delete an assertion, gate or fixture to make something pass.
 
@@ -76,4 +76,4 @@ Never weaken, skip or delete an assertion, gate or fixture to make something pas
 - Focused: add `--filter "FullyQualifiedName~ClassName"`
 - Gates (PowerShell, `pwsh`): `tools/durability-gate.ps1`, `tools/hardening-campaign.ps1`,
   `tools/production-benchmark-gate.ps1`, `tools/release-candidate-gate.ps1` (details: `docs/qualification/`)
-- Checks: `scripts/check-comments.sh`, `scripts/check-doc-sizes.sh`
+- Checks: `scripts/check-comments.sh --all`, `scripts/check-doc-sizes.sh`

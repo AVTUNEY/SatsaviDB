@@ -10,7 +10,7 @@
 
 | Type | File | Role |
 |---|---|---|
-| `SelectPlanningPipeline` | `SelectPlanningPipeline.cs` | `Plan`/`PlanWithTrace`: bind, logical optimise, build physical tree. Used by tier 1, `TryBuildLogicalExecutionAccessPath`, and EXPLAIN QUERY PLAN |
+| `SelectPlanningPipeline` | `SelectPlanningPipeline.cs` | `Plan`/`PlanWithTrace`: bind, logical optimise, build physical tree, in that order. Used by tier 1, `TryBuildLogicalExecutionAccessPath`, and EXPLAIN QUERY PLAN. Code generation consumes the result but is deliberately not part of the pipeline |
 | `SelectPlanBuilder` | `SelectPlanBuilder.cs` | Tier-2 planner: clone, join order, access path, join strategies, trees, costs, validation |
 | `SelectPlan` | `RelationalPlan.cs` | Result: `Logical`, `Physical`, `SingleTableAccessPath`, `JoinStrategies`, `JoinOrder` |
 | `RelationalPlanNode` / `RelationalPlanKind` | `RelationalPlan.cs` | Logical tree (Scan, Values, TVF, Subquery, Filter, Project, Join, Aggregate, Sort, Limit, Distinct, Compound) |

@@ -16,7 +16,6 @@ internal sealed partial class VdbeExecutor
 
     private static void ExecuteIncrementalVacuumMarker(in VdbeOp op)
     {
-        // Incremental vacuum is reserved; full VACUUM uses the connection maintenance path.
     }
 
     private void ExecuteVacuum()

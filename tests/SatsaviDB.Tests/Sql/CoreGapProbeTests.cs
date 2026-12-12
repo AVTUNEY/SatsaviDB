@@ -337,8 +337,6 @@ public class CoreGapProbeTests : IDisposable
                 DbHelper.Exec(_conn, $"INSERT INTO lookup_pair_like VALUES ({category}, {bucket}, 'pair-{category}-{bucket}')");
         }
 
-        // Keep this above 3,200 rows: a generic 1% equality estimate would make
-        // the 32-row lookup table appear cheaper than the primary-key filter.
         for (int i = 1; i <= 10000; i++)
             DbHelper.Exec(_conn, $"INSERT INTO bench_like VALUES ({i}, {i & 31}, {(i * 37) % 1000})");
         DbHelper.Exec(_conn, "COMMIT");

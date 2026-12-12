@@ -875,10 +875,6 @@ internal static class BtCursorExt
         }
         else if (childIndex < parent.NCell)
         {
-            // Cell i stores child i and the separator for child i+1. When a
-            // middle child disappears, retain the following separator but
-            // transfer the preceding child pointer into its cell before the
-            // preceding separator is removed.
             separatorIndex = childIndex - 1;
             int precedingOffset = BTree.GetCellOffsetStatic(parent, separatorIndex);
             uint precedingChild = BinaryPrimitives.ReadUInt32BigEndian(

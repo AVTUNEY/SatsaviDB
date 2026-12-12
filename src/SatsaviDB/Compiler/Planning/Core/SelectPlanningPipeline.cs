@@ -1,10 +1,5 @@
 namespace SatsaviDB.Compiler;
 
-/// <summary>
-/// Defines the ordered binding, logical-optimization, and physical-planning
-/// boundary for SELECT statements. Code generation consumes the result but is
-/// intentionally not owned by this pipeline.
-/// </summary>
 internal static class SelectPlanningPipeline
 {
     internal static SelectPlanningResult Plan(

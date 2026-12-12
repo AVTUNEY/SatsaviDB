@@ -47,7 +47,7 @@ namespace SatsaviDB.Tests
             
             int result = SimdComparisons.CompareInt32Arrays(arr1, arr2);
             
-            Assert.True(result < 0); // shorter array is less
+            Assert.True(result < 0);
         }
 
         [Fact]
@@ -112,8 +112,7 @@ namespace SatsaviDB.Tests
             
             ulong mask = SimdComparisons.CompareInt32Batch(values, 3, SimdComparisons.ComparisonOp.LessThan);
             
-            // Should match indices 0 and 1 (values 1 and 2)
-            Assert.Equal(3UL, mask); // binary: 0011
+            Assert.Equal(0b00011UL, mask);
         }
 
         [Fact]
@@ -123,8 +122,7 @@ namespace SatsaviDB.Tests
             
             ulong mask = SimdComparisons.CompareInt32Batch(values, 2, SimdComparisons.ComparisonOp.Equal);
             
-            // Should match indices 1 and 3
-            Assert.Equal(10UL, mask); // binary: 01010
+            Assert.Equal(0b01010UL, mask);
         }
 
         [Fact]
@@ -156,7 +154,6 @@ namespace SatsaviDB.Tests
             
             int[] indices = SimdComparisons.FilterIndicesInt32(values, 25, SimdComparisons.ComparisonOp.LessThan);
             
-            // Should match indices with values < 25: 0 (10), 1 (20), 2 (15), 4 (12)
             Array.Sort(indices);
             Assert.Equal(new[] { 0, 1, 2, 4 }, indices);
         }

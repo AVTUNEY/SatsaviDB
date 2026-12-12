@@ -7,10 +7,6 @@ using Xunit;
 
 namespace SatsaviDB.Tests;
 
-/// <summary>
-/// Qualifies value semantics and relational multiplicity against the shared
-/// SatsaviDB/SQLite dialect. Keep every mismatch as a permanent regression.
-/// </summary>
 public sealed class SqliteSemanticDifferentialTests : IDisposable
 {
     private readonly SatsaviConnection _satsavi = DbHelper.OpenTemporaryFile();
@@ -122,10 +118,6 @@ public sealed class SqliteSemanticDifferentialTests : IDisposable
         for (int iteration = 0; iteration < iterations; iteration++)
         {
             int threshold = random.Next(-8, 14);
-            // Keep expensive defect-class queries deterministic and frequent enough
-            // to qualify without making the million-iteration gate impractical.
-            // This executes the nullable window-partition regression exactly once
-            // per 1,000 semantic iterations (1,000 times in the release gate).
             int choice = iteration % 1000 == 0 ? 6 : random.Next(6);
             string sql = choice switch
             {

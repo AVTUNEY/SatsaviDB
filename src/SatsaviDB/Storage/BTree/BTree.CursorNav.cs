@@ -72,10 +72,6 @@ internal sealed partial class BTree
         cur.Ix = 0;
         cur.IPage = 0;
         cur.CurIntKey = page!.IntKey;
-        // An interior root with no separator cells still owns its right child.
-        // This shape can exist transiently when deletion removes one of the two
-        // children of a root and the remaining child is too large to collapse
-        // into page 1.
         cur.EState = page.NCell > 0 || !page.Leaf
             ? CursorState.Valid
             : CursorState.Invalid;
@@ -198,8 +194,6 @@ internal sealed partial class BTree
 
         try
         {
-            // This engine keeps interior cells as duplicated separators for
-            // both table and index B-trees. Logical records live on leaves.
             if (page.Leaf)
                 count = checked(count + page.NCell);
 

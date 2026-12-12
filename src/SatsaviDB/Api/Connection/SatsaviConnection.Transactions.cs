@@ -5,18 +5,12 @@ namespace SatsaviDB;
 
 public sealed partial class SatsaviConnection
 {
-    /// <summary>
-    /// Creates command.
-    /// </summary>
     public SatsaviCommand CreateCommand()
     {
         EnsureOpen();
         return new SatsaviCommand { Connection = this };
     }
 
-    /// <summary>
-    /// Creates command.
-    /// </summary>
     public SatsaviCommand CreateCommand(string sql)
     {
         EnsureOpen();
@@ -24,11 +18,6 @@ public sealed partial class SatsaviConnection
         return new SatsaviCommand(sql, this);
     }
 
-    /// <summary>
-    /// Performs the begin transaction operation.
-    /// </summary>
-    /// <remarks>The returned transaction is owned by this connection; only one may be active.</remarks>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="level"/> is not supported.</exception>
     public SatsaviTransaction BeginTransaction(
         TransactionIsolationLevel level = TransactionIsolationLevel.Deferred)
     {

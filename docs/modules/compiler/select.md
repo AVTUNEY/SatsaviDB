@@ -67,7 +67,7 @@ is called from `PhysicalPlanCompiler.Compile` and `CompileFallback`
 | Type | File | Role |
 |---|---|---|
 | `CompoundSelectCompiler` | `Select/CompoundSelectCompiler.cs` | Compound code generation with several fast paths |
-| `SelectCompiler` | `Select/SelectCompilerFacade.cs` | Compatibility facade; forwards to `SqlStatementCompiler.Compile` (used by tests) |
+| `SelectCompiler` | `Select/SelectCompilerFacade.cs` | Compatibility facade; forwards to `SqlStatementCompiler.Compile` (used by tests). It owns no SELECT code generation; that belongs to the physical compiler pipeline |
 | `SelectNormalizer` | `Select/SelectQueryNormalizer.cs` | `QueryOptimizer.Optimize`, `PhysicalJoinReorderRules.Apply`, `ComparisonLiteralAffinity.Apply` (all Planning) |
 | `DerivedTableColumns` | `Select/DerivedTableColumns.cs` | Output column names of a view, derived table or CTE body with `*` / `alias.*` expanded against the schema, visible CTEs, VALUES and table-valued functions; `null` when a source is unknown. `OutputNameOverrides` gives the top-level names below |
 | `WindowDictionaryPool`, `WindowSpecDictionary` | `Select/WindowDictionaryPool.cs` | Pooled `Dictionary<string, WindowSpec>` for named windows |

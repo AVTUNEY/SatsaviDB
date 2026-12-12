@@ -1,10 +1,5 @@
 namespace SatsaviDB.Infrastructure.Caching;
 
-/// <summary>
-/// A small, bounded cache for UTF-8 values used while executing one statement.
-/// Direct mapping keeps lookup allocation-free and an admission filter avoids
-/// retaining values that occur only once in a scan.
-/// </summary>
 internal sealed class Utf8ConversionCache
 {
     private const int DefaultCapacity = 32;

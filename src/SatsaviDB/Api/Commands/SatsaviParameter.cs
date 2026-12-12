@@ -1,21 +1,9 @@
 namespace SatsaviDB;
 
-/// <summary>
-/// Represents a named or positional value bound to a command.
-/// </summary>
-/// <remarks>
-/// Typed setters avoid boxing primitive values on repeated bindings. Text and
-/// blob values remain owned by the caller and must not be mutated while their
-/// command is executing. A parameter remains a valid caller-owned object after
-/// removal from or clearing of a parameter collection.
-/// </remarks>
 public sealed class SatsaviParameter
 {
     private string _parameterName = string.Empty;
 
-    /// <summary>
-    /// Gets or sets parameter name.
-    /// </summary>
     public string ParameterName
     {
         get => _parameterName;
@@ -27,10 +15,6 @@ public sealed class SatsaviParameter
     }
 
     private object? _value;
-    /// <summary>
-    /// Gets or sets the boxed parameter value. Prefer typed setters in repeated
-    /// performance-sensitive bindings.
-    /// </summary>
     public object? Value
     {
         get
@@ -106,48 +90,21 @@ public sealed class SatsaviParameter
     internal byte[]? TypedBlob;
     internal bool HasTypedValue;
 
-    /// <summary>
-    /// Binds a 64-bit signed integer without boxing.
-    /// </summary>
     public void SetInt64(long v) { _value = null; TypedKind = TypeKind.Int64; TypedI64 = v; HasTypedValue = true; }
-    /// <summary>
-    /// Binds a 32-bit signed integer without boxing.
-    /// </summary>
     public void SetInt32(int v) => SetInt64(v);
-    /// <summary>
-    /// Binds a double-precision floating-point value without boxing.
-    /// </summary>
     public void SetDouble(double v) { _value = null; TypedKind = TypeKind.Double; TypedR8 = v; HasTypedValue = true; }
-    /// <summary>
-    /// Binds text, or SQL null when the value is <see langword="null"/>.
-    /// </summary>
     public void SetText(string? v) { _value = null; TypedKind = v == null ? TypeKind.Null : TypeKind.Text; TypedStr = v; HasTypedValue = true; }
-    /// <summary>
-    /// Binds a blob, or SQL null when the value is <see langword="null"/>.
-    /// </summary>
     public void SetBlob(byte[]? v) { _value = null; TypedKind = v == null ? TypeKind.Null : TypeKind.Blob; TypedBlob = v; HasTypedValue = true; }
-    /// <summary>
-    /// Binds SQL null without allocating a value object.
-    /// </summary>
     public void SetNull() { _value = null; TypedKind = TypeKind.Null; HasTypedValue = true; }
 
-    /// <summary>
-    /// Initializes a new instance of the satsavi parameter type.
-    /// </summary>
     public SatsaviParameter() { }
 
-    /// <summary>
-    /// Initializes a new instance of the satsavi parameter type.
-    /// </summary>
     public SatsaviParameter(string name, object? value)
     {
         ParameterName = name;
         Value = value;
     }
 
-    /// <summary>
-    /// Initializes a new instance of the satsavi parameter type.
-    /// </summary>
     public SatsaviParameter(int index, object? value)
     {
         ParameterIndex = index;
@@ -155,30 +112,13 @@ public sealed class SatsaviParameter
     }
 }
 
-/// <summary>
-/// Represents the mutable parameter bindings owned by a command.
-/// </summary>
-/// <remarks>
-/// The collection is not thread-safe and must not be modified during execution.
-/// Removing or clearing entries does not mutate the parameter objects previously
-/// returned to the caller.
-/// </remarks>
 public sealed class SatsaviParameterCollection
 {
     private readonly System.Collections.Generic.List<SatsaviParameter> _list = new();
 
-    /// <summary>
-    /// Gets count.
-    /// </summary>
     public int Count => _list.Count;
 
-    /// <summary>
-    /// Gets indexed value.
-    /// </summary>
     public SatsaviParameter this[int i] => _list[i];
-    /// <summary>
-    /// Gets indexed value.
-    /// </summary>
     public SatsaviParameter this[string name]
     {
         get
@@ -190,9 +130,6 @@ public sealed class SatsaviParameterCollection
         }
     }
 
-    /// <summary>
-    /// Performs the add operation.
-    /// </summary>
     public SatsaviParameter Add(SatsaviParameter p)
     {
         ArgumentNullException.ThrowIfNull(p);
@@ -200,13 +137,6 @@ public sealed class SatsaviParameterCollection
         return p;
     }
 
-    /// <summary>
-    /// Creates, adds, and returns a new caller-owned parameter.
-    /// </summary>
-    /// <remarks>
-    /// This convenience method allocates the returned parameter. For repeated
-    /// execution, retain that parameter and update it through a typed setter.
-    /// </remarks>
     public SatsaviParameter AddWithValue(string name, object? value)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -256,17 +186,11 @@ public sealed class SatsaviParameterCollection
         return p;
     }
 
-    /// <summary>
-    /// Removes all entries without mutating the removed parameter objects.
-    /// </summary>
     public void Clear()
     {
         _list.Clear();
     }
 
-    /// <summary>
-    /// Performs the contains operation.
-    /// </summary>
     public bool Contains(string name)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -274,9 +198,6 @@ public sealed class SatsaviParameterCollection
             StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>
-    /// Gets all.
-    /// </summary>
     public System.Collections.Generic.IEnumerable<SatsaviParameter> All => _list;
 
     internal System.Collections.Generic.List<SatsaviParameter> InternalList => _list;

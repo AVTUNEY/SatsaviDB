@@ -33,7 +33,7 @@ Full index with the module template: [modules/README.md](modules/README.md).
 
 | Doc | Content |
 |---|---|
-| [public-api.md](public-api.md) | Supported public API, threading, disposal, errors |
+| [public-api/](public-api/README.md) | Supported public API (the API reference; no XML docs ship): connection, threading, disposal, commands, readers, transactions, errors, limits, VFS |
 | [public-api-manifest.txt](public-api-manifest.txt) | Generated signature list pinned by `PublicApiSurfaceTests` |
 | [file-format-policy.md](file-format-policy.md) | Format versions, immutable fixtures, migration protocol |
 | [sqlite-compatibility.md](sqlite-compatibility.md) | Intentional differences from SQLite and known gaps |

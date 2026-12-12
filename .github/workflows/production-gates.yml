@@ -14,6 +14,20 @@ on:
         default: false
 
 jobs:
+  source-hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: No comments in C# sources
+        run: bash scripts/check-comments.sh --all
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore src/SatsaviDB/SatsaviDB.csproj
+      - name: Unused usings in the public API (IDE0005)
+        run: dotnet build src/SatsaviDB/SatsaviDB.csproj -c Release --no-restore -p:CheckUnusedUsings=true
+
   package-contract:
     runs-on: ubuntu-latest
     timeout-minutes: 15

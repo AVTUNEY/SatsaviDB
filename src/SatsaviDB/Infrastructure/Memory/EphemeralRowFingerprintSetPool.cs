@@ -5,8 +5,6 @@ namespace SatsaviDB.Infrastructure.Memory;
 
 internal sealed class EphemeralRowFingerprintSet : HashSet<RowFingerprint>, IPoolable
 {
-    // HashSet capacity is prime-rounded; 100k entries currently require
-    // roughly 156k slots, so retain that common workspace but not larger ones.
     private const int MaximumRetainedCapacity = 200_000;
 
     public void Reset()

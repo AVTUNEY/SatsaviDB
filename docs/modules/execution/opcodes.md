@@ -14,7 +14,7 @@ Conventions follow SQLite loosely: `P2` is usually a jump target or destination 
 - Aliases exist: `Int = Integer = 20`, `NotUsed = Noop = 0`. `OpcodeCatalog.Build` uses `Enum.GetValues<Opcode>().Distinct()`.
 - `OpcodeTraits.DeclaresCursor`: `OpenRead`, `OpenWrite`, `OpenDup`, `OpenAutoindex`, `OpenEphemeral`, `OpenPseudo`, `ReopenIdx`, `SorterOpen`, `OpenIndex`.
 - `OpcodeTraits.Unsupported`: `FkCheck2`, `FtsInsert`, `FtsDelete`, `RTreeInsert`, `RTreeDelete`, `RTreeScan`. Programs containing them fail validation.
-- `OpcodeCatalog` is static and immutable after type initialisation.
+- `OpcodeCatalog` is static and immutable after type initialisation. It is the single source of runtime opcode metadata: dispatch stays in the executor switch, while the validator and diagnostics read the catalog.
 
 ## Dispatch
 `VdbeExecutor.ExecuteLoop` is one `switch` over `op.Opcode`. Small ops are inline; others call helpers in partial-class files:
@@ -49,7 +49,7 @@ Several handlers inspect the *following* ops and, when they match a fixed shape,
 
 ### Sub-programs and nested SQL
 - `Program` (`ExecuteProgram`) builds a new `Vdbe` and `VdbeExecutor` for `P4.PProgram`, sharing `Db` and `Btree`, and steps it to completion. The nested executor's resources (cursors, `BtCursor`s) are never released explicitly.
-- `SqlExec` runs `P4.Z` through `connection.CreateCommand().ExecuteNonQuery()` and swallows all exceptions.
+- `SqlExec` runs `P4.Z` through `connection.CreateCommand().ExecuteNonQuery()` (with `BypassOperationLease`) and swallows all exceptions on purpose: a nested SQL failure never halts the parent program.
 - `VCallStmt` runs trigger bodies via cached `SatsaviCommand`s (`ExecutionFrame.TriggerCommands`), passing NEW/OLD rows through `Schema.TriggerNewRow` / `TriggerOldRow`.
 
 ### Schema opcodes (`Operations/VdbeExecutor.SchemaOps.cs`)
@@ -66,6 +66,8 @@ Several handlers inspect the *following* ops and, when they match a fixed shape,
   (`AppendUniqueIndexErrors`, `IndexInfo.HasDuplicateKey`), as SQLite does.
 - `LoadAnalysis` and `ParseSchema` are markers: statistics are loaded by the
   connection and compiler, and DDL execution updates the schema itself.
+- `IncrVacuum` (`ExecuteIncrementalVacuumMarker`, `MaintenanceOps.cs`) is a
+  reserved no-op. Full `VACUUM` runs through `SatsaviConnection.PerformVacuum`.
 
 ## Invariant validator
 `VdbeInvariantValidator.Validate(Vdbe)` runs from `VdbeBuilder.FinalizeProgram`. It throws `SatsaviException("VDBE invariant validation failure: ...")` when:

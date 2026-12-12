@@ -37,7 +37,21 @@ detail by the execution/API docs; it is summarised here only.
   `s_globalBytes`, and rolls all three back before throwing `NoMem` when any
   limit (`SatsaviResourceLimits`, `GlobalConfig.Instance.MemoryLimit`) is
   exceeded. `BeginQuery` throws if the previous operation leaked
-  reservations.
+  reservations. The connection allows one top-level operation at a time, so
+  query usage is reset at that boundary while connection usage is released
+  by each operator that reserved it. Operators release their reservations
+  during statement reset; `EndQuery` still zeroes the query counter so an
+  error cannot poison the next operation, and the connection counter keeps
+  exposing ownership leaks.
+- **Fingerprint workspaces are sized for the common case.** Dictionary and
+  `HashSet` capacities are prime-rounded, so 100k entries need about 156k
+  slots; the 200,000-slot retention limit (`EphemeralRowFingerprintIndex.MaximumRetainedCapacity`,
+  `EphemeralRowFingerprintSet`) keeps that workspace and trims larger ones.
+  The pools hold 2 because a compound query can need two workspaces at once;
+  keeping them that small bounds retained memory after unusually large results.
+- **`PooledRowidSet` stores one-based indexes** into its contiguous rowid
+  buffer, so every `long` rowid (including 0) is representable without a
+  separate occupancy array.
 
 ## Pools
 
@@ -60,8 +74,8 @@ detail by the execution/API docs; it is summarised here only.
 | Cache | File | Owner / lifetime | Key | Capacity / eviction | Invalidation | Thread-safety |
 |-------|------|------------------|-----|---------------------|--------------|---------------|
 | `QueryPlanCache` (per connection) | `Caching/QueryPlanCache.cs` | `SatsaviConnection._queryPlanCache` | Schema key, statistics version, LIKE mode and the SQL text as written (no normalization: names keep the statement's spelling and whitespace) | 256, LRU (the dictionary grows on demand: presizing it to 256 cost about 8 KB on every connection open, `ApiAllocationBaselineTests` `connection_open_close`) | `ClearQueryPlanCache` on schema change and by `SatsaviResourceLimits` callback | Lock, plus a lock-free hit path for the owning connection (`TryRecordHitForActiveConnection`: `SatsaviConnection` rejects overlapping operations, so it updates its own LRU without the lock used by diagnostic and direct cache access) |
-| `PatternMatchCache` | `Memory/PatternMatchCache.cs` | Static, process | (pattern, text, LIKE/GLOB) | 256, oldest-access eviction | `Clear()` only | Lock; used by `BuiltinFunctions.GlobMatch` and default-case `LikeMatch` without ESCAPE |
-| `Utf8ConversionCache` | `Caching/Utf8ConversionCache.cs` | `ExecutionFrame.Utf8Cache` (one per executor frame, capacity 128) | UTF-8 bytes (hash + full compare) | Direct-mapped; admitted on second sighting | `ExecutionFrame` reset clears it | Lock |
+| `PatternMatchCache` | `Memory/PatternMatchCache.cs` | Static, process | (pattern, text, LIKE/GLOB; `CacheKey.Type` 0 = LIKE, 1 = GLOB) | 256, oldest-access eviction | `Clear()` only | Lock; used by `BuiltinFunctions.GlobMatch` and default-case `LikeMatch` without ESCAPE |
+| `Utf8ConversionCache` | `Caching/Utf8ConversionCache.cs` | `ExecutionFrame.Utf8Cache` (one per executor frame, capacity 128) | UTF-8 bytes (hash + full compare) | Direct-mapped (allocation-free lookup); admitted on second sighting so values seen once in a scan are not retained | `ExecutionFrame` reset clears it | Lock |
 | `CollationCache` | `Caching/CollationCache.cs` | Static, process | Collation name | Unbounded intern table | `Clear()` | Lock |
 | `StringInterningPool` | `Caching/StringInterningPool.cs` | `SatsaviConnection._stringPool` is **static**: one pool for every connection | String | 256 via `Intern`, 512 via `PreloadSchemaNames` | Never cleared by the engine | Lock |
 | `KeyInfoCache` (storage) | `Storage/Indexes/PersistentIndexStore.cs` | Static `ConditionalWeakTable` | `IndexInfo` instance | GC-driven | Collection of the `IndexInfo` | Thread-safe |
