@@ -331,14 +331,16 @@ internal sealed partial class Parser
                     _tok.Next();
                     return new Expr { Kind = ExprKind.Star, TableName = name };
                 }
+                int position = _tok.Peek().Pos;
                 string colName = ExpectName();
                 if (_tok.TryConsume(TokenType.Dot))
                 {
+                    position = _tok.Peek().Pos;
                     string actualCol = ExpectName();
                     _sawSchemaQualifiedColumn = true;
-                    return new Expr { Kind = ExprKind.Column, SchemaName = name, TableName = colName, Name = actualCol };
+                    return new Expr { Kind = ExprKind.Column, SchemaName = name, TableName = colName, Name = actualCol, Position = position };
                 }
-                return new Expr { Kind = ExprKind.Column, TableName = name, Name = colName };
+                return new Expr { Kind = ExprKind.Column, TableName = name, Name = colName, Position = position };
             }
 
             if (_tok.TryConsume(TokenType.LParen))
@@ -393,7 +395,7 @@ internal sealed partial class Parser
             if (SqlIdentifier.Equals(name, "rowid"))
                 return new Expr { Kind = ExprKind.Rowid };
 
-            return new Expr { Kind = ExprKind.Column, Name = name, DoubleQuoted = _tok.IsDoubleQuoted(t) };
+            return new Expr { Kind = ExprKind.Column, Name = name, DoubleQuoted = _tok.IsDoubleQuoted(t), Position = t.Pos };
         }
 
         throw new SatsaviParseException($"Unexpected token {t.Type} ('{t.Value}') in expression", t.Pos);

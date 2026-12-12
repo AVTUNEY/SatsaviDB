@@ -94,12 +94,8 @@ Called by `SqlStatementCompiler.Compile`.
   (`SchemaSqlRewriter`, token based): RENAME TO renames the object and every
   reference in indexes, triggers, views and REFERENCES clauses (always
   `"quoted"`); RENAME COLUMN rewrites the column in the table, its indexes,
-  REFERENCES clauses of child tables, `NEW.`/`OLD.`/table- or
-  alias-qualified references and, for views and triggers that reference the
-  table, unqualified references; ADD COLUMN appends the source text of the
-  column definition; DROP COLUMN removes it and rewrites every row. Each
-  rewritten text is parsed before anything changes; dependents are rebuilt
-  from their new text.
+  REFERENCES clauses of child tables, and, in views and triggers, every name the name
+  resolver binds to the table ([schema.md](schema.md)).
 - A failed statement is undone by the executor (statement savepoint or autocommit rollback,
   `docs/modules/execution/statement-atomicity.md`). A DML compiler may set `Vdbe.SkipsStatementJournal`
   only for a program that cannot fail after its first write (`CanSkipInsertStatementJournal`, the rowid

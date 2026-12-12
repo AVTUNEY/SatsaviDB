@@ -54,8 +54,8 @@ internal sealed partial class NameResolver
             return null;
         Source table = TableSource("new", _schema.TriggerTableInfo);
         var scope = new Scope(null);
-        scope.Sources.Add(new Source("new", table.Columns, table.HasRowid, qualifiedOnly: true));
-        scope.Sources.Add(new Source("old", table.Columns, table.HasRowid, qualifiedOnly: true));
+        scope.Sources.Add(new Source("new", table.Columns, table.HasRowid, qualifiedOnly: true) { Table = table.Table });
+        scope.Sources.Add(new Source("old", table.Columns, table.HasRowid, qualifiedOnly: true) { Table = table.Table });
         return scope;
     }
 
@@ -73,6 +73,8 @@ internal sealed partial class NameResolver
             Scope branchScope = branch.Ctes != null && branch != root ? WithCtes(branch.Ctes, cteScope) : cteScope;
             ResolveSimpleSelect(branch, branchScope, resolveOrderBy: false);
         }
+
+        RecordCompoundOrderUses(root);
     }
 
     private Scope WithCtes(List<CteDefinition>? ctes, Scope? parent)
@@ -208,7 +210,7 @@ internal sealed partial class NameResolver
         foreach (ColumnInfo column in table.Columns)
             columns.Add(column.Name);
         string? rowidColumn = table.WithoutRowid ? null : table.Columns.Find(QueryPlanningHelpers.IsIntegerPrimaryKey)?.Name;
-        return new Source(bindingName, columns, hasRowid: !table.WithoutRowid) { RowidColumn = rowidColumn };
+        return new Source(bindingName, columns, hasRowid: !table.WithoutRowid) { RowidColumn = rowidColumn, Table = table };
     }
 
     private static void NameUnnamedSubqueries(List<FromItem> from)
@@ -458,7 +460,7 @@ internal sealed partial class NameResolver
         {
             var upsertScope = new Scope(scope);
             upsertScope.Sources.Add(target);
-            upsertScope.Sources.Add(new Source("excluded", target.Columns, target.HasRowid, qualifiedOnly: true));
+            upsertScope.Sources.Add(new Source("excluded", target.Columns, target.HasRowid, qualifiedOnly: true) { Table = target.Table });
             foreach ((string column, Expr value) in insert.UpsertSetClauses)
             {
                 EnsureSetColumn(target, column);
@@ -742,7 +744,10 @@ internal sealed partial class NameResolver
                 return;
             }
             if (matches == 1 && !open)
+            {
+                RecordColumnUse(expr, owner!);
                 QualifyReference(expr, owner!, current, scope);
+            }
             if (matches == 1 || open)
                 return;
             if (rowidSources > 0 && IsRowidAlias(name))
@@ -902,6 +907,8 @@ internal sealed partial class NameResolver
                 continue;
             if (owner.Columns != null && !owner.HasColumn(name))
                 NameRowidColumn(expr, owner);
+            else
+                RecordColumnUse(expr, owner);
             return;
         }
 
@@ -973,6 +980,8 @@ internal sealed partial class NameResolver
         public string? RowidColumn { get; init; }
 
         public bool IsDerived { get; init; }
+
+        public TableInfo? Table { get; init; }
 
         public Dictionary<string, Source> CoalescedPartners { get; } = new(SqlIdentifier.Comparer);
 

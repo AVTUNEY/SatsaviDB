@@ -81,6 +81,10 @@ cross-connection refresh), `PersistentIndexStore` and the executor
   column count changes or `InvalidateColumnCache` is called. A rename that
   keeps the count must call `InvalidateColumnCache`
   (`DdlCompiler.CompileAlterTable` `RenameColumn` does).
+  RENAME COLUMN changes only names in views and triggers that the name resolver binds to the renamed table
+  (`NameResolver.FindColumnUses`, `Expr.Position`) plus the write targets found by `SchemaSqlRewriter.AddWriteTargets`
+  (INSERT column lists, SET, ON CONFLICT, UPDATE OF). Like SQLite, it does not refuse a rename that breaks a view
+  reading the column through another view or a derived table.
 - `IndexInfo.Entries` is a sorted in-memory copy of index keys plus rowid.
   `MarkStorageStale` clears it and the exact-key caches; the connection
   reloads it via `EnsurePersistentIndexCurrent` ->
