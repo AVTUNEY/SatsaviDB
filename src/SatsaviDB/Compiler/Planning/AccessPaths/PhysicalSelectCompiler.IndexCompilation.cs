@@ -149,6 +149,7 @@ internal static partial class PhysicalSelectCompiler
                 ExprCompiler.Compile(qplan.IndexPrefixTerms[pk].ValueExpr, destReg + pk, ctx);
         }
 
+        IndexScanBounds bounds = IndexScanBounds.Of(qplan, index);
         if (qplan.Type == QueryPlan.PlanType.IndexEquality)
         {
             if (prefixKeyCols > 0)
@@ -161,46 +162,22 @@ internal static partial class PhysicalSelectCompiler
         }
         else if (qplan.Type == QueryPlan.PlanType.IndexIsNull)
         {
-            b.AddOp2(Opcode.Null, 0, keyReg);
-            b.AddOp2(Opcode.Rewind, indexCursor, indexExitLabel);
+            EmitIsNullSeek(qplan, indexCursor, keyReg, indexExitLabel, ctx, b, reverseRangeScan);
         }
         else
         {
             if (canUseIndexOrder && reverseRangeScan)
             {
-                if (qplan.UpperBound != null)
-                {
-                    CompileIndexPrefix(keyReg);
-                    if (prefixKeyCols == 0)
-                        ExprCompiler.Compile(qplan.UpperBound.Value.ValueExpr, keyReg, ctx);
-                    else
-                        ExprCompiler.Compile(qplan.UpperBound.Value.ValueExpr, keyReg + prefixKeyCols, ctx);
-                    var seekOp = qplan.UpperOp == "<=" ? Opcode.SeekLE : Opcode.SeekLT;
-                    b.AddOp4Int(seekOp, indexCursor, indexExitLabel, keyReg, indexKeyCols);
-                }
-                else
-                {
+                int lastKeyCols = EmitIndexRangeKey(qplan, bounds.Last, keyReg, indexExitLabel, ctx, b);
+                if (lastKeyCols == 0)
                     b.AddOp2(Opcode.Last, indexCursor, indexExitLabel);
-                }
-            }
-            else if (qplan.LowerBound != null)
-            {
-                CompileIndexPrefix(keyReg);
-                if (prefixKeyCols == 0)
-                    ExprCompiler.Compile(qplan.LowerBound.Value.ValueExpr, keyReg, ctx);
                 else
-                    ExprCompiler.Compile(qplan.LowerBound.Value.ValueExpr, keyReg + prefixKeyCols, ctx);
-                var seekOp = qplan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
-                b.AddOp4Int(seekOp, indexCursor, indexExitLabel, keyReg, indexKeyCols);
-            }
-            else if (prefixKeyCols > 0)
-            {
-                CompileIndexPrefix(keyReg);
-                b.AddOp4Int(Opcode.SeekGE, indexCursor, indexExitLabel, keyReg, prefixKeyCols);
+                    b.AddOp4Int(bounds.Last == null || bounds.IncludesLast ? Opcode.SeekLE : Opcode.SeekLT,
+                        indexCursor, indexExitLabel, keyReg, lastKeyCols);
             }
             else
             {
-                b.AddOp2(Opcode.Rewind, indexCursor, indexExitLabel);
+                EmitIndexRangeSeek(qplan, bounds, indexCursor, keyReg, indexExitLabel, ctx, b);
             }
         }
 
@@ -229,31 +206,17 @@ internal static partial class PhysicalSelectCompiler
         {
             b.AddOp4Int(reverseRangeScan ? Opcode.IdxLT : Opcode.IdxGT, indexCursor, indexExitLabel, keyReg, indexKeyCols);
         }
-        else if (qplan.UpperBound != null)
+        else if (canUseIndexOrder && reverseRangeScan)
         {
-            int upperKeyReg = ctx.AllocTemp(indexKeyCols);
-            CompileIndexPrefix(upperKeyReg);
-            ExprCompiler.Compile(qplan.UpperBound.Value.ValueExpr, upperKeyReg + prefixKeyCols, ctx);
-            var stopOp = qplan.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
-            b.AddOp4Int(stopOp, indexCursor, indexExitLabel, upperKeyReg, indexKeyCols);
+            int firstKeyReg = ctx.AllocTemp(indexKeyCols);
+            int firstKeyCols = EmitIndexRangeKey(qplan, bounds.First, firstKeyReg, indexExitLabel, ctx, b);
+            if (firstKeyCols > 0)
+                b.AddOp4Int(bounds.First == null || bounds.IncludesFirst ? Opcode.IdxLT : Opcode.IdxLE,
+                    indexCursor, indexExitLabel, firstKeyReg, firstKeyCols);
         }
-        else if (prefixKeyCols > 0)
+        else
         {
-            int prefixStopKeyReg = ctx.AllocTemp(prefixKeyCols);
-            CompileIndexPrefix(prefixStopKeyReg);
-            b.AddOp4Int(Opcode.IdxGT, indexCursor, indexExitLabel, prefixStopKeyReg, prefixKeyCols);
-        }
-
-        if (canUseIndexOrder && reverseRangeScan && qplan.Type == QueryPlan.PlanType.IndexRange && qplan.LowerBound != null)
-        {
-            int reverseLowerKeyReg = ctx.AllocTemp(indexKeyCols);
-            CompileIndexPrefix(reverseLowerKeyReg);
-            if (prefixKeyCols == 0)
-                ExprCompiler.Compile(qplan.LowerBound.Value.ValueExpr, reverseLowerKeyReg, ctx);
-            else
-                ExprCompiler.Compile(qplan.LowerBound.Value.ValueExpr, reverseLowerKeyReg + prefixKeyCols, ctx);
-            var stopOp = qplan.LowerOp == ">=" ? Opcode.IdxLT : Opcode.IdxLE;
-            b.AddOp4Int(stopOp, indexCursor, indexExitLabel, reverseLowerKeyReg, indexKeyCols);
+            EmitIndexRangeStop(qplan, bounds, indexCursor, indexExitLabel, ctx, b);
         }
 
         int indexRowidReg = -1;

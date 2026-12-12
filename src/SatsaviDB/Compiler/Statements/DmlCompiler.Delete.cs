@@ -34,7 +34,7 @@ internal static partial class DmlCompiler
                 int oldReg = ctx2.AllocTemp(nCols2);
                 for (int ci = 0; ci < nCols2; ci++)
                     b.AddOp3(Opcode.Column, viewCur, ci, oldReg + ci);
-                ctx2.Tables.Add((del.Table, table, viewCur));
+                ctx2.Tables.Add((del.Alias ?? del.Table, table, viewCur));
                 int rowDone = b.MakeLabel();
                 if (del.Where != null)
                 {
@@ -77,7 +77,7 @@ internal static partial class DmlCompiler
 
         var ctx = new CompileContext { Builder = b, Schema = schema };
         var ti = table ?? throw new SatsaviException($"no such table: {del.Table}");
-        ctx.Tables.Add((del.Table, ti, cursor));
+        ctx.Tables.Add((del.Alias ?? del.Table, ti, cursor));
 
         if (del.Ctes != null && del.Ctes.Count > 0)
             SetupDmlCtes(del.Ctes, ctx, b, schema, 200);
@@ -183,10 +183,10 @@ internal static partial class DmlCompiler
         else
         {
 
-            ComparisonLiteralAffinity.Apply(del.Where, del.Table, table!);
+            ComparisonLiteralAffinity.Apply(del.Where, del.Alias ?? del.Table, table!);
             var delTerms2 = CollectWhereTerms(del.Where);
             var delQPlan = del.Where != null
-                ? SelectQueryPlan(delTerms2, del.Table, table!, schema)
+                ? SelectQueryPlan(delTerms2, del.Alias ?? del.Table, table!, schema)
                 : new QueryPlan();
             MarkUntrackedResidualIfNeeded(del.Where, delQPlan);
 
@@ -222,6 +222,7 @@ internal static partial class DmlCompiler
                 {
                     int rowidRegD = ctx.AllocTemp();
                     ExprCompiler.Compile(delQPlan.LowerBound.Value.ValueExpr, rowidRegD, ctx);
+                    b.AddOp2(Opcode.IsNull, rowidRegD, exitLD);
                     var seekOp = delQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
                     b.AddOp4Int(seekOp, cursor, exitLD, rowidRegD, 1);
                 }
@@ -237,8 +238,9 @@ internal static partial class DmlCompiler
                     int upperRegD = ctx.AllocTemp();
                     b.AddOp2(Opcode.Rowid, cursor, rowidRegD);
                     ExprCompiler.Compile(delQPlan.UpperBound.Value.ValueExpr, upperRegD, ctx);
+                    b.AddOp2(Opcode.IsNull, upperRegD, exitLD);
                     var stopOpD = delQPlan.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
-                    b.AddOp3(stopOpD, rowidRegD, exitLD, upperRegD);
+                    ExprCompiler.EmitRowidStop(b, stopOpD, rowidRegD, exitLD, upperRegD);
                 }
 
                 int skipCollectLD = b.MakeLabel();
@@ -285,64 +287,35 @@ internal static partial class DmlCompiler
                     b.AddOp4Str(Opcode.OpenIndex, seekIdxCsrD, 0, 0, delQPlan.IndexName!);
                 int indexDeleteRowidsReg = ctx.AllocTemp();
 
-                int keyRegD = ctx.AllocTemp();
                 int scanEndLD2 = b.MakeLabel();
-
-                if (delQPlan.Type == QueryPlan.PlanType.IndexEquality)
-                {
-                    ExprCompiler.Compile(delQPlan.EqualityTerm!.Value.ValueExpr, keyRegD, ctx);
-                    b.AddOp4Int(Opcode.SeekGE, seekIdxCsrD, scanEndLD2, keyRegD, 1);
-                }
-                else
-                {
-                    if (delQPlan.LowerBound != null)
-                    {
-                        ExprCompiler.Compile(delQPlan.LowerBound.Value.ValueExpr, keyRegD, ctx);
-                        var seekOpD = delQPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
-                        b.AddOp4Int(seekOpD, seekIdxCsrD, scanEndLD2, keyRegD, 1);
-                    }
-                    else b.AddOp2(Opcode.Rewind, seekIdxCsrD, scanEndLD2);
-                }
-
-                int loopTopD = b.Vdbe.NOp;
-
-                if (delQPlan.Type == QueryPlan.PlanType.IndexEquality)
-                    b.AddOp4Int(Opcode.IdxGT, seekIdxCsrD, scanEndLD2, keyRegD, 1);
-                else if (delQPlan.UpperBound != null)
-                {
-                    int ubRegD = ctx.AllocTemp();
-                    ExprCompiler.Compile(delQPlan.UpperBound.Value.ValueExpr, ubRegD, ctx);
-                    var stopOpD = delQPlan.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
-                    b.AddOp4Int(stopOpD, seekIdxCsrD, scanEndLD2, ubRegD, 1);
-                }
-
+                int loopTopD = EmitIndexScanStart(delQPlan, seekIdxCsrD, scanEndLD2, ctx, b);
                 int collectRowidRegD = ctx.AllocTemp();
+                int skipCollectLD2 = b.MakeLabel();
                 b.AddOp2(Opcode.IdxRowid, seekIdxCsrD, collectRowidRegD);
+                b.AddOp3(Opcode.NotExists, cursor, skipCollectLD2, collectRowidRegD);
+                EmitSkipUnlessWhere(del.Where, skipCollectLD2, ctx, b);
                 b.AddOp2(Opcode.RowidListAdd, indexDeleteRowidsReg, collectRowidRegD);
+                b.ResolveLabel(skipCollectLD2);
                 b.AddOp2(Opcode.Next, seekIdxCsrD, loopTopD);
                 b.ResolveLabel(scanEndLD2);
 
-                int drainEndLD2 = b.MakeLabel();
-                int drainTopD = b.Vdbe.NOp;
-                int idxRowRegD = ctx.AllocTemp();
-                b.AddOp3(Opcode.RowidListRead, indexDeleteRowidsReg, drainEndLD2, idxRowRegD);
-                int skipLD = b.MakeLabel();
-                b.AddOp3(Opcode.SeekRowid, cursor, skipLD, idxRowRegD);
-
-                if (del.Where != null && delQPlan.RemainingTerms.Count > 0)
-                {
-                    int condRegD2 = ctx.AllocTemp();
-                    ExprCompiler.Compile(del.Where, condRegD2, ctx);
-                    b.AddOp2(Opcode.IfNot, condRegD2, skipLD);
-                }
-
-                EmitLimitCheck(limit, skipLD, drainEndLD2, b);
-
-                EmitDeleteRow(cursor);
-
-                b.ResolveLabel(skipLD);
-                b.AddOp2(Opcode.Goto, 0, drainTopD);
-                b.ResolveLabel(drainEndLD2);
+                EmitRowidListDrain(indexDeleteRowidsReg, cursor, limit, ctx, b, _ => EmitDeleteRow(cursor));
+            }
+            else if (!table.IsFts5 && !table.IsRTree && DerivedTableMerge.ContainsSubquery(del.Where))
+            {
+                int scanRowidsReg = ctx.AllocTemp();
+                int scanEnd = b.MakeLabel();
+                b.AddOp2(Opcode.Rewind, cursor, scanEnd);
+                int scanTop = b.Vdbe.NOp;
+                int skipCollect = b.MakeLabel();
+                EmitSkipUnlessWhere(del.Where, skipCollect, ctx, b);
+                int collectRowidReg = ctx.AllocTemp();
+                b.AddOp2(Opcode.Rowid, cursor, collectRowidReg);
+                b.AddOp2(Opcode.RowidListAdd, scanRowidsReg, collectRowidReg);
+                b.ResolveLabel(skipCollect);
+                b.AddOp2(Opcode.Next, cursor, scanTop);
+                b.ResolveLabel(scanEnd);
+                EmitRowidListDrain(scanRowidsReg, cursor, limit, ctx, b, _ => EmitDeleteRow(cursor));
             }
             else
             {

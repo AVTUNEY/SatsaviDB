@@ -45,6 +45,23 @@ internal sealed class SqliteDifferentialPair : IDisposable
         }
     }
 
+    public void ExecWithParameter(string sql, object? parameter)
+    {
+        using (var command = Satsavi.CreateCommand())
+        {
+            command.CommandText = sql;
+            if (sql.Contains("?1", StringComparison.Ordinal))
+                command.Parameters.AddWithValue("?1", parameter);
+            command.ExecuteNonQuery();
+        }
+
+        using var expected = _sqlite.CreateCommand();
+        expected.CommandText = sql;
+        if (sql.Contains("?1", StringComparison.Ordinal))
+            expected.Parameters.AddWithValue("?1", parameter ?? DBNull.Value);
+        expected.ExecuteNonQuery();
+    }
+
     public void Reopen()
     {
         Satsavi.Dispose();

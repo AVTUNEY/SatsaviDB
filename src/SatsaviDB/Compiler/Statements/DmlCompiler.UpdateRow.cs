@@ -93,7 +93,8 @@ internal static partial class DmlCompiler
 
         internal bool MovesRows => _rowidSet >= 0;
 
-        internal bool NeedsTwoPass => MovesRows || DeletesConflictingRows || RunsNestedStatements;
+        internal bool NeedsTwoPass => MovesRows || DeletesConflictingRows || RunsNestedStatements ||
+                                      DerivedTableMerge.ContainsSubquery(_upd.Where);
 
         private bool RunsNestedStatements
             => _foreignKeys != null || _schema.HasTriggerForTable(_table, TriggerEvent.Update);

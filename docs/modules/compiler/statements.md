@@ -126,6 +126,8 @@ Called by `SqlStatementCompiler.Compile`.
   `sqlite3` CLI; the test reference library rejects the syntax): rows are counted after WHERE, the first
   `m` are skipped (`IfPos`), then `n` are changed; a negative LIMIT means no limit
   (`DmlCompiler.EmitLimitSetup` / `EmitLimitCheck`).
+- DELETE through an index, a rowid range or with a subquery in WHERE evaluates the whole WHERE first and collects the
+  rowids, then deletes them (`EmitRowidListDrain`), so deleted rows cannot change the answer for later rows.
 - A full-scan DELETE re-seeks past the deleted rowid (`SeekGT`) instead of calling `Next` after `Delete`,
   which skipped the row after every deleted one; FTS5/R-tree cursors still use `Next`.
 - The single-column UPDATE patch (`PatchRecord`) pads a record written before `ALTER TABLE ADD COLUMN`

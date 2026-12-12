@@ -137,6 +137,9 @@ internal static partial class ExprCompiler
             b.Vdbe.AOp[addr].P5 = (ushort)((b.Vdbe.AOp[addr].P5 & ~VdbeExecutor.ComparisonAffinityMask) | (int)comparisonAffinity);
     }
 
+    internal static void EmitRowidStop(VdbeBuilder b, Opcode comparison, int rowidReg, int exitLabel, int boundReg)
+        => ApplyComparisonAffinity(b, b.AddOp3(comparison, rowidReg, exitLabel, boundReg), Affinity.Numeric);
+
     internal static void EmitValueAffinity(VdbeBuilder b, int reg, Affinity comparisonAffinity)
     {
         if (ConvertsOperands(comparisonAffinity))

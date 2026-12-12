@@ -418,7 +418,8 @@ internal static partial class PhysicalSelectCompiler
         {
             scan.OuterRowidPlan = plannedOuterRowidScan;
             scan.EarlyWhere = RemovePlannedAccessTerms(scan.EarlyWhere, scan.OuterRowidPlan);
-            scan.LateWhere = RemovePlannedAccessTerms(scan.SplitLateWhere, scan.OuterRowidPlan);
+            scan.LateWhere = CombineFilters(
+                scan.EarlyWhere, RemovePlannedAccessTerms(scan.SplitLateWhere, scan.OuterRowidPlan));
             scan.OuterRowidKeyReg = ctx.AllocTemp();
             if (scan.OuterRowidPlan.Type == QueryPlan.PlanType.RowidRange && scan.OuterRowidPlan.UpperBound != null)
                 scan.OuterRowidUpperReg = ctx.AllocTemp();
@@ -426,6 +427,9 @@ internal static partial class PhysicalSelectCompiler
 
         return scan;
     }
+
+    private static Expr? CombineFilters(Expr? first, Expr? second)
+        => first == null ? second : second == null ? first : CombineAndConjuncts(new List<Expr> { first, second });
 
     private static bool TryEmitFastNoGroupRowidJoinAggregate(
         FastNoGroupRowidJoinAggregateContext fastPath,
@@ -561,12 +565,12 @@ internal static partial class PhysicalSelectCompiler
             SeedRowidColumnCache(scan.ColumnRegs, scan.OuterTableInfo, cursorMap[0].cursor, currentOuterRowidReg);
             if (scan.OuterRowidPlan.Type == QueryPlan.PlanType.RowidEquality)
             {
-                b.AddOp3(Opcode.Gt, currentOuterRowidReg, cursorMap[0].endLabel, scan.OuterRowidKeyReg);
+                ExprCompiler.EmitRowidStop(b, Opcode.Gt, currentOuterRowidReg, cursorMap[0].endLabel, scan.OuterRowidKeyReg);
             }
             else if (scan.OuterRowidPlan.UpperBound != null)
             {
                 var stopOp = scan.OuterRowidPlan.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
-                b.AddOp3(stopOp, currentOuterRowidReg, cursorMap[0].endLabel, scan.OuterRowidUpperReg);
+                ExprCompiler.EmitRowidStop(b, stopOp, currentOuterRowidReg, cursorMap[0].endLabel, scan.OuterRowidUpperReg);
             }
         }
     }

@@ -223,6 +223,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 int reverseUpperReg = ctx.AllocTemp();
                 ExprCompiler.Compile(accessPath.UpperBound.Value.ValueExpr, reverseUpperReg, ctx);
+                b.AddOp2(Opcode.IsNull, reverseUpperReg, endLabel);
                 b.AddOp4Int(accessPath.UpperOp == "<=" ? Opcode.SeekLE : Opcode.SeekLT, cursor, endLabel, reverseUpperReg, 1);
             }
             else
@@ -235,10 +236,11 @@ internal static partial class PhysicalPlanCompiler
             {
                 int lowerReg = ctx.AllocTemp();
                 ExprCompiler.Compile(accessPath.LowerBound.Value.ValueExpr, lowerReg, ctx);
+                b.AddOp2(Opcode.IsNull, lowerReg, endLabel);
                 int reverseCurrentRowidReg = ctx.AllocTemp();
                 b.AddOp2(Opcode.Rowid, cursor, reverseCurrentRowidReg);
                 var stopOpcode = accessPath.LowerOp == ">=" ? Opcode.Lt : Opcode.Le;
-                b.AddOp3(stopOpcode, reverseCurrentRowidReg, endLabel, lowerReg);
+                ExprCompiler.EmitRowidStop(b, stopOpcode, reverseCurrentRowidReg, endLabel, lowerReg);
             }
 
             return reverseLoopTop;
@@ -248,6 +250,7 @@ internal static partial class PhysicalPlanCompiler
         {
             int lowerReg = ctx.AllocTemp();
             ExprCompiler.Compile(accessPath.LowerBound.Value.ValueExpr, lowerReg, ctx);
+            b.AddOp2(Opcode.IsNull, lowerReg, endLabel);
             b.AddOp4Int(accessPath.LowerOp == ">" ? Opcode.SeekGT : Opcode.SeekGE, cursor, endLabel, lowerReg, 1);
         }
         else
@@ -260,6 +263,7 @@ internal static partial class PhysicalPlanCompiler
         {
             upperReg = ctx.AllocTemp();
             ExprCompiler.Compile(accessPath.UpperBound.Value.ValueExpr, upperReg, ctx);
+            b.AddOp2(Opcode.IsNull, upperReg, endLabel);
         }
 
         int loopTop = b.Vdbe.NOp;
@@ -268,7 +272,7 @@ internal static partial class PhysicalPlanCompiler
         if (upperReg >= 0)
         {
             var stopOpcode = accessPath.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
-            b.AddOp3(stopOpcode, currentRowidReg, endLabel, upperReg);
+            ExprCompiler.EmitRowidStop(b, stopOpcode, currentRowidReg, endLabel, upperReg);
         }
 
         return loopTop;

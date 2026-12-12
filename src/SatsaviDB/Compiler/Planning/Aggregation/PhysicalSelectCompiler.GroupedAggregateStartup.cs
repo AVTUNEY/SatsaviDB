@@ -216,28 +216,18 @@ internal static partial class PhysicalSelectCompiler
                     CompileIndexPrefix(access.IndexPlan, access.IndexKeyReg, ctx);
                 else
                     ExprCompiler.Compile(access.IndexPlan.EqualityTerm!.Value.ValueExpr, access.IndexKeyReg, ctx);
+                EmitExitOnNullKey(access.IndexKeyReg, access.IndexKeyCols, cursorMap[0].endLabel, b);
                 b.AddOp4Int(Opcode.SeekGE, access.IndexCursor, cursorMap[0].endLabel, access.IndexKeyReg, access.IndexKeyCols);
             }
             else if (access.IndexPlan.Type == QueryPlan.PlanType.IndexIsNull)
             {
-                b.AddOp2(Opcode.Null, 0, access.IndexKeyReg);
-                b.AddOp2(Opcode.Rewind, access.IndexCursor, cursorMap[0].endLabel);
-            }
-            else if (access.IndexPlan.LowerBound != null)
-            {
-                CompileIndexPrefix(access.IndexPlan, access.IndexKeyReg, ctx);
-                ExprCompiler.Compile(access.IndexPlan.LowerBound.Value.ValueExpr, access.IndexKeyReg + prefixKeyCols, ctx);
-                var seekOp = access.IndexPlan.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
-                b.AddOp4Int(seekOp, access.IndexCursor, cursorMap[0].endLabel, access.IndexKeyReg, access.IndexKeyCols);
-            }
-            else if (prefixKeyCols > 0)
-            {
-                CompileIndexPrefix(access.IndexPlan, access.IndexKeyReg, ctx);
-                b.AddOp4Int(Opcode.SeekGE, access.IndexCursor, cursorMap[0].endLabel, access.IndexKeyReg, prefixKeyCols);
+                EmitIsNullSeek(access.IndexPlan, access.IndexCursor, access.IndexKeyReg, cursorMap[0].endLabel, ctx, b);
             }
             else
             {
-                b.AddOp2(Opcode.Rewind, access.IndexCursor, cursorMap[0].endLabel);
+                EmitIndexRangeSeek(
+                    access.IndexPlan, IndexScanBounds.Of(access.IndexPlan, ctx.Schema.FindIndex(access.IndexPlan.IndexName!)),
+                    access.IndexCursor, access.IndexKeyReg, cursorMap[0].endLabel, ctx, b);
             }
 
             return;
@@ -269,6 +259,7 @@ internal static partial class PhysicalSelectCompiler
                 {
                     ExprCompiler.Compile(access.RowidPlan.UpperBound.Value.ValueExpr, access.RowidUpperReg, ctx);
                     b.AddOp2(Opcode.IsNull, access.RowidUpperReg, cursorMap[0].endLabel);
+                    b.AddOp2(Opcode.IsNull, access.RowidUpperReg, cursorMap[0].endLabel);
                 }
             }
 
@@ -297,19 +288,11 @@ internal static partial class PhysicalSelectCompiler
                     : cursorMap[0].endLabel;
                 b.AddOp4Int(Opcode.IdxGT, access.IndexCursor, exitLabel, access.IndexKeyReg, access.IndexKeyCols);
             }
-            else if (access.IndexPlan.UpperBound != null)
+            else
             {
-                int upperKeyReg = ctx.AllocTemp(access.IndexKeyCols);
-                CompileIndexPrefix(access.IndexPlan, upperKeyReg, ctx);
-                ExprCompiler.Compile(access.IndexPlan.UpperBound.Value.ValueExpr, upperKeyReg + prefixKeyCols, ctx);
-                var stopOp = access.IndexPlan.UpperOp == "<=" ? Opcode.IdxGT : Opcode.IdxGE;
-                b.AddOp4Int(stopOp, access.IndexCursor, cursorMap[0].endLabel, upperKeyReg, access.IndexKeyCols);
-            }
-            else if (prefixKeyCols > 0)
-            {
-                int prefixStopKeyReg = ctx.AllocTemp(prefixKeyCols);
-                CompileIndexPrefix(access.IndexPlan, prefixStopKeyReg, ctx);
-                b.AddOp4Int(Opcode.IdxGT, access.IndexCursor, cursorMap[0].endLabel, prefixStopKeyReg, prefixKeyCols);
+                EmitIndexRangeStop(
+                    access.IndexPlan, IndexScanBounds.Of(access.IndexPlan, ctx.Schema.FindIndex(access.IndexPlan.IndexName!)),
+                    access.IndexCursor, cursorMap[0].endLabel, ctx, b);
             }
 
             b.AddOp2(Opcode.IdxRowid, access.IndexCursor, access.IndexRowidReg);
@@ -340,12 +323,12 @@ internal static partial class PhysicalSelectCompiler
             SeedRowidColumnCache(access.CoveredColumnRegs, access.TableInfo, cursorMap[0].cursor, currentOuterRowidReg);
             if (access.RowidPlan.Type == QueryPlan.PlanType.RowidEquality)
             {
-                b.AddOp3(Opcode.Gt, currentOuterRowidReg, cursorMap[0].endLabel, access.RowidKeyReg);
+                ExprCompiler.EmitRowidStop(b, Opcode.Gt, currentOuterRowidReg, cursorMap[0].endLabel, access.RowidKeyReg);
             }
             else if (access.RowidPlan.UpperBound != null)
             {
                 var stopOp = access.RowidPlan.UpperOp == "<=" ? Opcode.Gt : Opcode.Ge;
-                b.AddOp3(stopOp, currentOuterRowidReg, cursorMap[0].endLabel, access.RowidUpperReg);
+                ExprCompiler.EmitRowidStop(b, stopOp, currentOuterRowidReg, cursorMap[0].endLabel, access.RowidUpperReg);
             }
         }
     }

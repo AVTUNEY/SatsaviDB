@@ -264,6 +264,7 @@ internal static partial class PhysicalSelectCompiler
                 {
                     var terms = CollectWhereTerms(sel.Where);
                     var qplan = SelectQueryPlan(terms, tableEntry.Alias, tableEntry.Table, schema);
+                    MarkUntrackedConjuncts(sel.Where, qplan);
                     if (qplan.Type == QueryPlan.PlanType.IndexEquality &&
                         qplan.IndexPrefixTerms is { Count: > 0 } &&
                         qplan.RemainingTerms.Count == 0)
