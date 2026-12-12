@@ -1642,7 +1642,7 @@ internal sealed partial class VdbeExecutor
                             continue;
                         }
 
-                        _v.ZErrMsg = "type mismatch";
+                        _v.ZErrMsg = "datatype mismatch";
                         _v.EVdbeState = VdbeState.Halt;
                         _v.Rc = 20;
                         return StepResult.Error;

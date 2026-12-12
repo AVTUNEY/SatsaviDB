@@ -13,6 +13,7 @@ internal static class SelectNormalizer
         AggregateShapes.CheckGroupOrdinals(select);
         ResolveOrdinalsOverStar(select, schema);
         WindowSourceIsolation.Apply(select, schema);
+        AggregateSourceIsolation.Apply(select, schema);
         PhysicalSelectCompiler.SplitWindowSpecs(select, schema);
         select = QueryOptimizer.Optimize(select, caseSensitiveLike, schema);
         AggregateShapes.Simplify(select, schema);

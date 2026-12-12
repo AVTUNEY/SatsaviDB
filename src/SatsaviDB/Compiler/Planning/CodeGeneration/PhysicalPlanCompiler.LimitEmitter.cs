@@ -29,14 +29,14 @@ internal static partial class PhysicalPlanCompiler
             return new LimitState(-1, -1);
 
         int limitReg = ctx.AllocTemp();
-        ExprCompiler.Compile(select.Limit, limitReg, ctx);
+        ExprCompiler.CompileRowCount(select.Limit, limitReg, ctx);
         b.AddOp2(Opcode.IfNot, limitReg, endLabel);
 
         int offsetReg = -1;
         if (select.Offset != null)
         {
             offsetReg = ctx.AllocTemp();
-            ExprCompiler.Compile(select.Offset, offsetReg, ctx);
+            ExprCompiler.CompileRowCount(select.Offset, offsetReg, ctx);
         }
 
         return new LimitState(limitReg, offsetReg);

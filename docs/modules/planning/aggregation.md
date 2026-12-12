@@ -39,6 +39,14 @@ The earlier tier-2 fast-path chain also handles `TryCompileSimpleCountStar`, `Tr
 
 `SelectPlanBuilder` always labels grouped aggregates `Hash` and global ones `Scalar`; the label is not what tier 2 executes.
 
+## Plain columns beside aggregates
+`AggregateSourceIsolation.Apply` (`Compiler/Select/`, run by `SelectNormalizer`) splits a SELECT when an expression with
+an aggregate also reads a plain column, or when HAVING or ORDER BY reads a plain column that is neither a group key nor a
+result. The aggregates, group keys and plain columns become columns of an inner SELECT, and the expressions, HAVING (as
+WHERE), ORDER BY, DISTINCT and LIMIT run on its rows. The optimizer must not undo this: `CollapseSingleDerivedWrappers`
+and the push into HAVING ask `AggregateSourceIsolation.IsNeeded` first. Without GROUP BY and without rows, plain result
+columns are evaluated with every cursor on a NULL row (`EmitBareColumnsWithoutRows`), so constants keep their value.
+
 ## Invariants
 
 - `TryEmitIndexedCountStar` uses `IndexCountRange` only when every WHERE conjunct is a term of the access path (`WhereFullyCoveredByAccessPath`; `RemainingTerms` lists only sargable terms, so an expression conjunct such as `amount * 1 < 30` used to be dropped). The only remaining terms it accepts are both range bounds given as parameters (`OnlyParameterRangeBoundsRemain`, the `category = ?1 AND amount >= ?2 AND amount < ?3` shape): it then applies the indexed columns' comparison affinity to the seek and stop keys (`Opcode.Affinity`) and exits with count 0 when a bound is NULL, and it declines unless every key column has numeric affinity, so the result matches the per-row comparison of the general path. Other `FilteredAggregateEmitter` paths evaluate the full `select.Where` per row (`EmitWherePredicate`).

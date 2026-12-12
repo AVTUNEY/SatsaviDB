@@ -85,7 +85,7 @@ internal static partial class PhysicalSelectCompiler
         if (sel.Limit != null)
         {
             limitReg = ctx.AllocTemp();
-            ExprCompiler.Compile(sel.Limit, limitReg, ctx);
+            ExprCompiler.CompileRowCount(sel.Limit, limitReg, ctx);
             b.AddOp2(Opcode.IfNot, limitReg, haltLabel);
         }
 
@@ -269,7 +269,7 @@ internal static partial class PhysicalSelectCompiler
         if (sel.Limit != null)
         {
             limitReg = ctx.AllocTemp();
-            ExprCompiler.Compile(sel.Limit, limitReg, ctx);
+            ExprCompiler.CompileRowCount(sel.Limit, limitReg, ctx);
             b.AddOp2(Opcode.IfNot, limitReg, haltLabel);
         }
 
@@ -486,7 +486,7 @@ internal static partial class PhysicalSelectCompiler
         if (sel.Limit != null)
         {
             limitReg = ctx.AllocTemp();
-            ExprCompiler.Compile(sel.Limit, limitReg, ctx);
+            ExprCompiler.CompileRowCount(sel.Limit, limitReg, ctx);
             limitZeroLabel = b.MakeLabel();
             b.AddOp2(Opcode.IfNot, limitReg, limitZeroLabel);
         }
@@ -733,7 +733,7 @@ internal static partial class PhysicalSelectCompiler
         if (sel.Limit != null)
         {
             limitReg = ctx.AllocTemp();
-            ExprCompiler.Compile(sel.Limit, limitReg, ctx);
+            ExprCompiler.CompileRowCount(sel.Limit, limitReg, ctx);
             limitZeroLabel = b.MakeLabel();
             b.AddOp2(Opcode.IfNot, limitReg, limitZeroLabel);
         }
@@ -919,7 +919,7 @@ internal static partial class PhysicalSelectCompiler
         if (sel.Limit != null)
         {
             limitReg = ctx.AllocTemp();
-            ExprCompiler.Compile(sel.Limit, limitReg, ctx);
+            ExprCompiler.CompileRowCount(sel.Limit, limitReg, ctx);
             limitZeroLabel = b.MakeLabel();
             b.AddOp2(Opcode.IfNot, limitReg, limitZeroLabel);
         }

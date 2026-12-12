@@ -146,6 +146,8 @@ internal static partial class DmlCompiler
             for (int position = 0; position < _targets.Count; position++)
             {
                 int column = _targets[position];
+                if (column == IgnoredTarget)
+                    continue;
                 if (column == ExplicitRowidTarget)
                 {
                     loadValue(position, _explicitRowidReg);

@@ -125,7 +125,7 @@ internal static partial class DmlCompiler
         if (limit == null)
             return default;
         int limitReg = ctx.AllocTemp();
-        ExprCompiler.Compile(limit, limitReg, ctx);
+        ExprCompiler.CompileRowCount(limit, limitReg, ctx);
         int zeroReg = ctx.AllocTemp();
         b.AddOp2(Opcode.Integer, 0, zeroReg);
         int nonNegative = b.MakeLabel();
@@ -138,7 +138,7 @@ internal static partial class DmlCompiler
         if (offset != null)
         {
             offsetReg = ctx.AllocTemp();
-            ExprCompiler.Compile(offset, offsetReg, ctx);
+            ExprCompiler.CompileRowCount(offset, offsetReg, ctx);
         }
         return new DmlLimit(true, limitReg, countReg, offsetReg, offset != null);
     }

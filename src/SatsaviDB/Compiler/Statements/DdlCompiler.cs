@@ -60,6 +60,8 @@ internal static partial class DdlCompiler
             var ti = SchemaObjectFactory.CreateTable(ct, schema, sqlText, rowidRule);
             if (ct.OriginalSql != null)
                 SchemaObjectFactory.UseCheckNamesFromSource(ti, sqlText);
+            if (!ct.IsView)
+                NameResolver.CheckTableDefinition(ti, schema);
             var autoIndexes = SchemaObjectFactory.CreateAutoIndexes(
                 ct, ti, requireColumns: true, schema.IndexKeyOrderOf(targetSchema));
             AutoincrementSequence.ValidateDefinition(ti);

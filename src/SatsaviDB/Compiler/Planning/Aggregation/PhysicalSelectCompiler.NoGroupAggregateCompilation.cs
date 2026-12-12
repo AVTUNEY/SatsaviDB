@@ -122,6 +122,7 @@ internal static partial class PhysicalSelectCompiler
         HashSet<int> wrappedAggColSet,
         List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> hiddenWrappedAggs,
         int[] noGrpHidRegs,
+        int bareColumnsLoadedReg,
         Dictionary<(int Cursor, int Column), int>? columnRegs = null)
     {
         EmitNoGroupAggregateVisibleAggSteps(b, ctx, resultExprs, resultBase, nCols, columnRegs);
@@ -161,6 +162,7 @@ internal static partial class PhysicalSelectCompiler
         else
             b.AddOp2(Opcode.Goto, 0, skip);
         b.ResolveLabel(load);
+        b.AddOp2(Opcode.Integer, 1, bareColumnsLoadedReg);
         for (int i = 0; i < nCols; i++)
         {
             var expr = resultExprs[i].Expression;
@@ -172,6 +174,22 @@ internal static partial class PhysicalSelectCompiler
                 ExprCompiler.Compile(expr!, resultBase + i, ctx);
         }
         b.ResolveLabel(skip);
+    }
+
+    private static void EmitBareColumnsWithoutRows(NoGroupAggregateExecutionContext execution, CompileContext ctx, VdbeBuilder b)
+    {
+        int loaded = b.MakeLabel();
+        b.AddOp2(Opcode.If, execution.BareColumnsLoadedReg, loaded);
+        foreach ((int cursor, _) in execution.CursorMap)
+            b.AddOp2(Opcode.NullRow, cursor, 0);
+        for (int i = 0; i < execution.NCols; i++)
+        {
+            Expr? expression = execution.ResultExprs[i].Expression;
+            if (!IsAggCall(expression) && !execution.WrappedAggColSet.Contains(i))
+                ExprCompiler.Compile(expression!, execution.ResultBase + i, ctx);
+        }
+
+        b.ResolveLabel(loaded);
     }
 
     private static int NoGroupBareColumnDecider(
@@ -263,6 +281,7 @@ internal static partial class PhysicalSelectCompiler
         public IndexInfo?[] InnerIndexInfo = [];
         public HashJoinPlan?[] HashJoins = [];
         public Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> TvfJoinInfo = [];
+        public int BareColumnsLoadedReg;
         public int AggOutSorterCur;
         public int NAggOrderBy;
         public int AggOutSortBase;
@@ -655,6 +674,8 @@ internal static partial class PhysicalSelectCompiler
         VdbeBuilder b,
         ref int cursorCount)
     {
+        execution.BareColumnsLoadedReg = ctx.AllocTemp();
+        b.AddOp2(Opcode.Integer, 0, execution.BareColumnsLoadedReg);
         int outerAdvanceLabel = b.MakeLabel();
         PrepareNoGroupAggregateJoinInputs(
             new NoGroupAggregateJoinSetupContext
@@ -685,6 +706,7 @@ internal static partial class PhysicalSelectCompiler
             execution.WrappedAggColSet,
             execution.HiddenWrappedAggs,
             execution.HiddenAggRegs,
+            execution.BareColumnsLoadedReg,
             execution.Scan.ColumnRegs);
 
         b.ResolveLabel(skipLabel);
@@ -700,6 +722,7 @@ internal static partial class PhysicalSelectCompiler
             OuterInValueCursor = -1,
         });
 
+        EmitBareColumnsWithoutRows(execution, ctx, b);
         EmitNoGroupAggregateFinalResult(
             execution.Sel,
             b,

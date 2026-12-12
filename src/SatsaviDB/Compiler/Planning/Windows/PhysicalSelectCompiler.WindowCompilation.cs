@@ -272,14 +272,14 @@ internal static partial class PhysicalSelectCompiler
             if (_select.Limit != null)
             {
                 limitReg = _ctx.AllocTemp();
-                ExprCompiler.Compile(_select.Limit, limitReg, _ctx);
+                ExprCompiler.CompileRowCount(_select.Limit, limitReg, _ctx);
                 _b.AddOp2(Opcode.IfNot, limitReg, halt);
             }
 
             if (_select.Offset != null)
             {
                 offsetReg = _ctx.AllocTemp();
-                ExprCompiler.Compile(_select.Offset, offsetReg, _ctx);
+                ExprCompiler.CompileRowCount(_select.Offset, offsetReg, _ctx);
             }
 
             return (limitReg, offsetReg);

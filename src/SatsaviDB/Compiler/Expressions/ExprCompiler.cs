@@ -186,6 +186,13 @@ internal static partial class ExprCompiler
         }
     }
 
+    internal static void CompileRowCount(Expr count, int targetReg, CompileContext ctx)
+    {
+        Compile(count, targetReg, ctx);
+        if (count.Kind != ExprKind.Lit_Int)
+            ctx.Builder.AddOp2(Opcode.MustBeInt, targetReg, 0);
+    }
+
     public static int Compile(Expr expr, int targetReg, CompileContext ctx)
     {
         var b = ctx.Builder;

@@ -275,7 +275,9 @@ internal static class StatementSerializer
                     sb.Append(QuoteIdentifier(e.SchemaName)).Append('.');
                 if (e.TableName != null)
                     sb.Append(QuoteIdentifier(e.TableName)).Append('.');
-                sb.Append(QuoteIdentifier(e.Name ?? string.Empty));
+                sb.Append(e is { DoubleQuoted: true, TableName: null, Name: { } quoted }
+                    ? "\"" + quoted.Replace("\"", "\"\"", StringComparison.Ordinal) + "\""
+                    : QuoteIdentifier(e.Name ?? string.Empty));
                 break;
             case ExprKind.Star:
                 if (e.TableName != null)

@@ -19,7 +19,7 @@ internal static class QueryOptimizer
 
         optimized = PushPredicatesIntoDerivedSubqueries(optimized, caseSensitiveLike);
 
-        optimized = CollapseSingleDerivedWrappers(optimized);
+        optimized = CollapseSingleDerivedWrappers(optimized, schema);
 
         optimized = FlattenNonCorrelatedSubqueries(optimized, caseSensitiveLike);
 
@@ -172,6 +172,7 @@ internal static class QueryOptimizer
                 continue;
 
             var viewSelect = new Parser(table.ViewSql).ParseSelect();
+            NameResolver.Resolve(viewSelect, schema);
             SchemaQualifier.PrepareCommonTables(viewSelect, schema);
             select.From[i] = new FromItem
             {
@@ -453,7 +454,7 @@ internal static class QueryOptimizer
             body.Columns[i].Alias = columnNames[i];
     }
 
-    private static Select CollapseSingleDerivedWrappers(Select select)
+    private static Select CollapseSingleDerivedWrappers(Select select, DatabaseSchema? schema)
     {
         if (select.From == null || select.From.Count != 1)
             return select;
@@ -499,6 +500,8 @@ internal static class QueryOptimizer
         collapsed.Limit = select.Limit != null ? CloneExpr(select.Limit) : collapsed.Limit;
         collapsed.Offset = select.Offset != null ? CloneExpr(select.Offset) : collapsed.Offset;
         collapsed.WithTies = select.WithTies;
+        if (AggregateSourceIsolation.IsNeeded(collapsed, schema))
+            return select;
         if (!string.IsNullOrEmpty(select.OriginalSql))
             collapsed.OriginalSql = select.OriginalSql;
         return collapsed;
@@ -737,9 +740,18 @@ internal static class QueryOptimizer
             targetHaving = true;
         if (!targetHaving && AggregatesOrWindows(sub))
             return false;
+        if (targetHaving && ReadsRowsAfterGrouping(sub, substituted))
+            return false;
 
         pushedExpr = substituted;
         return true;
+    }
+
+    private static bool ReadsRowsAfterGrouping(Select grouped, Expr having)
+    {
+        Select filtered = grouped.ShallowCopy();
+        filtered.Having = grouped.Having == null ? having : And(grouped.Having, having);
+        return AggregateSourceIsolation.IsNeeded(filtered, null);
     }
 
     private static Dictionary<string, Expr> BuildDerivedOutputMap(Select sub)

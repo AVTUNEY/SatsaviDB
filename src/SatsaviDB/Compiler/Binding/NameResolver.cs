@@ -89,6 +89,7 @@ internal sealed partial class NameResolver
                 Fail($"duplicate WITH table name: {cte.Name}");
             scope.Ctes[cte.Name] = cte;
             ResolveSelect(cte.Body, scope);
+            CheckCommonTableColumns(cte, scope);
         }
         return scope;
     }
@@ -117,6 +118,8 @@ internal sealed partial class NameResolver
 
         foreach (FromItem item in select.From)
             ResolveExpr(item.JoinOn, scope, allowAliases: true);
+        if (_reportErrors)
+            JoinConditionOrder.Check(select, _schema);
         ResolveExpr(select.Where, scope, allowAliases: true);
         ResolveExprs(select.GroupBy, scope, allowAliases: true);
         ResolveExpr(select.Having, scope, allowAliases: true);
@@ -191,6 +194,8 @@ internal sealed partial class NameResolver
         if (item.IndexedBy != null && table != null &&
             !_schema.IndexesForTable(table).Any(index => SqlIdentifier.Equals(index.Name, item.IndexedBy)))
             Fail($"no such index: {item.IndexedBy}");
+        if (table is { IsView: true, ViewSql: not null })
+            CheckViewDefinition(table);
         return table is { IsView: true }
             ? new Source(bindingName, DerivedTableColumns.SourceColumns(item, _schema, null), hasRowid: false) { IsDerived = true }
             : TableSource(bindingName, table);
@@ -627,7 +632,7 @@ internal sealed partial class NameResolver
 
     private void RequireSingleColumn(Select subquery, Scope scope)
     {
-        int columnCount = OutputColumns(subquery, WithCteNames(subquery.Ctes, scope))?.Count ?? 1;
+        int columnCount = SuppliedColumns(subquery, scope) ?? 1;
         if (columnCount != 1)
             Fail($"sub-select returns {columnCount} columns - expected 1");
     }

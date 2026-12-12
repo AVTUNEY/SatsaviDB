@@ -208,15 +208,19 @@ internal sealed class SorterSpillState : IDisposable
         string path = Path.Combine(
             Path.GetTempPath(),
             $"satsavidb-sort-{Guid.NewGuid():N}.tmp");
-        FileOptions options = FileOptions.DeleteOnClose |
+        bool hidesOpenFiles = !OperatingSystem.IsWindows();
+        FileOptions options = (hidesOpenFiles ? FileOptions.None : FileOptions.DeleteOnClose) |
             (randomAccess ? FileOptions.RandomAccess : FileOptions.SequentialScan);
-        return new FileStream(
+        var stream = new FileStream(
             path,
             FileMode.CreateNew,
             FileAccess.ReadWrite,
             FileShare.Read | FileShare.Delete,
             64 * 1024,
             options);
+        if (hidesOpenFiles)
+            File.Delete(path);
+        return stream;
     }
 
     private static void WriteRow(FileStream stream, ReadOnlySpan<Mem> row)

@@ -14,6 +14,7 @@ internal static partial class DmlCompiler
     private const int InsertSourceCursor = 90;
     private const int InsertSequenceCursor = 95;
     private const int ExplicitRowidTarget = -1;
+    private const int IgnoredTarget = -2;
 
     private static void CompileInsert(InsertStmt ins, VdbeBuilder b, DatabaseSchema schema)
     {
@@ -100,7 +101,7 @@ internal static partial class DmlCompiler
                 b.AddOp2(Opcode.Null, 0, rowBase + i);
             for (int position = 0; position < targets.Count; position++)
             {
-                if (targets[position] != ExplicitRowidTarget)
+                if (targets[position] >= 0)
                     loadValue(position, rowBase + targets[position]);
             }
 
@@ -207,7 +208,19 @@ internal static partial class DmlCompiler
             }
         }
 
+        IgnoreRepeatedTargets(targets, SchemaObjectFactory.RowidAliasColumn(table));
         return targets;
+    }
+
+    private static void IgnoreRepeatedTargets(List<int> targets, int rowidAlias)
+    {
+        int rowidPosition = targets.FindLastIndex(target => target == ExplicitRowidTarget || target == rowidAlias && rowidAlias >= 0);
+        for (int i = 0; i < targets.Count; i++)
+        {
+            bool writesRowid = targets[i] == ExplicitRowidTarget || targets[i] == rowidAlias;
+            if (writesRowid ? i != rowidPosition : targets.IndexOf(targets[i]) < i)
+                targets[i] = IgnoredTarget;
+        }
     }
 
     private static bool IsRowidName(string name)

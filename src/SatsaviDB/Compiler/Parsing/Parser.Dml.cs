@@ -132,15 +132,7 @@ internal sealed partial class Parser
 
                     _tok.Expect(TokenType.Update);
                     _tok.Expect(TokenType.Set);
-                    stmt.UpsertSetClauses = new List<(string, Expr)>();
-                    do
-                    {
-                        string col = ExpectName();
-                        _tok.Expect(TokenType.Eq);
-                        var val = ParseExpr();
-                        stmt.UpsertSetClauses.Add((col, val));
-                        CheckColumnCount(stmt.UpsertSetClauses.Count);
-                    } while (_tok.TryConsume(TokenType.Comma));
+                    stmt.UpsertSetClauses = ParseAssignments();
                     if (_tok.TryConsume(TokenType.Where))
                         stmt.UpsertDoUpdateWhere = ParseExpr();
                 }
@@ -178,14 +170,7 @@ internal sealed partial class Parser
         else if (_tok.Check(TokenType.Id)) stmt.Alias = _tok.Next().Value;
 
         _tok.Expect(TokenType.Set);
-        do
-        {
-            var col = ExpectName();
-            _tok.Expect(TokenType.Eq);
-            var val = ParseExpr();
-            stmt.Sets.Add((col, val));
-            CheckColumnCount(stmt.Sets.Count);
-        } while (_tok.TryConsume(TokenType.Comma));
+        stmt.Sets = ParseAssignments();
 
         if (_tok.TryConsume(TokenType.From))
             stmt.From = ParseFrom();

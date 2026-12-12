@@ -137,12 +137,12 @@ internal static class CompoundSelectCompiler
         if (limitExpr != null)
         {
             limitReg = ctx.AllocTemp();
-            ExprCompiler.Compile(limitExpr, limitReg, ctx);
+            ExprCompiler.CompileRowCount(limitExpr, limitReg, ctx);
         }
         if (offsetExpr != null)
         {
             offsetReg = ctx.AllocTemp();
-            ExprCompiler.Compile(offsetExpr, offsetReg, ctx);
+            ExprCompiler.CompileRowCount(offsetExpr, offsetReg, ctx);
         }
 
         int haltLabel = b.MakeLabel();
@@ -372,12 +372,12 @@ internal static class CompoundSelectCompiler
         if (limitExpr != null)
         {
             limitReg = ctx.AllocTemp();
-            ExprCompiler.Compile(limitExpr, limitReg, ctx);
+            ExprCompiler.CompileRowCount(limitExpr, limitReg, ctx);
         }
         if (offsetExpr != null)
         {
             offsetReg = ctx.AllocTemp();
-            ExprCompiler.Compile(offsetExpr, offsetReg, ctx);
+            ExprCompiler.CompileRowCount(offsetExpr, offsetReg, ctx);
         }
 
         int haltLabel = b.MakeLabel();
@@ -470,12 +470,12 @@ internal static class CompoundSelectCompiler
         if (limitExpr != null)
         {
             limitReg = ctx.AllocTemp();
-            ExprCompiler.Compile(limitExpr, limitReg, ctx);
+            ExprCompiler.CompileRowCount(limitExpr, limitReg, ctx);
         }
         if (offsetExpr != null)
         {
             offsetReg = ctx.AllocTemp();
-            ExprCompiler.Compile(offsetExpr, offsetReg, ctx);
+            ExprCompiler.CompileRowCount(offsetExpr, offsetReg, ctx);
         }
 
         int haltLabel = b.MakeLabel();

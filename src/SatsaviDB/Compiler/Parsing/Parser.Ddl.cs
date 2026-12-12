@@ -184,13 +184,15 @@ internal sealed partial class Parser
         _tok.Expect(TokenType.As);
         var sel = ParseSelect();
         if (columnNames != null)
-            sel = WithColumnNames(name + " columns", columnNames, sel);
+            sel = WithColumnNames(name + ViewColumnsSuffix, columnNames, sel);
 
         return new CreateTableStmt
         {
             Table = name, Schema = schemaName, Temp = temp, IfNotExists = ifNotExists, AsSelect = sel, IsView = true,
         };
     }
+
+    internal const string ViewColumnsSuffix = " columns";
 
     private static Select WithColumnNames(string sourceName, List<string> columnNames, Select select) => new()
     {
@@ -731,7 +733,11 @@ internal sealed partial class Parser
             }
             return new Expr { Kind = ExprKind.Unary, Name = "-", Args = new List<Expr> { ParsePrimary() } };
         }
-        return ParsePrimary();
+
+        Expr value = ParsePrimary();
+        return value is { Kind: ExprKind.Column, TableName: null }
+            ? new Expr { Kind = ExprKind.Lit_String, StrVal = value.Name }
+            : value;
     }
 
     private ConflictClause TryConflictClause()
