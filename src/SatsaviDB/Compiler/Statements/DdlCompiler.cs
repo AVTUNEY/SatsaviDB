@@ -52,6 +52,7 @@ internal static partial class DdlCompiler
 
         if (createsTable)
         {
+            EnsureDistinctColumnNames(ct.Columns);
             string sqlText = SchemaSqlRewriter.CatalogStatementText(ct.OriginalSql ?? ReconstructCreateTableSql(ct));
             bool isNonMainSchema = !DatabaseSchema.IsMainSchema(targetSchema);
             ct.Schema = targetSchema;
@@ -96,6 +97,16 @@ internal static partial class DdlCompiler
 
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
+    }
+
+    private static void EnsureDistinctColumnNames(List<ColumnDef> columns)
+    {
+        var names = new HashSet<string>(SqlIdentifier.Comparer);
+        foreach (ColumnDef column in columns)
+        {
+            if (!names.Add(column.Name))
+                throw new SatsaviException($"duplicate column name: {column.Name}", ResultCode.Error);
+        }
     }
 
     private static void CompileDropTable(DropTableStmt dt, VdbeBuilder b, DatabaseSchema schema)
