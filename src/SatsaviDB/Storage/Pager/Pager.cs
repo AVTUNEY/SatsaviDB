@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Text;
 using SatsaviDB.IO;
 using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Infrastructure.Common;
 using static SatsaviDB.ExtendedResultCode;
 
 namespace SatsaviDB.Storage;
@@ -714,7 +715,7 @@ internal sealed partial class Pager : IDisposable
     public ResultCode BeginNamedSavepoint(string name)
     {
 
-        int idx = _savepoints.FindIndex(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+        int idx = _savepoints.FindIndex(s => SqlIdentifier.Equals(s.Name, name));
         var sp = new PagerSavepoint(_dbSize, _journalOff) { Name = name };
         sp.PageSnapshot = _pcache.TakeWriteSnapshot(_dbSize);
         sp.MemSize = _dbSize;
@@ -730,7 +731,7 @@ internal sealed partial class Pager : IDisposable
     public ResultCode RollbackNamedSavepoint(string name)
     {
         int idx = _savepoints.FindLastIndex(s =>
-            string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+            SqlIdentifier.Equals(s.Name, name));
         if (idx < 0) return ResultCode.OK;
         var sp = _savepoints[idx];
         _contentVersion++;
@@ -746,7 +747,7 @@ internal sealed partial class Pager : IDisposable
     public ResultCode ReleaseNamedSavepoint(string name)
     {
         int idx = _savepoints.FindLastIndex(s =>
-            string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+            SqlIdentifier.Equals(s.Name, name));
         if (idx < 0) return ResultCode.OK;
         ReleaseSavepointSnapshots(idx);
         return ResultCode.OK;

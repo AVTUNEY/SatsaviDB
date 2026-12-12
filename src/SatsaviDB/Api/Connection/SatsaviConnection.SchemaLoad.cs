@@ -1,6 +1,7 @@
 using SatsaviDB.Compiler;
 using SatsaviDB.Execution;
 using SatsaviDB.Storage;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB;
 
@@ -51,18 +52,18 @@ public sealed partial class SatsaviConnection
 
         foreach (var row in catalogRows)
         {
-            if (string.Equals(row.Type, "table", StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(row.Type, "table"))
             {
                 var rowidRule = integerPrimaryKeyRuleTables.Contains(row.Name)
                     ? RowidAliasRule.IntegerPrimaryKey
                     : RowidAliasRule.LegacyIntegerPrefix;
                 LoadTableRow(row, schemaName, rowidRule, ref schemaStrings, autoIndexes);
             }
-            else if (string.Equals(row.Type, "index", StringComparison.OrdinalIgnoreCase))
+            else if (SqlIdentifier.Equals(row.Type, "index"))
                 indexRows.Add(row);
-            else if (string.Equals(row.Type, "view", StringComparison.OrdinalIgnoreCase))
+            else if (SqlIdentifier.Equals(row.Type, "view"))
                 viewRows.Add(row);
-            else if (string.Equals(row.Type, "trigger", StringComparison.OrdinalIgnoreCase))
+            else if (SqlIdentifier.Equals(row.Type, "trigger"))
                 triggerRows.Add(row);
         }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Functions;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -198,7 +199,7 @@ internal static partial class PhysicalPlanCompiler
 
                 if (expr.Args is { Count: 1 } && expr.Args[0].Kind == ExprKind.Star)
                 {
-                    if (!string.Equals(expr.Name, "COUNT", StringComparison.OrdinalIgnoreCase))
+                    if (!SqlIdentifier.Equals(expr.Name, "COUNT"))
                         return false;
                     continue;
                 }
@@ -208,8 +209,8 @@ internal static partial class PhysicalPlanCompiler
 
                 var colExpr = expr.Args[0];
                 if (!string.IsNullOrEmpty(colExpr.TableName) &&
-                    !string.Equals(colExpr.TableName, alias, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(colExpr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                    !SqlIdentifier.Equals(colExpr.TableName, alias) &&
+                    !SqlIdentifier.Equals(colExpr.TableName, table.Name))
                 {
                     return false;
                 }
@@ -286,8 +287,8 @@ internal static partial class PhysicalPlanCompiler
 
                     var colExpr = expr.Args[0];
                     if (!string.IsNullOrEmpty(colExpr.TableName) &&
-                        !string.Equals(colExpr.TableName, alias, StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(colExpr.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+                        !SqlIdentifier.Equals(colExpr.TableName, alias) &&
+                        !SqlIdentifier.Equals(colExpr.TableName, table.Name))
                     {
                         return false;
                     }
@@ -351,7 +352,7 @@ internal static partial class PhysicalPlanCompiler
             var groupKeyResultColumns = new int[select.GroupBy.Count];
             Array.Fill(groupKeyResultColumns, -1);
             var funcs = new List<GroupAggFuncSpec>();
-            var singleArgSlots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var singleArgSlots = new Dictionary<string, int>(SqlIdentifier.Comparer);
             int argSlotCount = 0;
 
             for (int i = 0; i < select.Columns.Count; i++)
@@ -443,7 +444,7 @@ internal static partial class PhysicalPlanCompiler
             string exprSql = StatementSerializer.ExprToSql(expr);
             for (int i = 0; i < select.GroupBy!.Count; i++)
             {
-                if (string.Equals(exprSql, StatementSerializer.ExprToSql(select.GroupBy[i]), StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(exprSql, StatementSerializer.ExprToSql(select.GroupBy[i])))
                     return i;
             }
 
@@ -477,7 +478,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 for (int i = 0; i < select.Columns.Count; i++)
                 {
-                    if (string.Equals(select.Columns[i].Alias, expr.Name, StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(select.Columns[i].Alias, expr.Name))
                         return i;
                 }
             }
@@ -487,7 +488,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 var projection = select.Columns[i].Expression;
                 if (projection != null &&
-                    string.Equals(orderSql, StatementSerializer.ExprToSql(projection), StringComparison.OrdinalIgnoreCase))
+                    SqlIdentifier.Equals(orderSql, StatementSerializer.ExprToSql(projection)))
                 {
                     return i;
                 }
@@ -509,7 +510,7 @@ internal static partial class PhysicalPlanCompiler
 
         private static bool IsCountStarExpr(Expr? expr)
             => expr?.Kind == ExprKind.Function &&
-               string.Equals(expr.Name, "COUNT", StringComparison.OrdinalIgnoreCase) &&
+               SqlIdentifier.Equals(expr.Name, "COUNT") &&
                expr.Over == null &&
                expr.Filter == null &&
                !expr.Distinct &&

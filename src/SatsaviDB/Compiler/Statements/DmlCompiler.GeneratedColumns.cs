@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -73,7 +74,7 @@ internal static partial class DmlCompiler
         if (state[index] != 0 || !column.IsGenerated || column.GeneratedExpr == null)
             return;
         state[index] = 1;
-        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var referenced = new HashSet<string>(SqlIdentifier.Comparer);
         CollectReferencedColumnNames(column.GeneratedExpr, table.Name, referenced);
         foreach (string name in referenced)
         {
@@ -91,7 +92,7 @@ internal static partial class DmlCompiler
         if (expr == null)
             return;
         if (expr.Kind == ExprKind.Column && expr.Name != null &&
-            (expr.TableName == null || string.Equals(expr.TableName, tableName, StringComparison.OrdinalIgnoreCase)))
+            (expr.TableName == null || SqlIdentifier.Equals(expr.TableName, tableName)))
             names.Add(expr.Name);
         if (expr.Args != null)
         {
@@ -112,7 +113,7 @@ internal static partial class DmlCompiler
             {
                 if (!column.IsGenerated || column.GeneratedExpr == null || changed.Contains(column.Name))
                     continue;
-                var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var referenced = new HashSet<string>(SqlIdentifier.Comparer);
                 CollectReferencedColumnNames(column.GeneratedExpr, table.Name, referenced);
                 if (!referenced.Overlaps(changed))
                     continue;

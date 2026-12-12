@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -13,7 +14,7 @@ internal static partial class PhysicalSelectCompiler
         var b = tail.Builder;
         var ctx = tail.CompileCtx;
 
-        var havingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var havingMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
         var havingExprMap = new Dictionary<Expr, int>();
         foreach (var (ci, _, _, _, _) in tail.AggInfoList)
         {

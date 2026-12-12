@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -66,7 +67,7 @@ internal static partial class DmlCompiler
         internal void OpenCursors()
         {
             bool attached = !string.IsNullOrEmpty(_table.Schema) &&
-                            !string.Equals(_table.Schema, "main", StringComparison.OrdinalIgnoreCase);
+                            !SqlIdentifier.Equals(_table.Schema, "main");
             if (_table.IsFts5 || _table.IsRTree)
                 _b.AddOp4Str(Opcode.OpenWrite, InsertTableCursor, 0, 0, _ins.Table);
             else if (attached)
@@ -80,7 +81,7 @@ internal static partial class DmlCompiler
             for (int i = 0; i < Indexes.Count; i++)
                 _b.AddOp4Str(Opcode.OpenIndex, InsertIndexCursorBase + i, 0, 0, Indexes[i].Name);
             if (_sequence != null)
-                AutoincrementSequence.EmitLoad(_b, _sequence, InsertSequenceCursor, _table.Name, _sequenceNameReg, _sequenceRowidReg);
+                AutoincrementSequence.EmitLoad(_b, _sequence, InsertSequenceCursor, CatalogWriter.NameOf(_table), _sequenceNameReg, _sequenceRowidReg);
         }
 
         internal void EmitSequenceStore()
@@ -283,7 +284,7 @@ internal static partial class DmlCompiler
                 bool found = false;
                 foreach (string name in target)
                 {
-                    if (string.Equals(name, column, StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(name, column))
                     {
                         found = true;
                         break;
@@ -327,7 +328,7 @@ internal static partial class DmlCompiler
             else
             {
                 int code = _rowidAlias >= 0 ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintRowId;
-                _b.AddOp4Str(Opcode.Halt, code, HaltAction(), 0, $"UNIQUE constraint failed: {_ins.Table}.{keyName}");
+                _b.AddOp4Str(Opcode.Halt, code, HaltAction(), 0, $"UNIQUE constraint failed: {_table.Name}.{keyName}");
             }
             _b.ResolveLabel(noConflict);
         }
@@ -484,7 +485,7 @@ internal static partial class DmlCompiler
             _b.AddOp3(Opcode.NotExists, InsertTableCursor, noConflict, newRowid);
             string keyName = _rowidAlias >= 0 ? _table.Columns[_rowidAlias].Name : "rowid";
             int code = _rowidAlias >= 0 ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintRowId;
-            _b.AddOp4Str(Opcode.Halt, code, ConstraintAction.Abort, 0, $"UNIQUE constraint failed: {_ins.Table}.{keyName}");
+            _b.AddOp4Str(Opcode.Halt, code, ConstraintAction.Abort, 0, $"UNIQUE constraint failed: {_table.Name}.{keyName}");
             _b.ResolveLabel(noConflict);
             _b.AddOp3(Opcode.NotExists, InsertTableCursor, rowDone, _existingRowidReg);
             return newRowid;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Functions;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -151,7 +152,7 @@ internal sealed partial class NameResolver
         foreach (OrderByItem item in select.OrderBy)
             SqlCompilerUtilities.CollectAggCalls(item.Expr, calls);
         if (calls.Count > 0)
-            throw new SatsaviException($"misuse of aggregate: {calls[0].Name!.ToLowerInvariant()}()");
+            throw new SatsaviException($"misuse of aggregate: {SpellingOf(calls[0])}()");
     }
 
     private Source BuildFromSource(FromItem item, Scope scope, Scope parent)
@@ -364,7 +365,7 @@ internal sealed partial class NameResolver
         foreach (FromItem item in select.From)
         {
             string? bindingName = item.Alias ?? item.TableName;
-            if (qualifier != null && !string.Equals(bindingName, qualifier, StringComparison.OrdinalIgnoreCase))
+            if (qualifier != null && !SqlIdentifier.Equals(bindingName, qualifier))
                 continue;
             if (item.TableName == null || item.SchemaName != null)
                 return false;
@@ -564,14 +565,15 @@ internal sealed partial class NameResolver
             return;
 
         string name = call.Name.ToLowerInvariant();
+        string spelling = SpellingOf(call);
         switch (FunctionRegistry.CheckCall(name, call.Args?.Count ?? 0, call.Over != null))
         {
             case FunctionCallCheck.NoSuchFunction:
-                throw new SatsaviException($"no such function: {name}");
+                throw new SatsaviException($"no such function: {spelling}");
             case FunctionCallCheck.WrongArgumentCount:
-                throw new SatsaviException($"wrong number of arguments to function {name}()");
+                throw new SatsaviException($"wrong number of arguments to function {spelling}()");
             case FunctionCallCheck.WindowFunctionWithoutOver:
-                throw new SatsaviException($"misuse of window function {name}()");
+                throw new SatsaviException($"misuse of window function {spelling}()");
         }
 
         if (call.Distinct && call.Over != null)
@@ -581,8 +583,10 @@ internal sealed partial class NameResolver
             throw new SatsaviException("DISTINCT aggregates must have exactly one argument");
 
         if (name == "likelihood" && call.Args is { Count: 2 } && !IsProbabilityLiteral(call.Args[1]))
-            throw new SatsaviException($"second argument to {name}() must be a constant between 0.0 and 1.0");
+            throw new SatsaviException($"second argument to {spelling}() must be a constant between 0.0 and 1.0");
     }
+
+    private static string SpellingOf(Expr call) => (call as FunctionCallExpr)?.Spelling ?? call.Name!.ToLowerInvariant();
 
     private static bool IsProbabilityLiteral(Expr argument)
         => argument.Kind == ExprKind.Lit_Float && !double.IsNegative(argument.FloatVal) && argument.FloatVal <= 1.0;
@@ -683,7 +687,7 @@ internal sealed partial class NameResolver
         {
             foreach (Source source in current.Sources)
             {
-                if (!string.Equals(source.Name, qualifier, StringComparison.OrdinalIgnoreCase))
+                if (!SqlIdentifier.Equals(source.Name, qualifier))
                     continue;
                 if (source.Columns == null || source.HasColumn(name) || (source.HasRowid && IsRowidAlias(name)))
                     return;
@@ -705,9 +709,9 @@ internal sealed partial class NameResolver
         => expr.Kind == ExprKind.Column && expr.TableName == null && expr.Name != null && scope.Aliases.Contains(expr.Name);
 
     private static bool IsRowidAlias(string name)
-        => string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "oid", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "_rowid_", StringComparison.OrdinalIgnoreCase);
+        => SqlIdentifier.Equals(name, "rowid") ||
+           SqlIdentifier.Equals(name, "oid") ||
+           SqlIdentifier.Equals(name, "_rowid_");
 
     private static SatsaviException NoSuchColumn(string name) => new($"no such column: {name}");
 
@@ -722,9 +726,9 @@ internal sealed partial class NameResolver
 
         public List<Source> Sources { get; } = new();
 
-        public HashSet<string> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> Aliases { get; } = new(SqlIdentifier.Comparer);
 
-        public Dictionary<string, CteDefinition> Ctes { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, CteDefinition> Ctes { get; } = new(SqlIdentifier.Comparer);
 
         public CteDefinition? FindCte(string name)
         {
@@ -755,7 +759,7 @@ internal sealed partial class NameResolver
 
         public bool HasRowid { get; }
 
-        public Dictionary<string, Source> CoalescedPartners { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, Source> CoalescedPartners { get; } = new(SqlIdentifier.Comparer);
 
         public bool CoalescesWithCoalesce { get; set; }
 
@@ -767,7 +771,7 @@ internal sealed partial class NameResolver
                 return false;
             foreach (string column in Columns)
             {
-                if (string.Equals(column, name, StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(column, name))
                     return true;
             }
             return false;

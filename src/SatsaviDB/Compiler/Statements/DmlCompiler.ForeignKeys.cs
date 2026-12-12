@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -124,7 +125,7 @@ internal static partial class DmlCompiler
                     continue;
                 foreach (string name in changed)
                 {
-                    if (string.Equals(table.Columns[column].Name, name, StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(table.Columns[column].Name, name))
                         return true;
                 }
             }
@@ -274,11 +275,11 @@ internal static partial class DmlCompiler
     {
         foreach (var child in schema.AllTables())
         {
-            if (!string.Equals(child.Schema, parent.Schema, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(child.Schema, parent.Schema))
                 continue;
             foreach (var foreignKey in child.ForeignKeys)
             {
-                if (string.Equals(foreignKey.ParentTable, parent.Name, StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(foreignKey.ParentTable, parent.Name))
                     yield return (child, foreignKey);
             }
         }
@@ -350,7 +351,7 @@ internal static partial class DmlCompiler
         var sql = new StringBuilder();
         foreach (var child in schema.AllTables())
         {
-            if (tableName != null && !string.Equals(child.Name, tableName, StringComparison.OrdinalIgnoreCase))
+            if (tableName != null && !SqlIdentifier.Equals(child.Name, tableName))
                 continue;
             for (int id = 0; id < child.ForeignKeys.Count; id++)
             {

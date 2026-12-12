@@ -59,7 +59,7 @@ detail by the execution/API docs; it is summarised here only.
 
 | Cache | File | Owner / lifetime | Key | Capacity / eviction | Invalidation | Thread-safety |
 |-------|------|------------------|-----|---------------------|--------------|---------------|
-| `QueryPlanCache` (per connection) | `Caching/QueryPlanCache.cs` | `SatsaviConnection._queryPlanCache` | Normalized SQL | 256, LRU (the dictionary grows on demand: presizing it to 256 cost about 8 KB on every connection open, `ApiAllocationBaselineTests` `connection_open_close`) | `ClearQueryPlanCache` on schema change and by `SatsaviResourceLimits` callback | Lock, plus a lock-free hit path for the owning connection (`TryRecordHitForActiveConnection`: `SatsaviConnection` rejects overlapping operations, so it updates its own LRU without the lock used by diagnostic and direct cache access) |
+| `QueryPlanCache` (per connection) | `Caching/QueryPlanCache.cs` | `SatsaviConnection._queryPlanCache` | Schema key, statistics version, LIKE mode and the SQL text as written (no normalization: names keep the statement's spelling and whitespace) | 256, LRU (the dictionary grows on demand: presizing it to 256 cost about 8 KB on every connection open, `ApiAllocationBaselineTests` `connection_open_close`) | `ClearQueryPlanCache` on schema change and by `SatsaviResourceLimits` callback | Lock, plus a lock-free hit path for the owning connection (`TryRecordHitForActiveConnection`: `SatsaviConnection` rejects overlapping operations, so it updates its own LRU without the lock used by diagnostic and direct cache access) |
 | `PatternMatchCache` | `Memory/PatternMatchCache.cs` | Static, process | (pattern, text, LIKE/GLOB) | 256, oldest-access eviction | `Clear()` only | Lock; used by `BuiltinFunctions.GlobMatch` and default-case `LikeMatch` without ESCAPE |
 | `Utf8ConversionCache` | `Caching/Utf8ConversionCache.cs` | `ExecutionFrame.Utf8Cache` (one per executor frame, capacity 128) | UTF-8 bytes (hash + full compare) | Direct-mapped; admitted on second sighting | `ExecutionFrame` reset clears it | Lock |
 | `CollationCache` | `Caching/CollationCache.cs` | Static, process | Collation name | Unbounded intern table | `Clear()` | Lock |
@@ -74,6 +74,7 @@ detail by the execution/API docs; it is summarised here only.
 | `SatsaviRandom` | `Common/SatsaviRandom.cs` | Static singleton, lazily seeded, `lock` around generation |
 | `SatsaviHash` | `Common/SatsaviHash.cs` | Instance hash table (`Api/Types/CoreTypes.cs`) |
 | `SatsaviUtil` | `Common/SatsaviUtil.cs` | Static immutable lookup table `UpperToLower` |
+| `SqlIdentifier`, `SqlIdentifierComparer` | `Common/SqlIdentifier.cs` | Stateless; SQLite's identifier rule (fold `A`-`Z` only, other characters exact). `Comparer` is one shared immutable instance; hashes use `OrdinalIgnoreCase` for ASCII text and a stack-folded copy otherwise (ADR-0029) |
 | `SorterComparer` | `Common/SorterComparer.cs` | Interns collation names through `CollationCache` |
 | `Utf8Codec` | `Codecs/Utf8Codec.cs` | Static immutable `Encoding` instances |
 | `SimdComparisons` | `Simd/SimdComparisons.cs` | Stateless; no callers in `src` since the unused `BatchOperations` was removed (covered by `SimdComparisonTests`) |
@@ -98,8 +99,7 @@ detail by the execution/API docs; it is summarised here only.
 - `StringInterningPool` (static on `SatsaviConnection`) and `CollationCache`
   intern identifiers from every database opened in the process; bounded
   (pool) or unbounded (collations).
-- `[ThreadStatic]` slots: `StatementPool._threadStatement`,
-  `SqlNormalizer._normSb` (in `QueryPlanCache.cs`), and (storage)
+- `[ThreadStatic]` slots: `StatementPool._threadStatement` and (storage)
   `VfsErrorState.t_lastError`. A pooled statement parked in a
   thread slot is released only when that thread rents again or calls `Clear`.
 
@@ -127,5 +127,6 @@ ADR-0010 removed, after checking for references in `src/`, `tests/`,
 `StatementCache`, `MemValuePool`, `SatsaviParameterPool`, `UnmanagedPageCache`,
 `UnmanagedMemoryPool`, `HybridPageCache`, `TableAnalyzer`, `ComparerCache`,
 `ByteArrayPoolHelper`, `ColumnStatistics`, `SqlNormalizer.NormalizeWithParams`
+(the rest of `SqlNormalizer` went with W1b.8, when the plan cache started keying on the SQL as written)
 and `SatsaviCommandPool`. `TableStatistics` keeps only `TableName`/`RowCount`
 (the live copy is `TableInfo.Statistics`).

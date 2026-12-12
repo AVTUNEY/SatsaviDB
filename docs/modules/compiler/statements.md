@@ -206,7 +206,7 @@ reopen behaviour of every DDL kind in
 ## How to change it
 
 - New PRAGMA: add a `case` in `PragmaCompiler.CompilePragma` (name is
-  lower-cased), set column count/names with `SetNumCols`/`SetColName`, add
+  ASCII lower-cased, `SqlIdentifier.ToLowerAscii`), set column count/names with `SetNumCols`/`SetColName`, add
   a test in `PragmaTests.cs` and, if SQLite defines the output, a
   differential check. If the PRAGMA must take effect without running a
   program, see `SatsaviCommand.TryExecutePragmaDirectNonQuery` (API, handles `cache_size`) for the

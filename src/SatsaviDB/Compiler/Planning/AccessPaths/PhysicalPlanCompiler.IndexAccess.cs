@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -310,7 +311,7 @@ internal static partial class PhysicalPlanCompiler
             return null;
 
         if (expr.Kind == ExprKind.Binary &&
-            string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expr.Name, "AND") &&
             expr.Args?.Count == 2)
         {
             var left = BuildResidualPredicate(expr.Args[0], usedTerms);
@@ -403,7 +404,7 @@ internal static partial class PhysicalPlanCompiler
             return false;
 
         string op = expr.Name ?? "";
-        if (string.Equals(op, term.Op, StringComparison.OrdinalIgnoreCase) &&
+        if (SqlIdentifier.Equals(op, term.Op) &&
             ColumnMatchesTerm(expr.Args[0], term) &&
             ExprSqlEquals(expr.Args[1], term.ValueExpr))
         {
@@ -411,7 +412,7 @@ internal static partial class PhysicalPlanCompiler
         }
 
         string flippedOp = QueryPlanningHelpers.FlipOp(op);
-        return string.Equals(flippedOp, term.Op, StringComparison.OrdinalIgnoreCase) &&
+        return SqlIdentifier.Equals(flippedOp, term.Op) &&
                ColumnMatchesTerm(expr.Args[1], term) &&
                ExprSqlEquals(expr.Args[0], term.ValueExpr);
     }
@@ -419,22 +420,20 @@ internal static partial class PhysicalPlanCompiler
     private static bool ColumnMatchesTerm(Expr expr, WhereTerm term)
     {
         if (term.ExprSql != null)
-            return string.Equals(StatementSerializer.ExprToSql(expr), term.ExprSql, StringComparison.OrdinalIgnoreCase);
+            return SqlIdentifier.Equals(StatementSerializer.ExprToSql(expr), term.ExprSql);
 
         if (expr.Kind != ExprKind.Column)
             return false;
 
-        return string.Equals(expr.Name ?? "", term.ColName, StringComparison.OrdinalIgnoreCase) &&
+        return SqlIdentifier.Equals(expr.Name ?? "", term.ColName) &&
                (string.IsNullOrEmpty(term.TableAlias) ||
                 string.IsNullOrEmpty(expr.TableName) ||
-                string.Equals(expr.TableName ?? "", term.TableAlias, StringComparison.OrdinalIgnoreCase));
+                SqlIdentifier.Equals(expr.TableName ?? "", term.TableAlias));
     }
 
     private static bool ExprSqlEquals(Expr left, Expr right)
-        => string.Equals(
-            StatementSerializer.ExprToSql(left),
-            StatementSerializer.ExprToSql(right),
-            StringComparison.OrdinalIgnoreCase);
+        => SqlIdentifier.Equals(StatementSerializer.ExprToSql(left),
+            StatementSerializer.ExprToSql(right));
 
     private static void CompileIndexEqualityKey(QueryPlan accessPath, int destReg, CompileContext ctx)
     {

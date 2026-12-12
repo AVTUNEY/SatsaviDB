@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -127,7 +128,7 @@ internal class IndexInfo
         if (string.Equals(collation, declared, StringComparison.Ordinal) &&
             (collation == null || KeyOrder == IndexKeyOrder.Collated))
         {
-            Columns.Add(name);
+            Columns.Add(table.Columns[columnIndex].Name);
             ColumnIndexes.Add(columnIndex);
             ColumnExprs.Add(null);
             AddKeyCollation(collation);
@@ -166,7 +167,7 @@ internal class IndexInfo
         => IsBinaryCollation(collation) ? null : collation!.ToUpperInvariant();
 
     internal static bool IsBinaryCollation(string? collation)
-        => collation == null || string.Equals(collation, "BINARY", StringComparison.OrdinalIgnoreCase);
+        => collation == null || SqlIdentifier.Equals(collation, "BINARY");
 
     private void AddExpressionColumn(Expr expr, string? collation)
     {

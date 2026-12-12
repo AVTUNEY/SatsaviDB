@@ -1,4 +1,5 @@
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -253,9 +254,9 @@ internal static partial class PhysicalPlanCompiler
         }
 
         bool hasPseudoRow =
-            (string.Equals(expression.TableName, "NEW", StringComparison.OrdinalIgnoreCase) &&
+            (SqlIdentifier.Equals(expression.TableName, "NEW") &&
              schema.TriggerNewRow != null) ||
-            (string.Equals(expression.TableName, "OLD", StringComparison.OrdinalIgnoreCase) &&
+            (SqlIdentifier.Equals(expression.TableName, "OLD") &&
              schema.TriggerOldRow != null);
 
         return hasPseudoRow &&
@@ -348,7 +349,7 @@ internal static partial class PhysicalPlanCompiler
 
         for (int i = 0; i < sourceColumns.Count; i++)
         {
-            if (!string.Equals(sourceColumns[i].Name, expression.Name, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(sourceColumns[i].Name, expression.Name))
                 continue;
 
             if (sourceIndex >= 0)
@@ -362,7 +363,7 @@ internal static partial class PhysicalPlanCompiler
 
     private static bool MatchesConstantDerivedTableName(string name, FromItem from)
         => from.Alias != null &&
-           string.Equals(name, from.Alias, StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(name, from.Alias);
 
     private static bool IsConstantDerivedStarColumn(ResultColumn column, FromItem? from)
     {

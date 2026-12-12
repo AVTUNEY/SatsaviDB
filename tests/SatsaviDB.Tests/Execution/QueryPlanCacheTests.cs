@@ -99,26 +99,47 @@ public sealed class QueryPlanCacheTests : IDisposable
     }
 
     [Fact]
-    public void SchemaNormalization_IgnoresWhitespace()
+    public void CacheKey_KeepsSpellingAndWhitespace_BecauseResultNamesDependOnThem()
     {
-        var sql1 = "SELECT * FROM t1 WHERE id = 1";
-        var sql2 = "SELECT  *  FROM  t1  WHERE  id  =  1";
-        var sql3 = "select * from t1 where id = 1";
+        DbHelper.Exec(_conn, "CREATE TABLE t1(id INT PRIMARY KEY)");
+        var cache = _conn.QueryPlanCache;
+        cache.Clear();
 
-        var norm1 = SqlNormalizer.Normalize(sql1);
-        var norm2 = SqlNormalizer.Normalize(sql2);
-        var norm3 = SqlNormalizer.Normalize(sql3);
+        string[] variants =
+        [
+            "SELECT id + 1 FROM t1 WHERE id = 1",
+            "SELECT  id + 1  FROM  t1  WHERE  id  =  1",
+            "select id + 1 from t1 where id = 1",
+            "SELECT ID + 1 FROM t1 WHERE id = 1",
+        ];
+        foreach (string sql in variants)
+        {
+            using var command = _conn.CreateCommand(sql);
+            using var reader = command.ExecuteReader();
+            Assert.Equal(sql[7..sql.IndexOf(" FROM", StringComparison.OrdinalIgnoreCase)].Trim(), reader.GetName(0));
+        }
 
-        Assert.Equal(norm1, norm2);
-        Assert.Equal(norm1, norm3);
+        var (hits, misses, _, size) = cache.GetStats();
+        Assert.Equal(0, hits);
+        Assert.Equal(variants.Length, misses);
+        Assert.Equal(variants.Length, size);
     }
 
     [Fact]
-    public void SchemaNormalization_PreservesStringLiterals()
+    public void CacheKey_SameTextWithStringLiteral_HitsTheCachedPlan()
     {
-        var sql = "SELECT * FROM t1 WHERE name = 'foo  bar'";
-        var norm = SqlNormalizer.Normalize(sql);
-        Assert.Contains("'foo  bar'", norm);
+        DbHelper.Exec(_conn, "CREATE TABLE t1(id INT PRIMARY KEY, name TEXT)");
+        var cache = _conn.QueryPlanCache;
+        cache.Clear();
+
+        DbHelper.Query(_conn, "SELECT * FROM t1 WHERE name = 'foo  bar'");
+        DbHelper.Query(_conn, "SELECT * FROM t1 WHERE name = 'foo  bar'");
+        DbHelper.Query(_conn, "SELECT * FROM t1 WHERE name = 'foo bar'");
+
+        var (hits, misses, _, size) = cache.GetStats();
+        Assert.Equal(1, hits);
+        Assert.Equal(2, misses);
+        Assert.Equal(2, size);
     }
 
     [Fact]

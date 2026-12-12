@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -121,7 +122,7 @@ internal sealed partial class Parser
         {
             var peek2 = _tok.LookAhead(1);
             if (peek2.HasValue && (peek2.Value.Type == TokenType.Conflict ||
-                string.Equals(peek2.Value.Value, "CONFLICT", StringComparison.OrdinalIgnoreCase)))
+                SqlIdentifier.Equals(peek2.Value.Value, "CONFLICT")))
             {
                 _tok.Next();
                 _tok.Next();
@@ -137,7 +138,7 @@ internal sealed partial class Parser
                 }
                 _tok.Expect(TokenType.Do);
                 if (_tok.Check(TokenType.Nothing) ||
-                    (_tok.Check(TokenType.Id) && string.Equals(_tok.Peek().Value, "NOTHING", StringComparison.OrdinalIgnoreCase)))
+                    (_tok.Check(TokenType.Id) && SqlIdentifier.Equals(_tok.Peek().Value, "NOTHING")))
                 {
                     _tok.Next();
                     stmt.UpsertDoNothing = true;

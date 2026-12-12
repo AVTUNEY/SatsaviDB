@@ -1,5 +1,6 @@
 using SatsaviDB.Execution;
 using VdbeType = SatsaviDB.Execution.Vdbe;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -21,11 +22,11 @@ internal static class TriggerCompiler
         string tableSchema = ct.TableSchema != null
             ? schema.HasSchema(ct.TableSchema) ? schema.CanonicalSchema(ct.TableSchema) : ct.TableSchema
             : temp ? schema.SearchSchemaOf(ct.Table) ?? targetSchema : targetSchema;
-        if (!temp && !string.Equals(tableSchema, targetSchema, StringComparison.OrdinalIgnoreCase))
+        if (!temp && !SqlIdentifier.Equals(tableSchema, targetSchema))
             throw new SatsaviException($"trigger {ct.Name} cannot reference objects in database {tableSchema}", ResultCode.Error);
         var table = schema.FindTable(ct.Table, tableSchema)
             ?? throw new SatsaviException($"no such table: {tableSchema}.{ct.Table}", ResultCode.Error);
-        if (string.Equals(table.Name, CatalogWriter.MasterTable, StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(table.Name, CatalogWriter.MasterTable))
             throw new SatsaviException("cannot create trigger on system table", ResultCode.Error);
         if (table.IsView && ct.Timing != TriggerTiming.InsteadOf)
             throw new SatsaviException(

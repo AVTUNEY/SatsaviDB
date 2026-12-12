@@ -1,3 +1,5 @@
+using SatsaviDB.Infrastructure.Common;
+
 namespace SatsaviDB;
 
 public sealed partial class SatsaviConnection
@@ -12,7 +14,7 @@ public sealed partial class SatsaviConnection
             return false;
         for (int i = 0; i < _runningTriggerPrograms.Count; i++)
         {
-            if (string.Equals(_runningTriggerPrograms[i], programKey, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(_runningTriggerPrograms[i], programKey))
                 return true;
         }
 

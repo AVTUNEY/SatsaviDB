@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -359,7 +360,7 @@ internal static class LogicalPlanBuilder
     private static bool SameColumn(BoundColumn left, BoundColumn right)
         => left.Table.SourceIndex == right.Table.SourceIndex &&
            left.ColumnIndex == right.ColumnIndex &&
-           string.Equals(left.Table.BindingName, right.Table.BindingName, System.StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(left.Table.BindingName, right.Table.BindingName);
 }
 
 internal static class LogicalPlanValidator
@@ -814,5 +815,5 @@ internal static class LogicalProjectionPruner
     private static bool SameColumn(BoundColumn left, BoundColumn right)
         => left.Table.SourceIndex == right.Table.SourceIndex &&
            left.ColumnIndex == right.ColumnIndex &&
-           string.Equals(left.Table.BindingName, right.Table.BindingName, System.StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(left.Table.BindingName, right.Table.BindingName);
 }

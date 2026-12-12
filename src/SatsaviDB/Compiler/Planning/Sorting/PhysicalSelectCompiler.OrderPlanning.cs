@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -109,7 +110,7 @@ internal static partial class PhysicalSelectCompiler
             bool matches = true;
             for (int i = 0; i < orderByColumns.Count; i++)
             {
-                if (idx.Columns[i] != orderByColumns[i] ||
+                if (!SqlIdentifier.Equals(idx.Columns[i], orderByColumns[i]) ||
                     idx.Descending[i] != orderByDesc[i])
                 {
                     matches = false;
@@ -136,7 +137,7 @@ internal static partial class PhysicalSelectCompiler
             bool reverseMatches = true;
             for (int i = 0; i < orderByColumns.Count; i++)
             {
-                if (idx.Columns[i] != orderByColumns[i] ||
+                if (!SqlIdentifier.Equals(idx.Columns[i], orderByColumns[i]) ||
                     idx.Descending[i] == orderByDesc[i])
                 {
                     reverseMatches = false;

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -61,7 +62,7 @@ internal sealed partial class NameResolver
             {
                 FromItem item = select.From[i];
                 string? binding = item.Alias ?? item.TableName ?? item.FuncName;
-                if (qualifier != null && !string.Equals(binding, qualifier, StringComparison.OrdinalIgnoreCase))
+                if (qualifier != null && !SqlIdentifier.Equals(binding, qualifier))
                     continue;
 
                 if (ftsTables[i] is { } fts)

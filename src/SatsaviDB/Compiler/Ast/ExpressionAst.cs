@@ -48,4 +48,9 @@ internal class Expr
     public Execution.Affinity ComparisonAffinity;
 }
 
+internal sealed class FunctionCallExpr : Expr
+{
+    public string? Spelling;
+}
+
 internal enum RaiseType { Abort, Fail, Ignore, Rollback }

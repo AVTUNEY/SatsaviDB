@@ -1,4 +1,5 @@
 using SatsaviDB.Storage;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB;
 
@@ -25,7 +26,7 @@ public sealed partial class SatsaviConnection
     {
         foreach (AttachedDatabase database in _attachedDatabases)
         {
-            if (string.Equals(database.Name, schemaName, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(database.Name, schemaName))
                 return database;
         }
         return null;

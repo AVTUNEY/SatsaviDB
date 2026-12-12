@@ -1,18 +1,20 @@
+using SatsaviDB.Infrastructure.Common;
+
 namespace SatsaviDB.Compiler;
 
 internal class DatabaseSchema
 {
     private readonly Dictionary<string, TableInfo> _tables =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(SqlIdentifier.Comparer);
     private readonly Dictionary<string, IndexInfo> _indexes =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(SqlIdentifier.Comparer);
     private readonly Dictionary<string, TriggerInfo> _triggers =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(SqlIdentifier.Comparer);
 
     private readonly Dictionary<string, List<IndexInfo>> _indexesByTable =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(SqlIdentifier.Comparer);
     private readonly Dictionary<string, List<TriggerInfo>> _triggersByTable =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(SqlIdentifier.Comparer);
     private IndexKeyOrder _mainIndexKeyOrder = IndexKeyOrder.Legacy;
 
     public int SchemaVersion { get; private set; }
@@ -28,7 +30,7 @@ internal class DatabaseSchema
         => IsMainSchema(schema) ? name : schema + "." + name;
 
     public static bool IsMainSchema(string? schema)
-        => string.IsNullOrEmpty(schema) || string.Equals(schema, "main", StringComparison.OrdinalIgnoreCase);
+        => string.IsNullOrEmpty(schema) || SqlIdentifier.Equals(schema, "main");
 
     public static string KeyOf(TableInfo table) => QualifiedKey(table.Schema, table.Name);
 
@@ -72,7 +74,7 @@ internal class DatabaseSchema
             return;
         for (int i = _databases.Names.Count - 1; i >= 0; i--)
         {
-            if (!string.Equals(_databases.Names[i], schemaName, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(_databases.Names[i], schemaName))
                 continue;
             _databases.Names.RemoveAt(i);
             _databases.Files.RemoveAt(i);
@@ -85,7 +87,7 @@ internal class DatabaseSchema
             return true;
         foreach (string name in AttachedSchemaNames)
         {
-            if (string.Equals(name, schemaName, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(name, schemaName))
                 return true;
         }
         return false;
@@ -97,7 +99,7 @@ internal class DatabaseSchema
             return "main";
         foreach (string name in AttachedSchemaNames)
         {
-            if (string.Equals(name, schemaName, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(name, schemaName))
                 return name;
         }
         throw new SatsaviException($"unknown database {schemaName}", ResultCode.Error);
@@ -110,7 +112,7 @@ internal class DatabaseSchema
         yield return "main";
         foreach (string name in AttachedSchemaNames)
         {
-            if (!string.Equals(name, TempSchemaName, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(name, TempSchemaName))
                 yield return name;
         }
     }
@@ -132,10 +134,10 @@ internal class DatabaseSchema
 
     public string? SearchSchemaOf(string tableName)
     {
-        bool mainCatalog = string.Equals(tableName, SchemaTableNames.Master, StringComparison.OrdinalIgnoreCase);
+        bool mainCatalog = SqlIdentifier.Equals(tableName, SchemaTableNames.Master);
         foreach (string schemaName in SearchOrder())
         {
-            if (mainCatalog && string.Equals(schemaName, TempSchemaName, StringComparison.OrdinalIgnoreCase))
+            if (mainCatalog && SqlIdentifier.Equals(schemaName, TempSchemaName))
                 continue;
             if (FindTable(tableName, schemaName) != null)
                 return schemaName;
@@ -208,16 +210,16 @@ internal class DatabaseSchema
     public void RemoveSchema(string schemaName)
     {
         foreach (string indexName in _indexes.Values
-            .Where(index => string.Equals(index.Schema, schemaName, StringComparison.OrdinalIgnoreCase))
+            .Where(index => SqlIdentifier.Equals(index.Schema, schemaName))
             .Select(static index => index.Name).ToArray())
             DropIndex(indexName);
         foreach (TriggerInfo trigger in _triggers.Values
-            .Where(trigger => string.Equals(trigger.Schema, schemaName, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(trigger.TableSchema, schemaName, StringComparison.OrdinalIgnoreCase))
+            .Where(trigger => SqlIdentifier.Equals(trigger.Schema, schemaName) ||
+                SqlIdentifier.Equals(trigger.TableSchema, schemaName))
             .ToArray())
             DropTrigger(trigger.Name, trigger.Schema);
         string[] keys = _tables
-            .Where(pair => string.Equals(pair.Value.Schema, schemaName, StringComparison.OrdinalIgnoreCase))
+            .Where(pair => SqlIdentifier.Equals(pair.Value.Schema, schemaName))
             .Select(static pair => pair.Key).ToArray();
         foreach (string key in keys)
             _tables.Remove(key);
@@ -242,7 +244,7 @@ internal class DatabaseSchema
             return;
         }
         var databases = _databases ??= new DatabaseList();
-        (databases.IndexKeyOrders ??= new Dictionary<string, IndexKeyOrder>(StringComparer.OrdinalIgnoreCase))[schema!] = order;
+        (databases.IndexKeyOrders ??= new Dictionary<string, IndexKeyOrder>(SqlIdentifier.Comparer))[schema!] = order;
     }
 
     public void AddIndex(IndexInfo idx)
@@ -263,7 +265,7 @@ internal class DatabaseSchema
     public IEnumerable<IndexInfo> AllIndexes() => _indexes.Values;
 
     public IEnumerable<IndexInfo> IndexesInSchema(string schema)
-        => _indexes.Values.Where(index => string.Equals(index.Schema, schema, StringComparison.OrdinalIgnoreCase));
+        => _indexes.Values.Where(index => SqlIdentifier.Equals(index.Schema, schema));
 
     internal void ResetMainSchema()
     {
@@ -433,7 +435,7 @@ internal class DatabaseSchema
             {
                 if (updatedColSet == null)
                 {
-                    updatedColSet = new HashSet<string>(updatedCols.Count, StringComparer.OrdinalIgnoreCase);
+                    updatedColSet = new HashSet<string>(updatedCols.Count, SqlIdentifier.Comparer);
                     for (int i = 0; i < updatedCols.Count; i++)
                         updatedColSet.Add(updatedCols[i]);
                 }

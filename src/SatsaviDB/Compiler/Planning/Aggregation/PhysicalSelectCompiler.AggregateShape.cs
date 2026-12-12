@@ -1,6 +1,7 @@
 using SatsaviDB.Functions;
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -13,10 +14,10 @@ internal static partial class PhysicalSelectCompiler
         public int TotalAggSlots;
         public int TotalNonAggSlots;
         public List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> HiddenWrappedAggs = [];
-        public Dictionary<string, int> HiddenWrappedAggKeyMap = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, int> HiddenWrappedAggKeyMap = new(SqlIdentifier.Comparer);
         public HashSet<int> WrappedAggColSet = [];
         public int HiddenWrappedArgSlots;
-        public Dictionary<string, int> GroupKeyExprSlots = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, int> GroupKeyExprSlots = new(SqlIdentifier.Comparer);
         public List<(int ci, int slot)> GroupedStoredNonAggInfoList = [];
         public Dictionary<int, int> GroupedNonAggGroupKeyMap = [];
         public int TotalStoredNonAggSlots;
@@ -68,7 +69,7 @@ internal static partial class PhysicalSelectCompiler
             {
                 var aggregateExpr = ex!;
                 string fn = AggregateImplementationName(aggregateExpr, ctx);
-                bool star = fn.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
+                bool star = SqlIdentifier.Equals(fn, "COUNT")
                             && aggregateExpr.Args?.Count == 1 && aggregateExpr.Args[0].Kind == ExprKind.Star;
                 int na = star ? 0 : (aggregateExpr.Args?.Count ?? 0);
                 shape.AggInfoList.Add((i, fn, na, star, shape.TotalAggSlots));
@@ -107,7 +108,7 @@ internal static partial class PhysicalSelectCompiler
         List<ResultColumn> resultExprs,
         List<(int ci, string fn, int na, bool star, int slot)> aggInfoList)
     {
-        var aggExprKeySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var aggExprKeySet = new HashSet<string>(SqlIdentifier.Comparer);
         foreach (var (ci, _, _, _, _) in aggInfoList)
             aggExprKeySet.Add(StatementSerializer.ExprToSql(resultExprs[ci].Expression));
         return aggExprKeySet;
@@ -130,7 +131,7 @@ internal static partial class PhysicalSelectCompiler
         }
 
         string fn = AggregateImplementationName(aggregateExpr, ctx);
-        bool star = fn.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
+        bool star = SqlIdentifier.Equals(fn, "COUNT")
                     && aggregateExpr.Args?.Count == 1 && aggregateExpr.Args[0].Kind == ExprKind.Star;
         int nArgs = star ? 0 : (aggregateExpr.Args?.Count ?? 0);
 

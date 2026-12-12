@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -75,8 +76,8 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < ctx.Tables.Count; i++)
         {
             var (alias, ti, oldCursor) = ctx.Tables[i];
-            if (!string.Equals(ti.Name, cteName, StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(alias, cteName, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(ti.Name, cteName)
+                && !SqlIdentifier.Equals(alias, cteName))
             {
                 continue;
             }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
 using VdbeType = SatsaviDB.Execution.Vdbe;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -17,8 +18,8 @@ internal static partial class DmlCompiler
         => CompileDelete(del, b, schema);
 
     internal static bool IsCatalogTable(TableInfo table)
-        => string.Equals(table.Name, SchemaTableNames.Master, StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(table.Name, SchemaTableNames.TempMaster, StringComparison.OrdinalIgnoreCase);
+        => SqlIdentifier.Equals(table.Name, SchemaTableNames.Master) ||
+           SqlIdentifier.Equals(table.Name, SchemaTableNames.TempMaster);
 
     internal static string CatalogTableName(TableInfo table)
         => DdlCompiler.IsTempSchema(table.Schema) ? SchemaTableNames.TempMaster : SchemaTableNames.Master;
@@ -109,7 +110,7 @@ internal static partial class DmlCompiler
         {
             foreach (var foreignKey in child.ForeignKeys)
             {
-                if (string.Equals(foreignKey.ParentTable, tableName, StringComparison.OrdinalIgnoreCase))
+                if (SqlIdentifier.Equals(foreignKey.ParentTable, tableName))
                     return true;
             }
         }

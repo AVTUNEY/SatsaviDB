@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private sealed class PhysicalMaterializedSources
@@ -43,7 +43,7 @@ internal static partial class PhysicalSelectCompiler
             }
             else if (rootPage >= 0)
             {
-                bool isAttached = !string.Equals(ti.Schema, "main", StringComparison.OrdinalIgnoreCase);
+                bool isAttached = !SqlIdentifier.Equals(ti.Schema, "main");
                 if (isAttached)
                     b.AddOp4Str(Opcode.OpenRead, cursor, rootPage, 0, $"{ti.Schema}.{ti.Name}");
                 else

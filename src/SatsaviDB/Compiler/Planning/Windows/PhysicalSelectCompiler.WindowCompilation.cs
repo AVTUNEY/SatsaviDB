@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -14,7 +15,7 @@ internal static partial class PhysicalSelectCompiler
             string current = DescribeWindowOrdering(function.Over);
             if (ordering == null)
                 ordering = current;
-            else if (!string.Equals(ordering, current, StringComparison.OrdinalIgnoreCase))
+            else if (!SqlIdentifier.Equals(ordering, current))
                 throw new SatsaviException(
                     "window functions with different PARTITION BY or ORDER BY in one SELECT are not supported");
         }
@@ -66,8 +67,8 @@ internal static partial class PhysicalSelectCompiler
             return;
 
         if (expr.Kind == ExprKind.Function && expr.Over != null && expr.Args is { Count: 1 } &&
-            (string.Equals(expr.Name, "SUM", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(expr.Name, "TOTAL", StringComparison.OrdinalIgnoreCase)))
+            (SqlIdentifier.Equals(expr.Name, "SUM") ||
+             SqlIdentifier.Equals(expr.Name, "TOTAL")))
         {
             var call = new Expr
             {
@@ -78,7 +79,7 @@ internal static partial class PhysicalSelectCompiler
                 Over = expr.Over,
                 Filter = expr.Filter,
             };
-            bool isTotal = string.Equals(expr.Name, "TOTAL", StringComparison.OrdinalIgnoreCase);
+            bool isTotal = SqlIdentifier.Equals(expr.Name, "TOTAL");
             expr.Name = null;
             expr.Over = null;
             expr.Filter = null;
@@ -172,7 +173,7 @@ internal static partial class PhysicalSelectCompiler
         var aggWinFuncs = new List<(Expr expr, string name, int argDataCol)>(8);
         var aggWinArgExprs = new List<Expr>(8);
         var aggWinArgCols = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
-        var winAggNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        var winAggNames = new HashSet<string>(SqlIdentifier.Comparer)
             { "SUM", "AVG", "COUNT", "MIN", "MAX", "TOTAL" };
 
         var tempWinExprs = new List<Expr>(8);
@@ -187,17 +188,17 @@ internal static partial class PhysicalSelectCompiler
                 var eName = e.Name;
                 if (eName != null)
                 {
-                    if (eName.Equals("NTILE", StringComparison.OrdinalIgnoreCase) ||
-                        eName.Equals("PERCENT_RANK", StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(eName, "NTILE") ||
+                        SqlIdentifier.Equals(eName, "PERCENT_RANK"))
                         needsTotalRowsFromExprs = true;
-                    if (eName.Equals("CUME_DIST", StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(eName, "CUME_DIST"))
                     { needsTotalRowsFromExprs = true; needsCumeDist = true; }
                 }
 
                 if (e.Over == null || !winAggNames.Contains(eName ?? "")) continue;
                 if (aggWinArgCols.ContainsKey(e)) continue;
                 Expr? argExpr = (e.Args?.Count >= 1
-                    && !(string.Equals(eName, "COUNT", StringComparison.OrdinalIgnoreCase)
+                    && !(SqlIdentifier.Equals(eName, "COUNT")
                          && e.Args[0].Kind == ExprKind.Star))
                     ? e.Args[0] : null;
                 int dataCol;
@@ -226,8 +227,8 @@ internal static partial class PhysicalSelectCompiler
             foreach (var e in tempWinExprs)
             {
                 if (e.Args?.Count >= 1 &&
-                    (string.Equals(e.Name, "LAG", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(e.Name, "LEAD", StringComparison.OrdinalIgnoreCase)))
+                    (SqlIdentifier.Equals(e.Name, "LAG") ||
+                     SqlIdentifier.Equals(e.Name, "LEAD")))
                 {
                     if (!lagLeadSorterCols.ContainsKey(e))
                     {
@@ -241,7 +242,7 @@ internal static partial class PhysicalSelectCompiler
 
         var firstLastNthArgExprs = new List<Expr>();
         var firstLastNthSorterCols = new Dictionary<Expr, int>(ReferenceEqualityComparer.Instance);
-        var flnNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        var flnNames = new HashSet<string>(SqlIdentifier.Comparer)
             { "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE" };
         foreach (var re in resultExprs)
         {
@@ -807,7 +808,7 @@ internal static partial class PhysicalSelectCompiler
             ctx.WindowValueFrames = valueFrames;
         }
 
-        var winResultMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var winResultMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
         var winResultExprMap = new Dictionary<Expr, int>();
         for (int k = 0; k < nNonWin; k++)
         {

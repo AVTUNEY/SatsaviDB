@@ -159,6 +159,9 @@ public sealed class SatsaviDataReader : IDisposable
         ArgumentNullException.ThrowIfNull(name);
         SatsaviApiGuard.ThrowIfReaderClosed(_open);
         for (int i = 0; i < _fieldCount; i++)
+            if (string.Equals(GetName(i), name, StringComparison.Ordinal))
+                return i;
+        for (int i = 0; i < _fieldCount; i++)
             if (string.Equals(GetName(i), name, StringComparison.OrdinalIgnoreCase))
                 return i;
         throw new IndexOutOfRangeException($"Column '{name}' not found.");

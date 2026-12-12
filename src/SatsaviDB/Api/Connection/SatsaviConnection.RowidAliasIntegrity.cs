@@ -3,6 +3,7 @@ using System.Text;
 using SatsaviDB.Compiler;
 using SatsaviDB.Execution;
 using SatsaviDB.Storage;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB;
 
@@ -19,7 +20,7 @@ public sealed partial class SatsaviConnection
         foreach (var table in Schema.AllTables())
         {
             if (table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab ||
-                !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase))
+                !SqlIdentifier.Equals(table.Schema, "main"))
                 continue;
             int alias = SchemaObjectFactory.RowidAliasColumn(table);
             if (alias < 0)

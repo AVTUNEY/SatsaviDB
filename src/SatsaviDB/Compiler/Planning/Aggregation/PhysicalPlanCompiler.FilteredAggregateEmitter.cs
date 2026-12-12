@@ -1,6 +1,7 @@
 using System;
 using SatsaviDB.Functions;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -220,7 +221,7 @@ internal static partial class PhysicalPlanCompiler
         {
             if (expr == null)
                 return;
-            if (expr.Kind == ExprKind.Binary && string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            if (expr.Kind == ExprKind.Binary && SqlIdentifier.Equals(expr.Name, "AND") &&
                 expr.Args is { Count: 2 })
             {
                 CollectConjuncts(expr.Args[0], conjuncts);
@@ -242,14 +243,13 @@ internal static partial class PhysicalPlanCompiler
         }
 
         private static bool SameWhereTerm(WhereTerm left, WhereTerm right)
-            => string.Equals(left.ColName, right.ColName, StringComparison.OrdinalIgnoreCase) &&
-               string.Equals(left.Op, right.Op, StringComparison.OrdinalIgnoreCase) &&
-               string.Equals(left.ExprSql ?? "", right.ExprSql ?? "", StringComparison.OrdinalIgnoreCase) &&
-               string.Equals(StatementSerializer.ExprToSql(left.ValueExpr), StatementSerializer.ExprToSql(right.ValueExpr),
-                   StringComparison.OrdinalIgnoreCase);
+            => SqlIdentifier.Equals(left.ColName, right.ColName) &&
+               SqlIdentifier.Equals(left.Op, right.Op) &&
+               SqlIdentifier.Equals(left.ExprSql ?? "", right.ExprSql ?? "") &&
+               SqlIdentifier.Equals(StatementSerializer.ExprToSql(left.ValueExpr), StatementSerializer.ExprToSql(right.ValueExpr));
 
         private static bool SameTerm(WhereTerm term, WhereTerm bound)
-            => string.Equals(term.ColName, bound.ColName, StringComparison.OrdinalIgnoreCase) &&
+            => SqlIdentifier.Equals(term.ColName, bound.ColName) &&
                string.Equals(term.Op, bound.Op, StringComparison.Ordinal) &&
                term.Reversed == bound.Reversed &&
                term.ExprSql == null && bound.ExprSql == null &&
@@ -273,8 +273,8 @@ internal static partial class PhysicalPlanCompiler
         private static bool ColumnHoldsOnlyIntegers(TableInfo table, ColumnInfo column)
         {
             return table.IsStrict &&
-                   (string.Equals(column.TypeName, "INTEGER", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(column.TypeName, "INT", StringComparison.OrdinalIgnoreCase));
+                   (SqlIdentifier.Equals(column.TypeName, "INTEGER") ||
+                    SqlIdentifier.Equals(column.TypeName, "INT"));
         }
 
         private void EmitJumpIfAnyNull(int firstReg, int count, int label)
@@ -578,7 +578,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 var expr = select.Columns[i].Expression!;
                 string functionName = expr.Name ?? "count";
-                bool countStar = string.Equals(functionName, "COUNT", StringComparison.OrdinalIgnoreCase) &&
+                bool countStar = SqlIdentifier.Equals(functionName, "COUNT") &&
                     expr.Args is { Count: 1 } &&
                     expr.Args[0].Kind == ExprKind.Star;
                 int argCount = countStar ? 0 : expr.Args?.Count ?? 0;

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -8,7 +9,7 @@ internal static class CorrelatedSubqueryBinder
     private sealed class SourceScope
     {
         public readonly List<(string Name, TableInfo? Table)> Sources = new();
-        public readonly HashSet<string> ResultAliases = new(StringComparer.OrdinalIgnoreCase);
+        public readonly HashSet<string> ResultAliases = new(SqlIdentifier.Comparer);
         public bool HasOpenSource;
     }
 
@@ -48,8 +49,8 @@ internal static class CorrelatedSubqueryBinder
         public CompileContext Outer { get; }
         public List<SavedExpr> Saved { get; } = new();
         public List<Expr> Arguments { get; } = new();
-        public Dictionary<string, int> ArgumentByKey { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public HashSet<string> CteNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, int> ArgumentByKey { get; } = new(SqlIdentifier.Comparer);
+        public HashSet<string> CteNames { get; } = new(SqlIdentifier.Comparer);
         public bool IncludeTopPrior { get; init; } = true;
     }
 
@@ -207,10 +208,10 @@ internal static class CorrelatedSubqueryBinder
             if (tableName != null)
             {
                 foreach (var (name, _) in scope.Sources)
-                    if (string.Equals(name, tableName, StringComparison.OrdinalIgnoreCase))
+                    if (SqlIdentifier.Equals(name, tableName))
                         return true;
                 foreach (var (_, table) in scope.Sources)
-                    if (table != null && string.Equals(table.Name, tableName, StringComparison.OrdinalIgnoreCase))
+                    if (table != null && SqlIdentifier.Equals(table.Name, tableName))
                         return true;
                 continue;
             }
@@ -231,8 +232,8 @@ internal static class CorrelatedSubqueryBinder
         foreach (var (alias, table, _) in outer.Tables)
         {
             if (tableName != null &&
-                !string.Equals(alias, tableName, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(table.Name, tableName, StringComparison.OrdinalIgnoreCase))
+                !SqlIdentifier.Equals(alias, tableName) &&
+                !SqlIdentifier.Equals(table.Name, tableName))
             {
                 continue;
             }
@@ -244,9 +245,9 @@ internal static class CorrelatedSubqueryBinder
     }
 
     private static bool IsRowidName(string name)
-        => string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "oid", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "_rowid_", StringComparison.OrdinalIgnoreCase);
+        => SqlIdentifier.Equals(name, "rowid") ||
+           SqlIdentifier.Equals(name, "oid") ||
+           SqlIdentifier.Equals(name, "_rowid_");
 
     private static void BindArgument(Expr node, Expr outerValue, RewriteState state)
     {

@@ -173,6 +173,6 @@ public sealed class StatementSerializerRoundTripTests
     }
 
     private static bool IsIgnored(object owner, string fieldName)
-        => fieldName is "OriginalSql" or "SourceName" or "DoubleQuoted" ||
+        => fieldName is "OriginalSql" or "SourceName" or "Spelling" or "DoubleQuoted" ||
            (owner is Expr { VarName: not null } && fieldName == "VarNumber");
 }

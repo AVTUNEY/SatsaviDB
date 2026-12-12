@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -116,8 +117,8 @@ internal static partial class PhysicalSelectCompiler
             if (tableStar != null)
             {
                 var entry = ctx.Tables.Find(t =>
-                    string.Equals(t.Alias, tableStar, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(t.Table.Name, tableStar, StringComparison.OrdinalIgnoreCase));
+                    SqlIdentifier.Equals(t.Alias, tableStar) ||
+                    SqlIdentifier.Equals(t.Table.Name, tableStar));
                 if (entry != default)
                     AddQualifiedColumns(result, tableStar, entry.Table);
                 else
@@ -187,7 +188,7 @@ internal static partial class PhysicalSelectCompiler
             for (int i = 0; i < resultExprs.Count; i++)
             {
                 var rc = resultExprs[i];
-                if (rc.Alias != null && string.Equals(rc.Alias, name, StringComparison.OrdinalIgnoreCase)
+                if (rc.Alias != null && SqlIdentifier.Equals(rc.Alias, name)
                     && rc.Expression != null)
                 {
                     oi.Expr = rc.Expression;
@@ -207,10 +208,8 @@ internal static partial class PhysicalSelectCompiler
             if (orderBy[i].Desc)
                 return false;
 
-            if (!string.Equals(
-                    StatementSerializer.ExprToSql(orderBy[i].Expr),
-                    StatementSerializer.ExprToSql(groupBy[i]),
-                    StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(StatementSerializer.ExprToSql(orderBy[i].Expr),
+                    StatementSerializer.ExprToSql(groupBy[i])))
             {
                 return false;
             }
@@ -285,7 +284,7 @@ internal static partial class PhysicalSelectCompiler
     {
         if (e == null) return false;
         if (e.Kind == ExprKind.Column &&
-            string.Equals(e.Name, colName, StringComparison.OrdinalIgnoreCase))
+            SqlIdentifier.Equals(e.Name, colName))
             return true;
         if (e.LeftExpr != null && ExprReferencesColumn(e.LeftExpr, colName)) return true;
         if (e.Args != null)

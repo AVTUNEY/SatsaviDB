@@ -1,8 +1,8 @@
 using System;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static QueryPlan? TryBuildLogicalExecutionAccessPath(Select sel, DatabaseSchema schema, bool caseSensitiveLike)
@@ -85,7 +85,7 @@ internal static partial class PhysicalSelectCompiler
         if (left.Type != right.Type)
             return false;
 
-        if (!string.Equals(left.IndexName ?? "", right.IndexName ?? "", StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(left.IndexName ?? "", right.IndexName ?? ""))
             return false;
 
         return (left.IndexPrefixTerms?.Count ?? 0) == (right.IndexPrefixTerms?.Count ?? 0);

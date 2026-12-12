@@ -1,3 +1,5 @@
+using SatsaviDB.Infrastructure.Common;
+
 namespace SatsaviDB.Compiler;
 
 internal sealed class SchemaQualifier
@@ -98,7 +100,7 @@ internal sealed class SchemaQualifier
         if (_ensureTemp == null)
             return;
         if (DdlCompiler.IsTempSchema(schemaName) ||
-            (schemaName == null && string.Equals(tableName, SchemaTableNames.TempMaster, StringComparison.OrdinalIgnoreCase)))
+            (schemaName == null && SqlIdentifier.Equals(tableName, SchemaTableNames.TempMaster)))
         {
             _ensureTemp.EnsureTempSchema();
             _ensureTemp = null;
@@ -112,7 +114,7 @@ internal sealed class SchemaQualifier
         string? target = value.Kind == ExprKind.Lit_String ? value.StrVal : value.Name;
         if (target == null)
             return;
-        pragma.Schema = pragma.Name.ToLowerInvariant() switch
+        pragma.Schema = SqlIdentifier.ToLowerAscii(pragma.Name) switch
         {
             "table_info" or "table_xinfo" or "index_list" or "foreign_key_list" => NonMain(schema.SearchSchemaOf(target)),
             "index_info" or "index_xinfo" => NonMain(schema.SearchSchemaOfIndex(target)),
@@ -301,8 +303,8 @@ internal sealed class SchemaQualifier
             {
                 FromItem other = items[j];
                 if (!IsPlainTable(other) ||
-                    !string.Equals(item.TableName, other.TableName, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(EffectiveSchema(item), EffectiveSchema(other), StringComparison.OrdinalIgnoreCase))
+                    !SqlIdentifier.Equals(item.TableName, other.TableName) ||
+                    SqlIdentifier.Equals(EffectiveSchema(item), EffectiveSchema(other)))
                     continue;
                 item.Alias ??= SyntheticAlias(item);
                 other.Alias ??= SyntheticAlias(other);
@@ -325,7 +327,7 @@ internal sealed class SchemaQualifier
     {
         foreach (string cte in _ctes)
         {
-            if (string.Equals(cte, name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(cte, name))
                 return true;
         }
         return false;
@@ -358,11 +360,10 @@ internal sealed class SchemaQualifier
             foreach (FromItem item in _scopes[s])
             {
                 if (item.TableName == null || item.SubSelect != null ||
-                    !string.Equals(item.TableName, table, StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(EffectiveSchema(item), DatabaseSchema.IsMainSchema(schemaName) ? "main" : schemaName,
-                        StringComparison.OrdinalIgnoreCase) ||
+                    !SqlIdentifier.Equals(item.TableName, table) ||
+                    !SqlIdentifier.Equals(EffectiveSchema(item), DatabaseSchema.IsMainSchema(schemaName) ? "main" : schemaName) ||
                     (item.Alias != null && !IsSyntheticAlias(item) &&
-                     !string.Equals(item.Alias, item.TableName, StringComparison.OrdinalIgnoreCase)))
+                     !SqlIdentifier.Equals(item.Alias, item.TableName)))
                     continue;
                 expression.TableName = item.Alias ?? item.TableName;
                 expression.SchemaName = null;

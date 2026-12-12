@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -131,18 +132,18 @@ internal sealed partial class Parser
 
         while (_tok.Check(TokenType.Without) || _tok.Check(TokenType.Strict) ||
                (_tok.Check(TokenType.Id) &&
-                (string.Equals(_tok.Peek().Value, "WITHOUT", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(_tok.Peek().Value, "STRICT", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(_tok.Peek().Value, "ROWID", StringComparison.OrdinalIgnoreCase))))
+                (SqlIdentifier.Equals(_tok.Peek().Value, "WITHOUT") ||
+                 SqlIdentifier.Equals(_tok.Peek().Value, "STRICT") ||
+                 SqlIdentifier.Equals(_tok.Peek().Value, "ROWID"))))
         {
             if (_tok.Check(TokenType.Without) ||
-                (_tok.Check(TokenType.Id) && string.Equals(_tok.Peek().Value, "WITHOUT", StringComparison.OrdinalIgnoreCase)))
+                (_tok.Check(TokenType.Id) && SqlIdentifier.Equals(_tok.Peek().Value, "WITHOUT")))
             {
                 _tok.Next(); _tok.Next();
                 stmt.WithoutRowId = true;
             }
             else if (_tok.Check(TokenType.Strict) ||
-                     (_tok.Check(TokenType.Id) && string.Equals(_tok.Peek().Value, "STRICT", StringComparison.OrdinalIgnoreCase)))
+                     (_tok.Check(TokenType.Id) && SqlIdentifier.Equals(_tok.Peek().Value, "STRICT")))
             {
                 _tok.Next();
                 stmt.Strict = true;
@@ -329,7 +330,7 @@ internal sealed partial class Parser
         if (!_tok.TryConsume(TokenType.Table))
         {
             var t = _tok.Peek();
-            if (t.Type == TokenType.Id && string.Equals(t.Value, "TABLE", StringComparison.OrdinalIgnoreCase))
+            if (t.Type == TokenType.Id && SqlIdentifier.Equals(t.Value, "TABLE"))
                 _tok.Next();
             else
                 throw new SatsaviParseException($"Expected TABLE after ALTER", t.Pos);
@@ -338,16 +339,16 @@ internal sealed partial class Parser
         stmt.Table = ExpectName();
         if (_tok.TryConsume(TokenType.Dot)) { stmt.Schema = stmt.Table; stmt.Table = ExpectName(); }
         var pk = _tok.Peek();
-        if (pk.Type == TokenType.Rename || (pk.Type == TokenType.Id && string.Equals(pk.Value, "RENAME", StringComparison.OrdinalIgnoreCase)))
+        if (pk.Type == TokenType.Rename || (pk.Type == TokenType.Id && SqlIdentifier.Equals(pk.Value, "RENAME")))
         {
             _tok.Next();
             var pk2 = _tok.Peek();
-            if (pk2.Type == TokenType.Column || (pk2.Type == TokenType.Id && string.Equals(pk2.Value, "COLUMN", StringComparison.OrdinalIgnoreCase)))
+            if (pk2.Type == TokenType.Column || (pk2.Type == TokenType.Id && SqlIdentifier.Equals(pk2.Value, "COLUMN")))
             {
                 _tok.Next();
                 stmt.OldColumnName = ExpectName();
                 var toT = _tok.Peek();
-                if (toT.Type == TokenType.To || (toT.Type == TokenType.Id && string.Equals(toT.Value, "TO", StringComparison.OrdinalIgnoreCase)))
+                if (toT.Type == TokenType.To || (toT.Type == TokenType.Id && SqlIdentifier.Equals(toT.Value, "TO")))
                     _tok.Next();
                 stmt.NewColumnName = ExpectName();
                 stmt.Action = AlterAction.RenameColumn;
@@ -355,13 +356,13 @@ internal sealed partial class Parser
             else
             {
                 var toT = _tok.Peek();
-                if (toT.Type == TokenType.To || (toT.Type == TokenType.Id && string.Equals(toT.Value, "TO", StringComparison.OrdinalIgnoreCase)))
+                if (toT.Type == TokenType.To || (toT.Type == TokenType.Id && SqlIdentifier.Equals(toT.Value, "TO")))
                     _tok.Next();
                 stmt.NewTableName = ExpectName();
                 stmt.Action = AlterAction.Rename;
             }
         }
-        else if (pk.Type == TokenType.Add || (pk.Type == TokenType.Id && string.Equals(pk.Value, "ADD", StringComparison.OrdinalIgnoreCase)))
+        else if (pk.Type == TokenType.Add || (pk.Type == TokenType.Id && SqlIdentifier.Equals(pk.Value, "ADD")))
         {
             _tok.Next();
             var pk2 = _tok.Peek();
@@ -389,7 +390,7 @@ internal sealed partial class Parser
             }
             else
             {
-                if (pk2.Type == TokenType.Column || (pk2.Type == TokenType.Id && string.Equals(pk2.Value, "COLUMN", StringComparison.OrdinalIgnoreCase)))
+                if (pk2.Type == TokenType.Column || (pk2.Type == TokenType.Id && SqlIdentifier.Equals(pk2.Value, "COLUMN")))
                     _tok.Next();
                 stmt.NewColumn = ParseColumnDef();
                 stmt.Action = AlterAction.AddColumn;
@@ -422,7 +423,7 @@ internal sealed partial class Parser
         {
             _tok.Next();
             var pk2 = _tok.Peek();
-            if (pk2.Type == TokenType.Column || (pk2.Type == TokenType.Id && string.Equals(pk2.Value, "COLUMN", StringComparison.OrdinalIgnoreCase)))
+            if (pk2.Type == TokenType.Column || (pk2.Type == TokenType.Id && SqlIdentifier.Equals(pk2.Value, "COLUMN")))
                 _tok.Next();
             stmt.AlterColumnName = ExpectName();
             var pk3 = _tok.Peek();
@@ -466,11 +467,11 @@ internal sealed partial class Parser
     private void ConsumeOptionalConflictClause()
     {
         var pk = _tok.Peek();
-        if (pk.Type == TokenType.On || (pk.Type == TokenType.Id && string.Equals(pk.Value, "ON", StringComparison.OrdinalIgnoreCase)))
+        if (pk.Type == TokenType.On || (pk.Type == TokenType.Id && SqlIdentifier.Equals(pk.Value, "ON")))
         {
             _tok.Next();
             var pk2 = _tok.Peek();
-            if (pk2.Type == TokenType.Id && string.Equals(pk2.Value, "CONFLICT", StringComparison.OrdinalIgnoreCase))
+            if (pk2.Type == TokenType.Id && SqlIdentifier.Equals(pk2.Value, "CONFLICT"))
             {
                 _tok.Next();
                 _tok.Next();
@@ -480,7 +481,7 @@ internal sealed partial class Parser
 
     private static bool IsKeyword(Token token, TokenType type, string word)
         => token.Type == type ||
-           (token.Type == TokenType.Id && string.Equals(token.Value, word, StringComparison.OrdinalIgnoreCase));
+           (token.Type == TokenType.Id && SqlIdentifier.Equals(token.Value, word));
 
     private FkAction ParseFkActionKind()
     {
@@ -721,7 +722,7 @@ internal sealed partial class Parser
 
             _tok.Next();
             if (_tok.Check(TokenType.Id) &&
-                string.Equals(_tok.Peek().Value, "CONFLICT", StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(_tok.Peek().Value, "CONFLICT"))
             {
                 _tok.Next();
                 return ParseConflictKeyword();

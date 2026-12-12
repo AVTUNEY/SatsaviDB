@@ -50,7 +50,7 @@ internal static partial class DmlCompiler
                 b.AddOp2(Opcode.Goto, 0, skipNotNull);
             else
                 b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintNotNull, action, 0,
-                    $"NOT NULL constraint failed: {tableName}.{col.Name}");
+                    $"NOT NULL constraint failed: {table.Name}.{col.Name}");
             b.ResolveLabel(okLabel);
         }
 

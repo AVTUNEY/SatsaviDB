@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -85,7 +86,7 @@ internal static partial class PhysicalPlanCompiler
         right = default;
 
         if (where.Kind != ExprKind.Binary ||
-            !string.Equals(where.Name, "OR", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(where.Name, "OR") ||
             where.Args is not { Count: 2 })
         {
             return false;
@@ -146,8 +147,8 @@ internal static partial class PhysicalPlanCompiler
         if (string.IsNullOrEmpty(columnExpr.TableName))
             return table.ColumnIndex(columnExpr.Name ?? "") >= 0;
 
-        return string.Equals(columnExpr.TableName, from.Alias, StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(columnExpr.TableName, from.TableName, StringComparison.OrdinalIgnoreCase);
+        return SqlIdentifier.Equals(columnExpr.TableName, from.Alias) ||
+               SqlIdentifier.Equals(columnExpr.TableName, from.TableName);
     }
 
     private static IndexInfo? FindSingleColumnPrefixIndex(DatabaseSchema schema, TableInfo table, string columnName)
@@ -157,7 +158,7 @@ internal static partial class PhysicalPlanCompiler
             if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr != null ||
                 index.Columns.Count == 0 ||
-                !string.Equals(index.Columns[0], columnName, StringComparison.OrdinalIgnoreCase))
+                !SqlIdentifier.Equals(index.Columns[0], columnName))
             {
                 continue;
             }

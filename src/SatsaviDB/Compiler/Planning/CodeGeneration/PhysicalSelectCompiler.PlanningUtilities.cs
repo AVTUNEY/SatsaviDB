@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool DistinctOrderByMatchesProjection(List<OrderByItem>? orderBy, List<ResultColumn> resultExprs)
@@ -20,8 +20,8 @@ internal static partial class PhysicalSelectCompiler
             var resultExpr = resultExprs[i].Expression;
             if (orderExpr.Kind != ExprKind.Column ||
                 resultExpr?.Kind != ExprKind.Column ||
-                !string.Equals(orderExpr.Name, resultExpr.Name, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(orderExpr.TableName, resultExpr.TableName, StringComparison.OrdinalIgnoreCase))
+                !SqlIdentifier.Equals(orderExpr.Name, resultExpr.Name) ||
+                !SqlIdentifier.Equals(orderExpr.TableName, resultExpr.TableName))
             {
                 return false;
             }
@@ -58,7 +58,7 @@ internal static partial class PhysicalSelectCompiler
     private static bool HasSelfRef(List<FromItem> froms, string cteName)
     {
         foreach (var f in froms)
-            if (string.Equals(f.TableName, cteName, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(f.TableName, cteName))
                 return true;
         return false;
     }

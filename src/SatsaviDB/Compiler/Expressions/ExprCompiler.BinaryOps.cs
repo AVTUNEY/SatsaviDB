@@ -1,4 +1,5 @@
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -144,7 +145,7 @@ internal static partial class ExprCompiler
         }
 
         if (expr.Kind == ExprKind.Unary &&
-            string.Equals(expr.Name, "NOT", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expr.Name, "NOT") &&
             expr.Args is { Count: 1 } &&
             expr.Args[0].Kind == ExprKind.Exists)
         {
@@ -156,13 +157,13 @@ internal static partial class ExprCompiler
             return false;
 
         var op = expr.Name ?? "";
-        if (string.Equals(op, "AND", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(op, "AND"))
         {
             return TryEmitJumpIfFalse(expr.Args[0], falseLabel, ctx, columnRegs) &&
                    TryEmitJumpIfFalse(expr.Args[1], falseLabel, ctx, columnRegs);
         }
 
-        if (string.Equals(op, "OR", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(op, "OR"))
         {
             int trueLabel = ctx.Builder.MakeLabel();
             if (!TryEmitJumpIfTrue(expr.Args[0], trueLabel, ctx, columnRegs))

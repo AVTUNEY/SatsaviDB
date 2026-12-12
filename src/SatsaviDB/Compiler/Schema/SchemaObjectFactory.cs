@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -153,7 +154,7 @@ internal static class SchemaObjectFactory
             if (constraint.Columns.Count != 1)
                 return -1;
             int column = ct.Columns.FindIndex(definition =>
-                string.Equals(definition.Name, constraint.Columns[0], StringComparison.OrdinalIgnoreCase));
+                SqlIdentifier.Equals(definition.Name, constraint.Columns[0]));
             return column >= 0 && IsIntegerType(ct.Columns[column]) ? column : -1;
         }
 
@@ -176,7 +177,7 @@ internal static class SchemaObjectFactory
 
     private static bool IsIntegerType(ColumnDef definition)
         => !definition.TypeHasArguments &&
-           string.Equals(definition.TypeName?.Trim(), "INTEGER", StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(definition.TypeName?.Trim(), "INTEGER");
 
     internal static bool NeedsPrimaryKeyIndex(TableInfo table)
         => (table.PkColumnIndex >= 0 || table.PrimaryKeyColumns.Count > 0) && RowidAliasColumn(table) < 0;
@@ -218,7 +219,7 @@ internal static class SchemaObjectFactory
 
         var index = CreateAutoIndex(tableName, table, columns, keyOrder);
         index.IsPrimaryKey = isPrimaryKey;
-        if (!indexes.Exists(existing => string.Equals(existing.Name, index.Name, StringComparison.OrdinalIgnoreCase)))
+        if (!indexes.Exists(existing => SqlIdentifier.Equals(existing.Name, index.Name)))
             indexes.Add(index);
     }
 

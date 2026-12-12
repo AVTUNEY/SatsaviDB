@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
 using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -36,8 +37,8 @@ internal static partial class PhysicalSelectCompiler
             var cname = colExpr.Name ?? "";
             var calias = colExpr.TableName ?? "";
             if (colName == null) { colName = cname; tableAlias = calias; }
-            else if (!string.Equals(colName, cname, StringComparison.OrdinalIgnoreCase)
-                  || !string.Equals(tableAlias, calias, StringComparison.OrdinalIgnoreCase)) return null;
+            else if (!SqlIdentifier.Equals(colName, cname)
+                  || !SqlIdentifier.Equals(tableAlias, calias)) return null;
             values.Add(valExpr);
         }
         if (colName == null || values.Count < 2) return null;
@@ -51,7 +52,7 @@ internal static partial class PhysicalSelectCompiler
 
     private static void CollectOrLeaves(Expr e, List<Expr> result)
     {
-        if (e.Kind == ExprKind.Binary && string.Equals(e.Name, "OR", StringComparison.OrdinalIgnoreCase))
+        if (e.Kind == ExprKind.Binary && SqlIdentifier.Equals(e.Name, "OR"))
         {
             if (e.Args?.Count > 0) CollectOrLeaves(e.Args[0], result);
             if (e.Args?.Count > 1) CollectOrLeaves(e.Args[1], result);
@@ -74,7 +75,7 @@ internal static partial class PhysicalSelectCompiler
         var conjuncts = new List<Expr>();
         void Flatten(Expr e)
         {
-            if (e.Kind == ExprKind.Binary && string.Equals(e.Name, "AND", StringComparison.OrdinalIgnoreCase)
+            if (e.Kind == ExprKind.Binary && SqlIdentifier.Equals(e.Name, "AND")
                 && e.Args != null && e.Args.Count == 2)
             {
                 Flatten(e.Args[0]);
@@ -96,7 +97,7 @@ internal static partial class PhysicalSelectCompiler
             return true;
         }
 
-        var eqMap = new Dictionary<string, (int ConjunctIdx, Expr OuterExpr, Affinity KeyAffinity)>(StringComparer.OrdinalIgnoreCase);
+        var eqMap = new Dictionary<string, (int ConjunctIdx, Expr OuterExpr, Affinity KeyAffinity)>(SqlIdentifier.Comparer);
 
         for (int ci = 0; ci < conjuncts.Count; ci++)
         {
@@ -197,7 +198,7 @@ internal static partial class PhysicalSelectCompiler
         var conjuncts = new List<Expr>();
         void Flatten(Expr e)
         {
-            if (e.Kind == ExprKind.Binary && string.Equals(e.Name, "AND", StringComparison.OrdinalIgnoreCase)
+            if (e.Kind == ExprKind.Binary && SqlIdentifier.Equals(e.Name, "AND")
                 && e.Args != null && e.Args.Count == 2)
             { Flatten(e.Args[0]); Flatten(e.Args[1]); }
             else conjuncts.Add(e);
@@ -322,7 +323,7 @@ internal static partial class PhysicalSelectCompiler
 
         var (resultColumn, funcName, nArg, star, _) = aggInfoList[0];
         if (resultColumn != 0 || star || nArg != 1 ||
-            !string.Equals(funcName, "sum", StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(funcName, "sum"))
             return false;
 
         var sumExpr = resultExprs[0].Expression;
@@ -372,7 +373,7 @@ internal static partial class PhysicalSelectCompiler
         var groupResultExpr = resultExprs[0].Expression;
         if (groupResultExpr?.Kind != ExprKind.Column ||
             groupBy[0].Kind != ExprKind.Column ||
-            !string.Equals(groupResultExpr.Name, groupBy[0].Name, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(groupResultExpr.Name, groupBy[0].Name))
         {
             return false;
         }
@@ -384,7 +385,7 @@ internal static partial class PhysicalSelectCompiler
             if (resultColumn == 1 &&
                 star &&
                 nArg == 0 &&
-                string.Equals(funcName, "count", StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(funcName, "count"))
             {
                 hasCount = true;
                 continue;
@@ -393,7 +394,7 @@ internal static partial class PhysicalSelectCompiler
             if (resultColumn == 2 &&
                 !star &&
                 nArg == 1 &&
-                string.Equals(funcName, "sum", StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(funcName, "sum"))
             {
                 var sumExpr = resultExprs[2].Expression;
                 if (sumExpr?.Args == null || sumExpr.Args.Count != 1 || sumExpr.Filter != null)

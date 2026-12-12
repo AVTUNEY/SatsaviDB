@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -578,7 +579,7 @@ internal static class LogicalPhysicalPlanBuilder
         {
             var columnName = index.Columns[i];
             var columnIndex = i < index.ColumnIndexes.Count ? index.ColumnIndexes[i] : table.Columns.FindIndex(c =>
-                string.Equals(c.Name, columnName, StringComparison.OrdinalIgnoreCase));
+                SqlIdentifier.Equals(c.Name, columnName));
             var column = new PhysicalColumnReference(table.Name, columnName, columnIndex);
             AddCoveredColumn(node, column);
             if (scansInIndexOrder)
@@ -595,11 +596,11 @@ internal static class LogicalPhysicalPlanBuilder
         {
             foreach (var term in node.AccessPath.IndexPrefixTerms)
             {
-                if (!string.Equals(term.Op, "=", StringComparison.OrdinalIgnoreCase))
+                if (!SqlIdentifier.Equals(term.Op, "="))
                     continue;
 
                 int columnIndex = table.Columns.FindIndex(c =>
-                    string.Equals(c.Name, term.ColName, StringComparison.OrdinalIgnoreCase));
+                    SqlIdentifier.Equals(c.Name, term.ColName));
                 if (columnIndex >= 0)
                     AddEqualityColumn(node, new PhysicalColumnReference(table.Name, term.ColName, columnIndex));
             }
@@ -656,8 +657,8 @@ internal static class LogicalPhysicalPlanBuilder
 
     private static bool SamePhysicalColumn(PhysicalColumnReference left, PhysicalColumnReference right)
         => left.ColumnIndex == right.ColumnIndex &&
-           string.Equals(left.TableName, right.TableName, StringComparison.OrdinalIgnoreCase) &&
-           string.Equals(left.ColumnName, right.ColumnName, StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(left.TableName, right.TableName) &&
+           SqlIdentifier.Equals(left.ColumnName, right.ColumnName);
 
     private static bool OrderingSatisfies(
         IReadOnlyList<PhysicalOrdering> provided,
@@ -916,7 +917,7 @@ internal static class LogicalPhysicalPlanBuilder
             if (expression.Column == null || !IsBinaryOrderColumn(expression))
                 return false;
 
-            if (!string.Equals(expression.Column.Table.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(expression.Column.Table.TableName, table.Name))
                 return false;
 
             if (index.ColumnIndexes[i] != expression.Column.ColumnIndex)
@@ -941,7 +942,7 @@ internal static class LogicalPhysicalPlanBuilder
                 (i < index.Descending.Count && index.Descending[i]))
                 return false;
 
-            if (!string.Equals(expression.Column.Table.TableName, table.Name, StringComparison.OrdinalIgnoreCase))
+            if (!SqlIdentifier.Equals(expression.Column.Table.TableName, table.Name))
                 return false;
 
             if (index.ColumnIndexes[i] != expression.Column.ColumnIndex)
@@ -1117,26 +1118,24 @@ internal static class LogicalPhysicalPlanBuilder
 
     private static bool WhereTermsMatch(WhereTerm left, WhereTerm right)
     {
-        if (!string.Equals(left.Op, right.Op, StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(left.Op, right.Op))
             return false;
 
-        if (!string.Equals(left.ColName, right.ColName, StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(left.ColName, right.ColName))
             return false;
 
         if (!string.IsNullOrEmpty(left.TableAlias) &&
             !string.IsNullOrEmpty(right.TableAlias) &&
-            !string.Equals(left.TableAlias, right.TableAlias, StringComparison.OrdinalIgnoreCase))
+            !SqlIdentifier.Equals(left.TableAlias, right.TableAlias))
         {
             return false;
         }
 
-        if (!string.Equals(left.ExprSql ?? "", right.ExprSql ?? "", StringComparison.OrdinalIgnoreCase))
+        if (!SqlIdentifier.Equals(left.ExprSql ?? "", right.ExprSql ?? ""))
             return false;
 
-        return string.Equals(
-            StatementSerializer.ExprToSql(left.ValueExpr),
-            StatementSerializer.ExprToSql(right.ValueExpr),
-            StringComparison.OrdinalIgnoreCase);
+        return SqlIdentifier.Equals(StatementSerializer.ExprToSql(left.ValueExpr),
+            StatementSerializer.ExprToSql(right.ValueExpr));
     }
 
     private static void CollectRowidPredicateTerms(
@@ -1146,7 +1145,7 @@ internal static class LogicalPhysicalPlanBuilder
         List<RowidPredicateTerm> terms)
     {
         if (expression.Kind == BoundExpressionKind.Binary &&
-            string.Equals(expression.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expression.Name, "AND") &&
             expression.Args.Count == 2)
         {
             CollectRowidPredicateTerms(expression.Args[0], table, pkIndex, terms);
@@ -1215,7 +1214,7 @@ internal static class LogicalPhysicalPlanBuilder
         bool exactKeys)
     {
         if (expression.Kind == BoundExpressionKind.Binary &&
-            string.Equals(expression.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expression.Name, "AND") &&
             expression.Args.Count == 2)
         {
             CollectIndexPredicateTerms(expression.Args[0], table, columnIndex, terms, exactKeys);
@@ -1524,7 +1523,7 @@ internal static class LogicalPhysicalPlanBuilder
            expression.Source.Collation == null &&
            expression.Column.Table.SourceIndex == table.SourceIndex &&
            expression.Column.ColumnIndex == columnIndex &&
-           string.Equals(expression.Column.Table.BindingName, table.BindingName, StringComparison.OrdinalIgnoreCase);
+           SqlIdentifier.Equals(expression.Column.Table.BindingName, table.BindingName);
 
     private static bool IsLiteralLike(BoundExpression expression)
         => expression.Kind == BoundExpressionKind.Literal;
@@ -1554,7 +1553,7 @@ internal static class LogicalPhysicalPlanBuilder
         LogicalPlanNode right)
     {
         if (expression.Kind == BoundExpressionKind.Binary &&
-            string.Equals(expression.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+            SqlIdentifier.Equals(expression.Name, "AND") &&
             expression.Args.Count == 2)
         {
             return ContainsEqualityBetween(expression.Args[0], left, right) ||
@@ -1562,7 +1561,7 @@ internal static class LogicalPhysicalPlanBuilder
         }
 
         if (expression.Kind != BoundExpressionKind.Binary ||
-            !string.Equals(expression.Name, "=", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(expression.Name, "=") ||
             expression.Args.Count != 2)
         {
             return false;
@@ -1605,7 +1604,7 @@ internal static class LogicalPhysicalPlanBuilder
         {
             if (existing.Table.SourceIndex == column.Table.SourceIndex &&
                 existing.ColumnIndex == column.ColumnIndex &&
-                string.Equals(existing.Table.BindingName, column.Table.BindingName, StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(existing.Table.BindingName, column.Table.BindingName))
             {
                 return true;
             }

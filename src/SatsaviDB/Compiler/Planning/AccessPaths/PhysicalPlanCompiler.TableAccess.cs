@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -177,7 +178,7 @@ internal static partial class PhysicalPlanCompiler
         }
 
         if (where.Kind != ExprKind.Binary ||
-            !string.Equals(where.Name, "AND", StringComparison.OrdinalIgnoreCase) ||
+            !SqlIdentifier.Equals(where.Name, "AND") ||
             where.Args?.Count != 2)
         {
             return false;

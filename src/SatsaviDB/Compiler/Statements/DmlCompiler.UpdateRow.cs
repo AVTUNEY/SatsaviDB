@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -119,7 +120,7 @@ internal static partial class DmlCompiler
 
         private void SelectIndexes()
         {
-            var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var changed = new HashSet<string>(SqlIdentifier.Comparer);
             for (int i = 0; i < _upd.Sets.Count; i++)
             {
                 if (!IsIdentityColumnAssignment(_upd, _upd.Sets[i].Col, _upd.Sets[i].Val))
@@ -153,7 +154,7 @@ internal static partial class DmlCompiler
         {
             for (int i = 0; i < _openIndexes.Count; i++)
             {
-                if (_maintained[i] && string.Equals(_openIndexes[i].Name, indexName, StringComparison.OrdinalIgnoreCase))
+                if (_maintained[i] && SqlIdentifier.Equals(_openIndexes[i].Name, indexName))
                     return true;
             }
 
@@ -326,7 +327,7 @@ internal static partial class DmlCompiler
             {
                 string keyName = _rowidAlias >= 0 ? _table.Columns[_rowidAlias].Name : "rowid";
                 int code = _rowidAlias >= 0 ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintRowId;
-                _b.AddOp4Str(Opcode.Halt, code, HaltAction(), 0, $"UNIQUE constraint failed: {_upd.Table}.{keyName}");
+                _b.AddOp4Str(Opcode.Halt, code, HaltAction(), 0, $"UNIQUE constraint failed: {_table.Name}.{keyName}");
             }
 
             _b.ResolveLabel(noConflict);

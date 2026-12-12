@@ -1,5 +1,6 @@
 using System;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -53,7 +54,7 @@ internal sealed class PhysicalCompileSession
             Builder.AddOp4Str(Opcode.OpenRead, cursor, 0, 0, table.Name);
             return;
         }
-        bool isAttached = !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase);
+        bool isAttached = !SqlIdentifier.Equals(table.Schema, "main");
         if (isAttached)
             Builder.AddOp4Str(Opcode.OpenRead, cursor, rootPage, 0, $"{table.Schema}.{table.Name}");
         else

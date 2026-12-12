@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -14,7 +15,7 @@ internal static partial class PhysicalSelectCompiler
         Dictionary<(int Cursor, int Column), int>? columnRegs = null)
     {
         string funcName = AggregateImplementationName(expr, ctx);
-        bool isCountStar = funcName.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
+        bool isCountStar = SqlIdentifier.Equals(funcName, "COUNT")
                            && expr.Args?.Count == 1
                            && expr.Args[0].Kind == ExprKind.Star;
         int argCount = isCountStar ? 0 : (expr.Args?.Count ?? 0);
@@ -66,7 +67,7 @@ internal static partial class PhysicalSelectCompiler
         foreach (var (ci, fn, _, _, _) in aggInfoList)
             b.AddOp4Str(Opcode.AggFinal, resultBase + ci, resultBase + ci, 0, fn);
 
-        var noGrpHavingMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var noGrpHavingMap = new Dictionary<string, int>(SqlIdentifier.Comparer);
         var noGrpHavingExprMap = new Dictionary<Expr, int>();
         foreach (var (ciH, _, _, _, _) in aggInfoList)
         {
@@ -187,12 +188,12 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < nCols; i++)
         {
             if (IsAggCall(resultExprs[i].Expression) &&
-                string.Equals(StatementSerializer.ExprToSql(resultExprs[i].Expression), decider, StringComparison.OrdinalIgnoreCase))
+                SqlIdentifier.Equals(StatementSerializer.ExprToSql(resultExprs[i].Expression), decider))
                 return resultBase + i;
         }
         for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
         {
-            if (string.Equals(StatementSerializer.ExprToSql(hiddenWrappedAggs[wh].aggExpr), decider, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(StatementSerializer.ExprToSql(hiddenWrappedAggs[wh].aggExpr), decider))
                 return noGrpHidRegs[wh];
         }
         return -1;

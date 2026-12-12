@@ -1,5 +1,6 @@
 using SatsaviDB.Execution;
 using SatsaviDB.Storage;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -100,7 +101,7 @@ internal static class CatalogWriter
     }
 
     private static bool RequiresTriggerAndVirtualTableFormat(string type, string sql)
-        => string.Equals(type, "trigger", StringComparison.OrdinalIgnoreCase) ||
+        => SqlIdentifier.Equals(type, "trigger") ||
             sql.StartsWith("CREATE VIRTUAL TABLE", StringComparison.OrdinalIgnoreCase);
 
     internal static void EmitMinimumFileFormat(VdbeBuilder b, int minimumFormat, string? schema)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -8,9 +9,10 @@ internal static class DerivedTableColumns
     private const int MaxDepth = 32;
 
     public static List<string>? OutputNames(Select select, DatabaseSchema? schema, IReadOnlyList<CteDefinition>? visibleCtes)
-        => OutputNames(select, schema, visibleCtes, 0);
+        => OutputNames(select, schema, visibleCtes, 0, resolveReferences: false);
 
-    private static List<string>? OutputNames(Select select, DatabaseSchema? schema, IReadOnlyList<CteDefinition>? visibleCtes, int depth)
+    private static List<string>? OutputNames(
+        Select select, DatabaseSchema? schema, IReadOnlyList<CteDefinition>? visibleCtes, int depth, bool resolveReferences)
     {
         if (depth > MaxDepth)
             return null;
@@ -32,7 +34,10 @@ internal static class DerivedTableColumns
                 continue;
             }
 
-            names.Add(column.Alias ?? (column.Expression?.Kind == ExprKind.Column ? column.Expression.Name : null)
+            string? resolved = resolveReferences && column.Alias == null && column.Expression != null
+                ? ReferencedName(first, column.Expression, schema, ctes, depth)
+                : null;
+            names.Add(column.Alias ?? resolved ?? (column.Expression?.Kind == ExprKind.Column ? column.Expression.Name : null)
                 ?? column.SourceName ?? $"col{names.Count}");
         }
         return UniqueNames(names);
@@ -41,7 +46,7 @@ internal static class DerivedTableColumns
     public static List<string> UniqueNames(IReadOnlyList<string> names)
     {
         var unique = new List<string>(names.Count);
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(SqlIdentifier.Comparer);
         foreach (string original in names)
         {
             string name = original;
@@ -88,8 +93,8 @@ internal static class DerivedTableColumns
 
             if (column.Alias != null)
                 overrides.Add(null);
-            else if (column.Expression is { Kind: ExprKind.Rowid } or { Kind: ExprKind.Column, Name: "rowid" or "oid" or "_rowid_" })
-                overrides.Add(RowidAliasName(first, column.Expression, schema) ?? column.SourceName);
+            else if (column.Expression is { } expression && IsReference(expression))
+                overrides.Add(ReferencedName(first, expression, schema, ctes, 0) ?? column.SourceName);
             else
                 overrides.Add(column.SourceName);
         }
@@ -104,29 +109,85 @@ internal static class DerivedTableColumns
                 continue;
             if (column.SourceName != null)
                 return true;
-            if (column.Expression is { Kind: ExprKind.Column, Name: "rowid" or "oid" or "_rowid_" })
+            if (column.Expression is { Kind: ExprKind.Column } reference && SqlIdentifier.IsRowidName(reference.Name))
                 return true;
             StarQualifier(column, out bool isStar);
-            if (isStar && first.From != null)
-            {
-                foreach (FromItem item in first.From)
-                {
-                    if (item.TableName == null || FindCte(ctes, item.TableName) != null ||
-                        schema.FindTable(item.TableName, item.SchemaName ?? "main") is not { IsView: false })
-                        return true;
-                }
-            }
+            if ((isStar || column.Expression is { Kind: ExprKind.Column }) && HasDerivedSource(first, schema, ctes))
+                return true;
         }
         return false;
     }
 
-    private static string? RowidAliasName(Select select, Expr rowid, DatabaseSchema schema)
+    private static bool HasDerivedSource(Select first, DatabaseSchema schema, IReadOnlyList<CteDefinition>? ctes)
+    {
+        if (first.From == null)
+            return false;
+        foreach (FromItem item in first.From)
+        {
+            if (item.TableName == null || FindCte(ctes, item.TableName) != null ||
+                schema.FindTable(item.TableName, item.SchemaName ?? "main") is not { IsView: false })
+                return true;
+        }
+        return false;
+    }
+
+    private static TableInfo? PlainTable(FromItem item, DatabaseSchema schema, IReadOnlyList<CteDefinition>? ctes)
+    {
+        if (item.TableName == null || item.SubSelect != null || item.ValuesList != null || item.FuncName != null ||
+            (item.SchemaName == null && FindCte(ctes, item.TableName) != null))
+            return null;
+        return schema.FindTable(item.TableName, item.SchemaName ?? "main") is { IsView: false, Columns.Count: > 0 } table
+            ? table
+            : null;
+    }
+
+    private static bool IsReference(Expr expression)
+        => expression.Kind is ExprKind.Rowid or ExprKind.Column && expression.Collation == null;
+
+    private static string? ReferencedName(
+        Select select, Expr reference, DatabaseSchema? schema, IReadOnlyList<CteDefinition>? ctes, int depth)
+    {
+        if (!IsReference(reference) || select.From == null || schema == null)
+            return null;
+        string name = reference.Kind == ExprKind.Rowid ? "rowid" : reference.Name ?? "";
+        foreach (FromItem item in select.From)
+        {
+            if (reference.TableName != null &&
+                !SqlIdentifier.Equals(item.Alias ?? item.TableName ?? item.FuncName, reference.TableName))
+                continue;
+            if (PlainTable(item, schema, ctes) is { } table)
+            {
+                int index = table.ColumnIndex(name);
+                if (index >= 0)
+                    return table.Columns[index].Name;
+                continue;
+            }
+            List<string>? columns = SourceColumns(item, schema, ctes, depth);
+            if (columns == null)
+                return null;
+            foreach (string column in columns)
+            {
+                if (SqlIdentifier.Equals(column, name))
+                    return column;
+            }
+        }
+        if (reference.Kind == ExprKind.Rowid || SqlIdentifier.IsRowidName(name))
+            return RowidAliasName(select, reference, schema) ?? RowidSourceName(select, reference, schema);
+        return null;
+    }
+
+    private static string? RowidSourceName(Select select, Expr rowid, DatabaseSchema schema)
+    {
+        TableInfo? table = RowidSourceTable(select, rowid, schema);
+        return table == null || table.IsView || table.WithoutRowid ? null : "rowid";
+    }
+
+    private static TableInfo? RowidSourceTable(Select select, Expr rowid, DatabaseSchema schema)
     {
         FromItem? source = null;
         foreach (FromItem item in select.From)
         {
-            if (rowid.TableName == null
-                || string.Equals(item.Alias ?? item.TableName, rowid.TableName, StringComparison.OrdinalIgnoreCase))
+            if (rowid.TableName == null || SqlIdentifier.Equals(item.Alias ?? item.TableName, rowid.TableName))
             {
                 if (source != null)
                     return null;
@@ -135,7 +196,12 @@ internal static class DerivedTableColumns
         }
         if (source?.TableName == null || source.SubSelect != null)
             return null;
-        TableInfo? table = schema.FindTable(source.TableName, source.SchemaName ?? "main");
+        return schema.FindTable(source.TableName, source.SchemaName ?? "main");
+    }
+
+    private static string? RowidAliasName(Select select, Expr rowid, DatabaseSchema schema)
+    {
+        TableInfo? table = RowidSourceTable(select, rowid, schema);
         if (table == null || table.IsView || table.WithoutRowid)
             return null;
         if (rowid.Kind == ExprKind.Column && table.ColumnIndex(rowid.Name!) >= 0)
@@ -181,7 +247,7 @@ internal static class DerivedTableColumns
             if (qualifier != null)
             {
                 string? bindingName = item.Alias ?? item.TableName ?? item.FuncName;
-                if (!string.Equals(bindingName, qualifier, StringComparison.OrdinalIgnoreCase))
+                if (!SqlIdentifier.Equals(bindingName, qualifier))
                     continue;
                 names.AddRange(sources[i]);
                 matched = true;
@@ -227,7 +293,7 @@ internal static class DerivedTableColumns
     private static List<string>? SourceColumns(FromItem item, DatabaseSchema? schema, IReadOnlyList<CteDefinition>? ctes, int depth)
     {
         if (item.SubSelect != null)
-            return OutputNames(item.SubSelect, schema, ctes, depth + 1);
+            return OutputNames(item.SubSelect, schema, ctes, depth + 1, resolveReferences: false);
 
         if (item.ValuesList != null)
         {
@@ -245,13 +311,15 @@ internal static class DerivedTableColumns
             return null;
 
         if (item.SchemaName == null && FindCte(ctes, item.TableName) is { } cte)
-            return cte.ColumnNames is { Count: > 0 } ? UniqueNames(cte.ColumnNames) : OutputNames(cte.Body, schema, CtesBefore(ctes!, cte), depth + 1);
+            return cte.ColumnNames is { Count: > 0 }
+                ? UniqueNames(cte.ColumnNames)
+                : OutputNames(cte.Body, schema, CtesBefore(ctes!, cte), depth + 1, resolveReferences: false);
 
         TableInfo? table = schema?.FindTable(item.TableName, item.SchemaName ?? "main");
         if (table == null)
             return null;
         if (table.IsView)
-            return ViewSelect(table) is { } view ? OutputNames(view, schema, null, depth + 1) : null;
+            return ViewSelect(table) is { } view ? OutputNames(view, schema, null, depth + 1, resolveReferences: true) : null;
         if (table.Columns.Count == 0)
             return null;
         return ColumnNames(table);
@@ -290,7 +358,7 @@ internal static class DerivedTableColumns
             return null;
         for (int i = ctes.Count - 1; i >= 0; i--)
         {
-            if (string.Equals(ctes[i].Name, name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(ctes[i].Name, name))
                 return ctes[i];
         }
         return null;
@@ -312,7 +380,7 @@ internal static class DerivedTableColumns
     {
         foreach (string candidate in names)
         {
-            if (string.Equals(candidate, name, StringComparison.OrdinalIgnoreCase))
+            if (SqlIdentifier.Equals(candidate, name))
                 return true;
         }
         return false;

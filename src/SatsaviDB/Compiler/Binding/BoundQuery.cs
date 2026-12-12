@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -65,7 +66,7 @@ internal sealed class BoundColumn
     public bool Nullable { get; init; }
 
     public bool IsHiddenRowid => ColumnIndex == -1 &&
-                                 string.Equals(ColumnName, "rowid", StringComparison.OrdinalIgnoreCase);
+                                 SqlIdentifier.Equals(ColumnName, "rowid");
 }
 
 internal sealed class BoundExpression
@@ -83,7 +84,7 @@ internal sealed class BindingScope
 {
     private readonly List<BoundTable> _tables = new();
     private readonly Dictionary<string, BoundTable> _tablesByBindingName =
-        new(StringComparer.OrdinalIgnoreCase);
+        new(SqlIdentifier.Comparer);
 
     public IReadOnlyList<BoundTable> Tables => _tables;
 
@@ -204,14 +205,14 @@ internal sealed class BindingScope
     }
 
     private static bool IsRowidAlias(string columnName)
-        => string.Equals(columnName, "rowid", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(columnName, "_rowid_", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(columnName, "oid", StringComparison.OrdinalIgnoreCase);
+        => SqlIdentifier.Equals(columnName, "rowid") ||
+           SqlIdentifier.Equals(columnName, "_rowid_") ||
+           SqlIdentifier.Equals(columnName, "oid");
 
     internal static bool IsHiddenRowidColumn(ColumnInfo column)
         => ReferenceEquals(column, HiddenRowidColumn) ||
            (column.Index == -1 &&
-            string.Equals(column.Name, "rowid", StringComparison.OrdinalIgnoreCase));
+            SqlIdentifier.Equals(column.Name, "rowid"));
 
     internal static ColumnInfo CreateHiddenRowidColumn() => HiddenRowidColumn;
 

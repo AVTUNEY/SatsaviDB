@@ -48,6 +48,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0025](0025-wal-writer-cache-refresh-at-gate.md) | Refresh the WAL writer cache once at the writer gate | accepted |
 | [0026](0026-wal-open-reconciliation-under-writer-lock.md) | Reconcile `-shm` on WAL open only under the writer lock | accepted |
 | [0028](0028-persisted-autoindexes.md) | Autoindexes for UNIQUE and PRIMARY KEY stay in memory until a format gate exists | proposed |
+| [0029](0029-identifier-spelling-and-ascii-case-folding.md) | Identifiers keep their spelling; names compare with ASCII case folding | accepted |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -25,7 +26,7 @@ internal static partial class PhysicalSelectCompiler
         public List<(int ci, int slot)> GroupedStoredNonAggInfoList = [];
         public Dictionary<int, int> GroupedNonAggGroupKeyMap = [];
         public List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> HiddenWrappedAggs = [];
-        public Dictionary<string, int> HiddenWrappedAggKeyMap = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, int> HiddenWrappedAggKeyMap = new(SqlIdentifier.Comparer);
         public HashSet<int> WrappedAggColSet = [];
         public Dictionary<int, int> FilterSlotMap = [];
         public int AggOutSorterCur;
@@ -40,7 +41,7 @@ internal static partial class PhysicalSelectCompiler
         public int BareColumnLoadReg;
         public int BareColumnDeciderReg = -1;
         public int DataRegBase;
-        public Dictionary<string, int> HavingMap = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, int> HavingMap = new(SqlIdentifier.Comparer);
         public Dictionary<Expr, int> HavingExprMap = [];
         public List<(string fn, int hidReg)> HiddenHavingAggs = [];
     }
@@ -115,7 +116,7 @@ internal static partial class PhysicalSelectCompiler
         public List<(int ci, int slot)> GroupedStoredNonAggInfoList = [];
         public int[] GroupKeyResultColumns = [];
         public Dictionary<int, int> GroupedNonAggGroupKeyMap = [];
-        public Dictionary<string, int> HiddenWrappedAggKeyMap = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, int> HiddenWrappedAggKeyMap = new(SqlIdentifier.Comparer);
         public HashSet<int> WrappedAggColSet = [];
         public List<(string fn, int nArgs, bool star, int argDataSlot, int hidReg, Expr aggExpr)> HiddenWrappedAggs = [];
         public Dictionary<int, int> FilterSlotMap = [];

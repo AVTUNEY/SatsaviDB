@@ -1,4 +1,5 @@
 using SatsaviDB.Infrastructure.Memory;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Execution;
 
@@ -33,8 +34,8 @@ internal sealed partial class VdbeExecutor
         cursor.PVCur = null;
         ResetMaterializedTableCursor(cursor);
 
-        if (string.Equals(functionName, "pragma_table_info", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(functionName, "pragma_table_xinfo", StringComparison.OrdinalIgnoreCase))
+        if (SqlIdentifier.Equals(functionName, "pragma_table_info") ||
+            SqlIdentifier.Equals(functionName, "pragma_table_xinfo"))
         {
             string? tableName = null;
             Mem argument = _v.AMem[argumentRegister];
@@ -68,7 +69,7 @@ internal sealed partial class VdbeExecutor
                 }
             }
         }
-        else if (string.Equals(functionName, "generate_series", StringComparison.OrdinalIgnoreCase))
+        else if (SqlIdentifier.Equals(functionName, "generate_series"))
         {
             long start = 0, stop = 0, step = 1;
             if (argumentCount >= 1) start = IntVal(_v.AMem[argumentRegister]);
@@ -156,10 +157,10 @@ internal sealed partial class VdbeExecutor
     }
 
     private static bool IsJsonTableFunction(string name)
-        => string.Equals(name, "json_each", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "json_tree", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "jsonb_each", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "jsonb_tree", StringComparison.OrdinalIgnoreCase);
+        => SqlIdentifier.Equals(name, "json_each") ||
+           SqlIdentifier.Equals(name, "json_tree") ||
+           SqlIdentifier.Equals(name, "jsonb_each") ||
+           SqlIdentifier.Equals(name, "jsonb_tree");
 
     private static void ResetMaterializedTableCursor(VdbeCursor cursor)
     {

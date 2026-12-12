@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SatsaviDB.Infrastructure.Caching;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -33,7 +34,7 @@ internal sealed partial class Parser
 
         if (_tok.Check(TokenType.To) ||
             (_tok.Check(TokenType.Id) &&
-             string.Equals(_tok.Peek().Value, "TO", StringComparison.OrdinalIgnoreCase)))
+             SqlIdentifier.Equals(_tok.Peek().Value, "TO")))
         {
             _tok.Next();
             _tok.TryConsume(TokenType.Savepoint);
@@ -97,11 +98,11 @@ internal sealed partial class Parser
         _tok.Expect(TokenType.Explain);
         bool qp = false;
         if (_tok.Check(TokenType.Query) ||
-            (_tok.Check(TokenType.Id) && string.Equals(_tok.Peek().Value, "QUERY", StringComparison.OrdinalIgnoreCase)))
+            (_tok.Check(TokenType.Id) && SqlIdentifier.Equals(_tok.Peek().Value, "QUERY")))
         {
             _tok.Next();
             if (_tok.Check(TokenType.Plan) ||
-                (_tok.Check(TokenType.Id) && string.Equals(_tok.Peek().Value, "PLAN", StringComparison.OrdinalIgnoreCase)))
+                (_tok.Check(TokenType.Id) && SqlIdentifier.Equals(_tok.Peek().Value, "PLAN")))
             {
                 _tok.Next();
                 qp = true;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SatsaviDB.Execution;
 using VdbeType = SatsaviDB.Execution.Vdbe;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB.Compiler;
 
@@ -133,9 +134,9 @@ internal static partial class DmlCompiler
     }
 
     private static bool IsRowidName(string name)
-        => string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "_rowid_", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(name, "oid", StringComparison.OrdinalIgnoreCase);
+        => SqlIdentifier.Equals(name, "rowid") ||
+           SqlIdentifier.Equals(name, "_rowid_") ||
+           SqlIdentifier.Equals(name, "oid");
 
     private static void CheckInsertValueCount(InsertStmt ins, List<int> targets, string? selectSql, DatabaseSchema schema)
     {
