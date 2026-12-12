@@ -236,8 +236,7 @@ internal static partial class PhysicalPlanCompiler
            SqlIdentifier.Equals(name, "jsonb_each") ||
            SqlIdentifier.Equals(name, "jsonb_tree") ||
            SqlIdentifier.Equals(name, "generate_series") ||
-           SqlIdentifier.Equals(name, "pragma_table_info") ||
-           SqlIdentifier.Equals(name, "pragma_table_xinfo");
+           TableFunctions.IsPragma(name);
 
     private static CompileContext CreateTableValuedFunctionContext(
         VdbeBuilder b,

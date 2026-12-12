@@ -212,8 +212,8 @@ differential test; random comparisons and the full suite run at the end.
 | W6.3 | `LIMIT`/`OFFSET` with text, a fraction or NULL is accepted (SQLite: datatype mismatch) | done (`ExprCompiler.CompileRowCount`) |
 | W6.4 | `UPDATE ... SET (a, b) = (...)`, also in upserts, does not parse | done (`Parser.ParseAssignments`) |
 | W6.5 | Accepted without an error: unknown columns in views, nested aggregates, ON reading a later table, MATCH over an outer join, misplaced outer aggregates | done, except MATCH over an outer join or under OR (answered, SQLite refuses) and aggregates of outer columns next to window functions |
-| W6.6 | `json_each`/`json_tree`: `id` and `parent` numbering, whitespace kept in containers | not started |
-| W6.7 | `PRAGMA index_list` (order, origin, partial), `index_xinfo` columns, `pragma_index_list()` empty, column types and names of views | not started |
+| W6.6 | `json_each`/`json_tree`: `id` and `parent` numbering, whitespace kept in containers | containers are compact now; `id`/`parent` still count in visit order (SQLite: offsets in its binary form) |
+| W6.7 | `PRAGMA index_list` (order, origin, partial), `index_xinfo` columns, `pragma_index_list()` empty, column types and names of views | done, with every read-only `pragma_...()` function and an error for unknown table functions (`TableFunctions`) |
 | W6.8 | Correlated subqueries over joins are several times slower than in SQLite | not started |
 | W6.9 | `VACUUM INTO` | not started |
 | W6.10 | AUTOINCREMENT, FTS5/R-tree and ANALYZE in attached and temp databases (G26, W5.55) | not started |

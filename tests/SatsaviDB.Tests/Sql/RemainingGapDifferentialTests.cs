@@ -160,6 +160,46 @@ public sealed class RemainingGapDifferentialTests
     public void InvalidDefinitionsAndConditions_AreRejected(string script)
         => SqliteScriptDifferential.AssertSameTranscript(Statements(script));
 
+    [Theory]
+    [InlineData("CREATE TABLE t(a,b); CREATE INDEX i1 ON t(a); CREATE INDEX i2 ON t(b DESC); SELECT * FROM pragma_index_list('t');")]
+    [InlineData("CREATE TABLE t(a,b); CREATE INDEX i1 ON t(a) WHERE a>1; CREATE UNIQUE INDEX i2 ON t(b DESC, a COLLATE NOCASE); PRAGMA index_list(t); PRAGMA index_xinfo(i2); PRAGMA index_info(i2);")]
+    [InlineData("CREATE TABLE t(a,b); CREATE INDEX i2 ON t(b+1, a); PRAGMA index_xinfo(i2); SELECT name,cid FROM pragma_index_xinfo('i2') WHERE key;")]
+    [InlineData("CREATE TABLE t(a,b,c,PRIMARY KEY(a,b)) WITHOUT ROWID; CREATE INDEX i ON t(c,a); PRAGMA index_xinfo(i);")]
+    [InlineData("CREATE TABLE t(a COLLATE NOCASE); CREATE INDEX i ON t(a); SELECT coll FROM pragma_index_xinfo('i');")]
+    [InlineData("SELECT * FROM pragma_nosuch;")]
+    [InlineData("SELECT * FROM nosuchfunction(1);")]
+    [InlineData("SELECT user_version FROM pragma_user_version;")]
+    [InlineData("SELECT * FROM pragma_user_version();")]
+    [InlineData("CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT NOT NULL DEFAULT 'x'); SELECT * FROM pragma_table_info('t');")]
+    [InlineData("CREATE TABLE t(a INTEGER PRIMARY KEY, b AS (a+1)); SELECT name,hidden FROM pragma_table_xinfo('t'); SELECT name FROM pragma_table_info('t');")]
+    [InlineData("CREATE TABLE t(a,b); CREATE TABLE u(c REFERENCES t(a)); SELECT * FROM pragma_foreign_key_list('u');")]
+    [InlineData("CREATE TABLE t(a,b); CREATE INDEX i ON t(b); SELECT l.name, c.name FROM pragma_index_list('t') l, pragma_index_info(l.name) c;")]
+    [InlineData("CREATE TABLE t(a,b); SELECT schema,name,type,ncol,wr,strict FROM pragma_table_list WHERE name='t';")]
+    [InlineData("SELECT * FROM json_each;")]
+    [InlineData("CREATE TABLE pragma_user_version(z); INSERT INTO pragma_user_version VALUES(7); SELECT * FROM pragma_user_version;")]
+    [InlineData("CREATE TABLE t(a,b); SELECT count(*) FROM pragma_table_info('t') WHERE name='b';")]
+    [InlineData("CREATE TABLE t(a varchar(10), b INT); CREATE VIEW v AS SELECT a, b, a||b AS c, 1 AS d FROM t; SELECT name,type FROM pragma_table_info('v');")]
+    [InlineData("CREATE TABLE t(a varchar(10), b INT); CREATE VIEW v AS SELECT * FROM t; CREATE VIEW w AS SELECT x.b AS q, x.* FROM v x JOIN (SELECT a AS z FROM t) y; PRAGMA table_info(w);")]
+    [InlineData("SELECT key,value,type FROM json_each('{\"a\": [1, \"x y\", {\"k\" : \"\\\" q\"}], \"b\": {\"x\" : 1}, \"c\": \" z \"}');")]
+    [InlineData("SELECT value FROM json_each('[[1, 2], {\"a\" : \"b c\"}, \"d  e\"]');")]
+    [InlineData("SELECT key,value,atom,type FROM json_tree('{\"a\": [1, 2]}');")]
+    [InlineData("CREATE TABLE t(a,b); CREATE VIEW v(x) AS SELECT a,b FROM t; SELECT * FROM v;")]
+    [InlineData("CREATE TABLE t(a,b); CREATE VIEW v(x,y) AS SELECT * FROM t; INSERT INTO t VALUES(1,2); SELECT y FROM v;")]
+    [InlineData("WITH c(a,b) AS (SELECT 1) SELECT * FROM c;")]
+    [InlineData("WITH c(a) AS (SELECT 1,2) SELECT * FROM c;")]
+    [InlineData("WITH RECURSIVE c(a) AS (SELECT 1 UNION ALL SELECT a+1 FROM c WHERE a<3) SELECT * FROM c;")]
+    [InlineData("WITH RECURSIVE c(a,b) AS (SELECT 1 UNION ALL SELECT a+1 FROM c WHERE a<3) SELECT * FROM c;")]
+    [InlineData("WITH c(a,b) AS (VALUES(1,2),(3,4)) SELECT b FROM c;")]
+    [InlineData("SELECT (SELECT 1,2);")]
+    [InlineData("SELECT 1 IN (SELECT 1,2);")]
+    [InlineData("CREATE TABLE t(a,b); SELECT (SELECT t.* FROM t);")]
+    [InlineData("SELECT (SELECT 1 UNION SELECT 2 ORDER BY 1);")]
+    [InlineData("SELECT EXISTS(SELECT 1,2);")]
+    [InlineData("SELECT (1,2) IN (SELECT 1,2);")]
+    [InlineData("SELECT (VALUES(1,2));")]
+    public void SchemaFunctionsAndJson_MatchSqlite(string script)
+        => SqliteScriptDifferential.AssertSameTranscript(Statements(script));
+
     private static string[] Statements(string script)
     {
         var statements = new List<string>();

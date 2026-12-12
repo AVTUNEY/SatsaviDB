@@ -268,27 +268,18 @@ internal static class MetadataCompiler
     internal static TableInfo MakeTvfTableInfo(string funcName, string alias)
     {
         string fn = funcName.ToLowerInvariant();
-        if (fn == "pragma_table_info" || fn == "pragma_table_xinfo")
+        if (TableFunctions.ColumnsOfPragma(fn) is { } pragmaColumns)
         {
-            var ti2 = new TableInfo { Name = alias, Schema = "main", IsTransient = true };
-            string[] cols2 = { "cid", "name", "type", "notnull", "dflt_value", "pk" };
-            for (int i = 0; i < cols2.Length; i++)
-                ti2.Columns.Add(new ColumnInfo { Name = cols2[i], Index = i });
-            return ti2;
+            var pragma = new TableInfo { Name = alias, Schema = "main", IsTransient = true };
+            for (int i = 0; i < pragmaColumns.Length; i++)
+                pragma.Columns.Add(new ColumnInfo { Name = pragmaColumns[i], Index = i });
+            return pragma;
         }
         if (fn == "generate_series")
         {
             var ti3 = new TableInfo { Name = alias, Schema = "main", IsTransient = true };
             ti3.Columns.Add(new ColumnInfo { Name = "value", Index = 0 });
             return ti3;
-        }
-        if (fn == "pragma_index_list")
-        {
-            var ti4 = new TableInfo { Name = alias, Schema = "main", IsTransient = true };
-            string[] cols4 = { "seq", "name", "unique", "origin", "partial" };
-            for (int i = 0; i < cols4.Length; i++)
-                ti4.Columns.Add(new ColumnInfo { Name = cols4[i], Index = i });
-            return ti4;
         }
         return MakeJsonEachTableInfo(alias);
     }

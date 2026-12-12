@@ -84,9 +84,9 @@ internal sealed partial class VdbeExecutor
             case JsonValueKind.Object:
                 if (atomOnly) destination.SetNull();
                 else if (!state.GetCurrentRawValue().IsEmpty)
-                    destination.SetStringSpan(state.GetCurrentRawValue());
+                    destination.SetStringSpan(SatsaviDB.Functions.JsonFunctions.WithoutWhitespace(state.GetCurrentRawValue()));
                 else
-                    SetUtf8String(ref destination, state.CurrentValue.GetRawText());
+                    SetUtf8String(ref destination, SatsaviDB.Functions.JsonFunctions.MinifyJson(state.CurrentValue.GetRawText()));
                 break;
             default:
                 destination.SetNull();

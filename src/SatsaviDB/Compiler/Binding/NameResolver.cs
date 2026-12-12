@@ -183,8 +183,13 @@ internal sealed partial class NameResolver
             return new Source(item.Alias, OutputColumns(item.SubSelect, parent), hasRowid: false) { IsDerived = true };
         }
 
+        ReadAsTableFunction(item, parent);
         if (item.TableName == null)
+        {
+            if (item.FuncName != null && !TableFunctions.IsKnown(item.FuncName))
+                Fail($"no such table: {item.FuncName}");
             return Source.Open(item.Alias ?? item.FuncName);
+        }
 
         string bindingName = item.Alias ?? item.TableName;
         if (item.SchemaName == null && parent.FindCte(item.TableName) is { } cte)

@@ -165,7 +165,30 @@ internal static class JsonFunctions
         return false;
     }
 
-    private static string MinifyJson(string json)
+    internal static ReadOnlySpan<byte> WithoutWhitespace(ReadOnlySpan<byte> json)
+    {
+        if (json.IndexOfAny(" \t\n\r"u8) < 0)
+            return json;
+
+        var compact = new byte[json.Length];
+        int length = 0;
+        bool inString = false;
+        for (int i = 0; i < json.Length; i++)
+        {
+            byte c = json[i];
+            if (!inString && IsJsonWhitespace((char)c))
+                continue;
+            compact[length++] = c;
+            if (c == (byte)'"')
+                inString = !inString;
+            else if (inString && c == (byte)'\\')
+                compact[length++] = json[++i];
+        }
+
+        return compact.AsSpan(0, length);
+    }
+
+    internal static string MinifyJson(string json)
     {
         bool needsCopy = false;
         bool inString = false;
