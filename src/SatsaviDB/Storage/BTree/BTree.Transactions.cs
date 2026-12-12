@@ -258,6 +258,19 @@ internal sealed partial class BTree
         return ResultCode.OK;
     }
 
+    internal ResultCode ReadSchemaFormat(out uint schemaFormat)
+    {
+        schemaFormat = 0;
+        var bt = Bt!;
+        if (bt.Page1 == null)
+        {
+            var rc = LockBtree();
+            if (rc != ResultCode.OK) return rc;
+        }
+        GetMeta(BTreeConstants.FileFormat, out schemaFormat);
+        return ResultCode.OK;
+    }
+
     public ResultCode CommitPhaseOne(string? superJournal)
         => Bt?.Pager?.CommitPhaseOne(superJournal, noSync: false) ?? ResultCode.OK;
 

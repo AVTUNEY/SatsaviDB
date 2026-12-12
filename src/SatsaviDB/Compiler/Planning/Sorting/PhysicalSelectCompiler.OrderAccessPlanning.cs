@@ -4,7 +4,6 @@ using System.Linq;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool IsRowidOrderedExpr(Expr expr, CompileContext ctx, TableInfo table)
@@ -26,8 +25,21 @@ internal static partial class PhysicalSelectCompiler
         string alias,
         TableInfo ti,
         DatabaseSchema schema,
-        bool caseSensitiveLike = false)
-        => AccessPathPlanner.Plan(terms, alias, ti, schema, caseSensitiveLike);
+        bool caseSensitiveLike = false,
+        Expr? where = null)
+        => AccessPathPlanner.Plan(terms, alias, ti, schema, caseSensitiveLike, ExactKeyTerms(where, ti, schema));
+
+    private static List<WhereTerm>? ExactKeyTerms(Expr? where, TableInfo table, DatabaseSchema schema)
+    {
+        if (where == null)
+            return null;
+        foreach (var index in schema.IndexesForTable(table))
+        {
+            if (index.UsesCollatedOrder)
+                return QueryPlanningHelpers.CollectExactKeyTerms(where);
+        }
+        return null;
+    }
 
     private static string? IncrementString(string s)
     {
@@ -83,7 +95,7 @@ internal static partial class PhysicalSelectCompiler
     internal static bool IsBinaryColumnReference(Expr expr)
         => expr.Kind == ExprKind.Column &&
            !string.IsNullOrEmpty(expr.Name) &&
-           IndexInfo.IsBinaryCollation(expr.Collation);
+           expr.Collation == null;
 
     internal static bool TryUseIndexForSingleColumnOrder(
         IndexInfo index,
@@ -168,7 +180,8 @@ internal static partial class PhysicalSelectCompiler
         orderedValues = null;
         if (withTies || distinct || orderBy == null || inValues == null || inValues.Count == 0)
             return false;
-        if (index.Columns.Count == 0 || (index.Descending.Count > 0 && index.Descending[0]))
+        if (index.Columns.Count == 0 || (index.Descending.Count > 0 && index.Descending[0]) ||
+            index.KeyCollation(0) != null)
             return false;
         if (orderBy.Count is < 1 or > 2)
             return false;
@@ -222,9 +235,13 @@ internal static partial class PhysicalSelectCompiler
             bool yNum = y.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float;
             if (xNum && yNum)
             {
-                double xd = x.Kind == ExprKind.Lit_Int ? x.IntVal : x.FloatVal;
-                double yd = y.Kind == ExprKind.Lit_Int ? y.IntVal : y.FloatVal;
-                return xd.CompareTo(yd);
+                if (x.Kind == ExprKind.Lit_Int && y.Kind == ExprKind.Lit_Int)
+                    return x.IntVal.CompareTo(y.IntVal);
+                if (x.Kind == ExprKind.Lit_Int)
+                    return Execution.VdbeMem.CompareIntegerToReal(x.IntVal, y.FloatVal);
+                if (y.Kind == ExprKind.Lit_Int)
+                    return -Execution.VdbeMem.CompareIntegerToReal(y.IntVal, x.FloatVal);
+                return x.FloatVal.CompareTo(y.FloatVal);
             }
 
             if (x.Kind == ExprKind.Lit_String && y.Kind == ExprKind.Lit_String)

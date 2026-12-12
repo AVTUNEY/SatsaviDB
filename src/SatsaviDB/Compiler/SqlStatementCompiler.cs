@@ -83,9 +83,7 @@ internal static class SqlStatementCompiler
             case VacuumStmt { IntoFile: not null }:
                 throw new SatsaviException("VACUUM INTO is not supported");
             case VacuumStmt:
-                b.AddOp0(Opcode.Vacuum);
-                b.AddOp0(Opcode.Halt);
-                b.SetNumCols(0);
+                MetadataCompiler.CompileVacuum(b, schema);
                 break;
             case AnalyzeStmt ana:
                 MetadataCompiler.Compile(ana, b, schema);
@@ -102,7 +100,8 @@ internal static class SqlStatementCompiler
         }
 
         vdbe.ChangesSchema = stmt is CreateTableStmt or DropTableStmt or CreateIndexStmt or DropIndexStmt or
-            AlterTableStmt or CreateTriggerStmt or DropTriggerStmt or CreateVirtualTableStmt;
+            AlterTableStmt or CreateTriggerStmt or DropTriggerStmt or CreateVirtualTableStmt or
+            ReindexStmt or VacuumStmt;
         ReserveVariables(vdbe, stmt.VariableCount);
         b.FinalizeProgram();
         return new SatsaviStatement(vdbe);

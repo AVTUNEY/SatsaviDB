@@ -78,22 +78,23 @@ internal static class SchemaObjectFactory
         return table;
     }
 
-    internal static List<IndexInfo> CreateAutoIndexes(CreateTableStmt ct, TableInfo table, bool requireColumns)
+    internal static List<IndexInfo> CreateAutoIndexes(
+        CreateTableStmt ct, TableInfo table, bool requireColumns, IndexKeyOrder keyOrder)
     {
         var indexes = new List<IndexInfo>();
         if (NeedsPrimaryKeyIndex(table) && PrimaryKeyColumnNames(ct) is { Count: > 0 } primaryKey)
-            AddAutoIndex(indexes, ct.Table, table, primaryKey, requireColumns, isPrimaryKey: true);
+            AddAutoIndex(indexes, ct.Table, table, primaryKey, requireColumns, isPrimaryKey: true, keyOrder);
 
         foreach (var definition in ct.Columns)
         {
             if (definition.Unique && !definition.PrimaryKey)
-                AddAutoIndex(indexes, ct.Table, table, new[] { definition.Name }, requireColumns, isPrimaryKey: false);
+                AddAutoIndex(indexes, ct.Table, table, new[] { definition.Name }, requireColumns, isPrimaryKey: false, keyOrder);
         }
 
         foreach (var constraint in ct.Constraints)
         {
             if (constraint.Type == TableConstraint.Kind.Unique && constraint.Columns.Count > 0)
-                AddAutoIndex(indexes, ct.Table, table, constraint.Columns, requireColumns, isPrimaryKey: false);
+                AddAutoIndex(indexes, ct.Table, table, constraint.Columns, requireColumns, isPrimaryKey: false, keyOrder);
         }
 
         return indexes;
@@ -136,7 +137,8 @@ internal static class SchemaObjectFactory
         TableInfo table,
         IReadOnlyList<string> columns,
         bool requireColumns,
-        bool isPrimaryKey)
+        bool isPrimaryKey,
+        IndexKeyOrder keyOrder)
     {
         foreach (string column in columns)
         {
@@ -147,7 +149,7 @@ internal static class SchemaObjectFactory
             return;
         }
 
-        var index = CreateAutoIndex(tableName, table, columns);
+        var index = CreateAutoIndex(tableName, table, columns, keyOrder);
         index.IsPrimaryKey = isPrimaryKey;
         if (!indexes.Exists(existing => string.Equals(existing.Name, index.Name, StringComparison.OrdinalIgnoreCase)))
             indexes.Add(index);
@@ -284,7 +286,8 @@ internal static class SchemaObjectFactory
         return table;
     }
 
-    private static IndexInfo CreateAutoIndex(string tableName, TableInfo table, IReadOnlyList<string> columns)
+    private static IndexInfo CreateAutoIndex(
+        string tableName, TableInfo table, IReadOnlyList<string> columns, IndexKeyOrder keyOrder)
     {
         var index = new IndexInfo
         {
@@ -293,6 +296,7 @@ internal static class SchemaObjectFactory
             IsAutoIndex = true,
         };
         index.AssignName(table.Schema, $"satsavi_autoindex_{tableName}_{string.Join("_", columns)}");
+        index.UseKeyOrder(keyOrder);
         foreach (string column in columns)
             index.TryAddIndexedColumn(table, AutoIndexColumn(column));
 

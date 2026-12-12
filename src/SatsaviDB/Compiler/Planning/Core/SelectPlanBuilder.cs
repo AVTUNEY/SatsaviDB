@@ -319,7 +319,7 @@ internal static class SelectPlanBuilder
         bool caseSensitiveLike)
     {
         var terms = QueryPlanningHelpers.CollectWhereTerms(where);
-        return AccessPathPlanner.Plan(terms, alias, table, schema, caseSensitiveLike);
+        return PhysicalSelectCompiler.SelectQueryPlan(terms, alias, table, schema, caseSensitiveLike, where);
     }
 
     private static PhysicalPlanNode CreateScanNode(TableInfo table, string alias, QueryPlan accessPath)
@@ -394,6 +394,7 @@ internal static class SelectPlanBuilder
 
             foreach (var index in schema.IndexesForTable(innerTable))
             {
+                if (index.HasCollatedKeyColumns) continue;
                 if (index.Columns.Count > 0 &&
                     string.Equals(index.Columns[0], innerColumnName, StringComparison.OrdinalIgnoreCase))
                     return PhysicalPlanKind.IndexedJoin;

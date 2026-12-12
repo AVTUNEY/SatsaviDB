@@ -265,7 +265,7 @@ internal static partial class PhysicalSelectCompiler
 
         orderPlanning.SingleTablePlan = logicalExecutionAccessPath
             ?? selectPlan.SingleTableAccessPath
-            ?? SelectQueryPlan(orderPlanning.SingleTableTerms, tAlias ?? tInfo.Name, tInfo, schema, caseSensitiveLike);
+            ?? SelectQueryPlan(orderPlanning.SingleTableTerms, tAlias ?? tInfo.Name, tInfo, schema, caseSensitiveLike, sel.Where);
 
         if (orderPlanning.CanSkipSorter &&
             orderPlanning.SingleTablePlan.Type != QueryPlan.PlanType.FullScan &&

@@ -146,6 +146,7 @@ internal static partial class ExprCompiler
         IndexInfo? matchIdx = null;
         foreach (var idx in ctx.Schema.IndexesForTable(innerTable))
         {
+            if (idx.HasCollatedKeyColumns) continue;
             if (idx.WhereExpr != null) continue;
             if (idx.ColumnIndexes.Count >= 1 && idx.ColumnIndexes[0] == innerCol)
             { matchIdx = idx; break; }
@@ -241,6 +242,7 @@ internal static partial class ExprCompiler
             IndexInfo? matchIdx = null;
             foreach (var idx in ctx.Schema.IndexesForTable(innerTable))
             {
+                if (idx.HasCollatedKeyColumns) continue;
                 if (idx.WhereExpr != null) continue;
                 if (idx.ColumnIndexes.Count >= 1 && idx.ColumnIndexes[0] == innerCol)
                 { matchIdx = idx; break; }
@@ -380,6 +382,7 @@ internal static partial class ExprCompiler
                 IndexInfo? matchIdx = null;
                 foreach (var idx in ctx.Schema.IndexesForTable(innerTable))
                 {
+                    if (idx.HasCollatedKeyColumns) continue;
                     if (idx.WhereExpr != null) continue;
                     if (idx.ColumnIndexes.Count >= 1 && idx.ColumnIndexes[0] == innerCol)
                     {

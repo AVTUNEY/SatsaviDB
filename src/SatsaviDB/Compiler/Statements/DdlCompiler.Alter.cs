@@ -497,10 +497,7 @@ internal static partial class DdlCompiler
 
     internal static void ApplyIndexDefinition(IndexInfo index, CreateIndexStmt definition, TableInfo table)
     {
-        index.Columns.Clear();
-        index.ColumnIndexes.Clear();
-        index.Descending.Clear();
-        index.ColumnExprs.Clear();
+        index.ClearColumns();
         foreach (var column in definition.Columns)
             index.TryAddIndexedColumn(table, column);
 

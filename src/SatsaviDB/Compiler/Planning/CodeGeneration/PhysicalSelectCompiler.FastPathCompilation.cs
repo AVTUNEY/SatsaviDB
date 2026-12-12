@@ -98,6 +98,7 @@ internal static partial class PhysicalSelectCompiler
             IndexInfo? fullIndex = null;
             foreach (var index in schema.IndexesForTable(table))
             {
+                if (index.HasCollatedKeyColumns) continue;
                 if (index.WhereExpr == null)
                 {
                     fullIndex = index;
@@ -502,6 +503,7 @@ internal static partial class PhysicalSelectCompiler
 
         foreach (var idx in schema.IndexesForTable(table))
         {
+            if (idx.HasCollatedKeyColumns) continue;
             if (idx.Columns.Count == 0 || idx.WhereExpr != null)
                 continue;
             if (idx.ColumnExprs.Count > 0 && idx.ColumnExprs[0] != null)
@@ -602,6 +604,7 @@ internal static partial class PhysicalSelectCompiler
         IndexInfo? countIndexInfo = null;
         foreach (var index in schema.IndexesForTable(table))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr == null &&
                 index.Columns.Count == 1 &&
                 (index.ColumnExprs.Count == 0 || index.ColumnExprs[0] == null) &&

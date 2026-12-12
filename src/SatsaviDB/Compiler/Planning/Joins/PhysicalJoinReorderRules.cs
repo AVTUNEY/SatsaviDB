@@ -703,6 +703,7 @@ internal static class PhysicalJoinReorderRules
     {
         foreach (var index in schema.IndexesForTable(table))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr == null &&
                 index.Columns.Count > 0 &&
                 string.Equals(index.Columns[0], columnName, StringComparison.OrdinalIgnoreCase))

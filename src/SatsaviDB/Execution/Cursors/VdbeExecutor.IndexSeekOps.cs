@@ -30,7 +30,7 @@ internal sealed partial class VdbeExecutor
             _frame.SearchKeyBuffer[0] = key;
             int position = cursor.IndexData.FindFirstGE(_frame.SearchKeyBuffer, 1);
             if (position < cursor.IndexData.Entries.Count &&
-                IndexInfo.CompareKeys(cursor.IndexData.Entries[position].Keys,
+                cursor.IndexData.CompareKeys(cursor.IndexData.Entries[position].Keys,
                     _frame.SearchKeyBuffer, 1) == 0)
             {
                 cursor.IndexReadIdx = position;
@@ -172,7 +172,7 @@ internal sealed partial class VdbeExecutor
                     !cur.NullRow &&
                     cur.IndexReadIdx >= 0 &&
                     cur.IndexReadIdx < cur.IndexData.Entries.Count &&
-                    IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3]) == 0)
+                    cur.IndexData.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3]) == 0)
                 {
                 }
                 else
@@ -350,8 +350,8 @@ internal sealed partial class VdbeExecutor
             else
             {
                 int cmp = nCols == 1
-                    ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                    : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
+                    ? cur.IndexData.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
+                    : cur.IndexData.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
                 if (cmp > 0)
                 {
                     return true;
@@ -394,8 +394,8 @@ internal sealed partial class VdbeExecutor
 
             int nCols = op.P4.I;
             int cmp = nCols == 1
-                ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
+                ? cur.IndexData.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
+                : cur.IndexData.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
             if (cmp >= 0)
             {
                 return true;
@@ -437,8 +437,8 @@ internal sealed partial class VdbeExecutor
 
             int nCols = op.P4.I;
             int cmp = nCols == 1
-                ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
+                ? cur.IndexData.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
+                : cur.IndexData.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
             if (cmp < 0)
             {
                 return true;
@@ -480,8 +480,8 @@ internal sealed partial class VdbeExecutor
 
             int nCols = op.P4.I;
             int cmp = nCols == 1
-                ? IndexInfo.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
-                : IndexInfo.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
+                ? cur.IndexData.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3])
+                : cur.IndexData.CompareKeys(cur.IndexData.Entries[cur.IndexReadIdx].Keys, aMem, op.P3, nCols);
             if (cmp <= 0)
             {
                 return true;
@@ -605,7 +605,7 @@ internal sealed partial class VdbeExecutor
             if (chkPos < cur.IndexData.Entries.Count)
             {
                 var existing = cur.IndexData.Entries[chkPos];
-                if (IndexInfo.CompareKeys(existing.Keys, keys, nCols) == 0)
+                if (cur.IndexData.CompareKeys(existing.Keys, keys, nCols) == 0)
                 {
                     if ((op.P5 & VdbeOpFlags.IdxConflictStoresRowid) != 0)
                         aMem[op.P3 + nCols].SetInt64(existing.Rowid);

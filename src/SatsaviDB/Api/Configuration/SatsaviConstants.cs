@@ -258,7 +258,8 @@ internal static class FileFormatVersion
 {
     public const int Baseline = 4;
     public const int TriggersAndVirtualTables = 5;
-    public const int Current = TriggersAndVirtualTables;
+    public const int CollatedIndexOrder = 7;
+    public const int Current = CollatedIndexOrder;
 }
 
 internal static class PageType

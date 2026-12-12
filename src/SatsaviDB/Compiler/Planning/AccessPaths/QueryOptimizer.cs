@@ -1419,6 +1419,7 @@ internal static class QueryOptimizer
             var index = indexes[i];
             if (index.Unique && index.Columns.Count == 1 &&
                 IndexUsability.IsFullColumnIndex(index) &&
+                !index.HasCollatedKeyColumns &&
                 string.Equals(index.Columns[0], column.Name, StringComparison.OrdinalIgnoreCase))
                 return true;
         }

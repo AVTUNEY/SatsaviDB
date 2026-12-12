@@ -38,20 +38,20 @@ internal static partial class PhysicalSelectCompiler
         }
 
         var distinctColNames = new List<string>(nCols);
+        var distinctCollations = new List<string?>(nCols);
         foreach (var rc in resultExprs)
         {
-            if (rc.Expression?.Kind != ExprKind.Column || rc.Expression.Name == null)
-                return false;
-            if (!IndexInfo.IsBinaryCollation(ExprCompiler.GetOrderByCollation(rc.Expression, ctx)))
+            if (rc.Expression?.Kind != ExprKind.Column || rc.Expression.Name == null || rc.Expression.Collation != null)
                 return false;
 
             distinctColNames.Add(rc.Expression.Name);
+            distinctCollations.Add(IndexInfo.CanonicalCollation(ExprCompiler.GetOrderByCollation(rc.Expression, ctx)));
         }
 
         if (distinctColNames.Count == 0)
             return false;
 
-        IndexInfo? distinctIdx = FindDistinctCoveringIndex(schema, tInfo, distinctColNames, hasOrderBy);
+        IndexInfo? distinctIdx = FindDistinctCoveringIndex(schema, tInfo, distinctColNames, distinctCollations, hasOrderBy);
         if (distinctIdx == null)
             return false;
 
@@ -93,6 +93,7 @@ internal static partial class PhysicalSelectCompiler
         DatabaseSchema schema,
         TableInfo table,
         List<string> distinctColNames,
+        List<string?> distinctCollations,
         bool hasOrderBy)
     {
         foreach (var idx in schema.IndexesForTable(table))
@@ -103,7 +104,8 @@ internal static partial class PhysicalSelectCompiler
             bool colsMatch = true;
             for (int k = 0; k < distinctColNames.Count; k++)
             {
-                if (!string.Equals(idx.Columns[k], distinctColNames[k], StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(idx.Columns[k], distinctColNames[k], StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(idx.KeyCollation(k), distinctCollations[k], StringComparison.Ordinal))
                 {
                     colsMatch = false;
                     break;

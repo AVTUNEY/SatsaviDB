@@ -23,6 +23,7 @@ internal static partial class PhysicalPlanCompiler
 
             foreach (var candidate in schema.IndexesForTable(table))
             {
+                if (candidate.HasCollatedKeyColumns) continue;
                 if (accessPath.IndexName != null &&
                     string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))
                 {
@@ -64,6 +65,7 @@ internal static partial class PhysicalPlanCompiler
 
             foreach (var candidate in schema.IndexesForTable(table))
             {
+                if (candidate.HasCollatedKeyColumns) continue;
                 if (accessPath.IndexName != null &&
                     string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))
                 {

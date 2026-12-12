@@ -161,6 +161,61 @@ internal static class PersistentIndexStore
         return ResultCode.OK;
     }
 
+    internal static ResultCode FindOutOfOrderEntry(BTree tree, IndexInfo index, out long entryNumber)
+    {
+        entryNumber = -1;
+        if (index.RootPage <= 0)
+            return ResultCode.OK;
+
+        var rc = tree.OpenCursor(out var cursor, (uint)index.RootPage, wrFlag: false, keyInfo: CreateKeyInfo(index));
+        if (rc != ResultCode.OK || cursor == null)
+            return rc;
+
+        byte[] previous = Array.Empty<byte>();
+        byte[] current = Array.Empty<byte>();
+        int previousLength = -1;
+        try
+        {
+            rc = cursor.First(out int empty);
+            if (rc != ResultCode.OK || empty != 0)
+                return rc;
+
+            for (long number = 0; !cursor.Eof(); number++)
+            {
+                uint size = cursor.PayloadSize();
+                if (size == 0 || size > int.MaxValue)
+                    return ResultCode.Corrupt;
+                if (current.Length < size)
+                {
+                    ArrayPool<byte>.Shared.Return(current);
+                    current = ArrayPool<byte>.Shared.Rent((int)size);
+                }
+                rc = cursor.Payload(0, size, current);
+                if (rc != ResultCode.OK)
+                    return rc;
+                if (previousLength >= 0 &&
+                    CompareRecords(previous.AsSpan(0, previousLength), current.AsSpan(0, (int)size), index) >= 0)
+                {
+                    entryNumber = number;
+                    return ResultCode.OK;
+                }
+
+                (previous, current) = (current, previous);
+                previousLength = (int)size;
+                rc = cursor.Next(0);
+                if (rc != ResultCode.OK)
+                    return rc;
+            }
+            return ResultCode.OK;
+        }
+        finally
+        {
+            cursor.Close();
+            ArrayPool<byte>.Shared.Return(previous);
+            ArrayPool<byte>.Shared.Return(current);
+        }
+    }
+
     internal static ResultCode ReadCurrent(BtCursor cursor, IndexInfo index, out IndexEntry entry,
         Mem[]? reusableKeys = null)
     {
@@ -241,7 +296,7 @@ internal static class PersistentIndexStore
                 {
                     if (!TryDecodeField(record, types[i], ref dataOffset, out Mem current))
                         return ResultCode.Corrupt;
-                    comparison = IndexInfo.CompareMemVal(in current, in registers[keyBase + i]);
+                    comparison = index.CompareKeyField(in current, in registers[keyBase + i], i);
                     if (comparison == 0) continue;
                     if (i < index.Descending.Count && index.Descending[i])
                         comparison = -comparison;
@@ -378,8 +433,8 @@ internal static class PersistentIndexStore
                             return ResultCode.Corrupt;
                         if (comparison == 0)
                         {
-                            comparison = IndexInfo.CompareMemVal(
-                                in current, in registers[keyBase + i]);
+                            comparison = index.CompareKeyField(
+                                in current, in registers[keyBase + i], i);
                             if (comparison != 0 &&
                                 i < index.Descending.Count && index.Descending[i])
                                 comparison = -comparison;
@@ -490,7 +545,7 @@ internal static class PersistentIndexStore
         int count = Math.Min(keyCount, Math.Min(current.Length, search.Length - keyBase));
         for (int i = 0; i < count; i++)
         {
-            int comparison = IndexInfo.CompareMemVal(in current[i], in search[keyBase + i]);
+            int comparison = index.CompareKeyField(in current[i], in search[keyBase + i], i);
             if (comparison == 0) continue;
             return i < index.Descending.Count && index.Descending[i] ? -comparison : comparison;
         }
@@ -731,7 +786,7 @@ internal static class PersistentIndexStore
             int comparison;
             try
             {
-                comparison = IndexInfo.CompareMemVal(in leftValue, in rightValue);
+                comparison = index.CompareKeyField(in leftValue, in rightValue, comparedFields);
             }
             finally
             {

@@ -236,6 +236,7 @@ internal static partial class PhysicalPlanCompiler
         {
             foreach (var index in schema.IndexesForTable(table))
             {
+                if (index.HasCollatedKeyColumns) continue;
                 if (index.WhereExpr == null)
                     return index;
             }

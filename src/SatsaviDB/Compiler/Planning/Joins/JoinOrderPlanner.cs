@@ -493,6 +493,7 @@ internal static class JoinOrderPlanner
 
         foreach (var index in schema.IndexesForTable(innerTable))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.WhereExpr != null || index.Columns.Count == 0)
                 continue;
 
@@ -574,6 +575,7 @@ internal static class JoinOrderPlanner
 
         foreach (var index in schema.IndexesForTable(innerTable))
             if (index.WhereExpr == null &&
+                !index.HasCollatedKeyColumns &&
                 index.Columns.Count > 0 &&
                 string.Equals(index.Columns[0], column.Name, StringComparison.OrdinalIgnoreCase))
                 return true;

@@ -76,7 +76,7 @@ internal static class MetadataCompiler
             schema.AddTable(content);
     }
 
-    private static void EmitIndexRebuild(TableInfo table, IndexInfo idx, VdbeBuilder b, DatabaseSchema schema)
+    internal static void EmitIndexRebuild(TableInfo table, IndexInfo idx, VdbeBuilder b, DatabaseSchema schema)
     {
         if (idx.RootPage <= 0)
             return;
@@ -126,6 +126,11 @@ internal static class MetadataCompiler
     internal static void Compile(ReindexStmt rei, VdbeBuilder b, DatabaseSchema schema)
     {
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
+        if (rei.Target == null)
+        {
+            foreach (string schemaName in IndexedSchemasPendingUpgrade(schema))
+                IndexKeyOrderUpgrade.Emit(b, schema, schemaName);
+        }
 
         var targets = new List<(TableInfo table, IndexInfo idx)>();
         if (rei.Target != null)
@@ -158,6 +163,31 @@ internal static class MetadataCompiler
 
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
+    }
+
+    internal static void CompileVacuum(VdbeBuilder b, DatabaseSchema schema)
+    {
+        b.AddOp0(Opcode.Vacuum);
+        if (IndexKeyOrderUpgrade.IsPending(schema, "main") && IndexKeyOrderUpgrade.HasIndexes(schema, "main"))
+        {
+            b.AddOp3(Opcode.Transaction, 0, 1, 0);
+            IndexKeyOrderUpgrade.Emit(b, schema, "main");
+        }
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(0);
+    }
+
+    private static List<string> IndexedSchemasPendingUpgrade(DatabaseSchema schema)
+    {
+        var names = new List<string>();
+        if (IndexKeyOrderUpgrade.IsPending(schema, "main") && IndexKeyOrderUpgrade.HasIndexes(schema, "main"))
+            names.Add("main");
+        foreach (string name in schema.AttachedSchemaNames)
+        {
+            if (IndexKeyOrderUpgrade.IsPending(schema, name) && IndexKeyOrderUpgrade.HasIndexes(schema, name))
+                names.Add(name);
+        }
+        return names;
     }
 
     internal static TableInfo MakeStubTable(string name)

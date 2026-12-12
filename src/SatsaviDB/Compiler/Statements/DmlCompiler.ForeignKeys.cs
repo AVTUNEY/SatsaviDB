@@ -310,6 +310,7 @@ internal static partial class DmlCompiler
 
         foreach (var index in schema.IndexesForTable(parent))
         {
+            if (index.HasCollatedKeyColumns) continue;
             if (index.Unique && index.WhereExpr == null && SameColumns(index.ColumnIndexes, columns) &&
                 !index.ColumnExprs.Exists(expression => expression != null))
                 return new ParentKey { Parent = parent, Columns = columns, Kind = ParentLookupKind.Index, Index = index };

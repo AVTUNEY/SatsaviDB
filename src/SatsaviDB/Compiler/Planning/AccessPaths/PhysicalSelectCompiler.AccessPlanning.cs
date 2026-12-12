@@ -170,6 +170,7 @@ internal static partial class PhysicalSelectCompiler
     {
         foreach (var candidate in schema.IndexesForTable(table))
         {
+            if (candidate.HasCollatedKeyColumns) continue;
             if (string.Equals(candidate.Name, plan.IndexName, StringComparison.OrdinalIgnoreCase))
                 continue;
             if (candidate.WhereExpr != null)
