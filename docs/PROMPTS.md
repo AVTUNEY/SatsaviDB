@@ -50,18 +50,10 @@ Revert if the intended metric does not improve meaningfully. Record before/after
 Never change durability mode, sync frequency, locking or format.
 ```
 
-## P4 — Migrate comments out of an area (PLAN W2.2)
+## P4 — Comments (done)
 
-```
-Read CLAUDE.md "No comments in code" and docs/modules/<area>.
-Scope: <FOLDER, e.g. src/SatsaviDB/Storage/Wal>. List every comment with scripts/check-comments.sh --all | grep <folder>.
-
-1. For each comment that carries information (reasoning, invariant, ordering, ownership, SQLite reference),
-   add it to the right doc: docs/modules/<area> (invariants/state), docs/adr/ (design), or
-   docs/sqlite-compatibility.md. Rename or extract methods where a name can carry the meaning instead.
-2. Delete the comments, including /// XML docs. Behavior must not change: no code edits beyond renames/extractions.
-3. Build, full suite, scripts/check-doc-sizes.sh. Show the before/after comment count for the folder.
-```
+The codebase has no comments (`scripts/check-comments.sh --all`, CI job `source-hygiene`). Reasoning
+belongs in `docs/modules/<area>` and `docs/adr/`; the public contract in `docs/public-api/`.
 
 ## P5 — Document or refresh a module
 
