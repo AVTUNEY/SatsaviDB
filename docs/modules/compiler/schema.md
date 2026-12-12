@@ -135,9 +135,12 @@ schema refresh in `tests/SatsaviDB.Tests/Concurrency/`.
 
 ## Known issues and risks
 
-- `FindTable(name, schema)` returns the main table first whenever one with
-  that bare name exists, even when `schema` names an attached database
-  (`_tables.TryGetValue(name)` runs before the qualified lookup).
+- `FindTable(name, schema)` looks only in the named schema (`main`, null or
+  empty mean main; any other name looks up the `schema.name` key), so
+  `aux.x` and `temp.x` no longer resolve to `main.x`
+  (`AttachedSchemaNameResolutionTests`). Unqualified names search main only;
+  SQLite also searches temp and attached databases
+  ([ADR-0017](../../adr/0017-temp-schema-design.md)).
 - `RemoveTable(name, schema)` and `TriggerExists`/`DropTrigger` ignore the
   `schema` argument; index and trigger names are global across attached
   databases.

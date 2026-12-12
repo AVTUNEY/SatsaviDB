@@ -8,6 +8,7 @@ internal sealed partial class VdbeExecutor
     private bool ExecuteCreateBtree(in VdbeOp op, Mem[] registers)
     {
         string? schemaObjectName = op.P4.Z;
+        string schemaOfObject = "main";
         BTree? target = _v.Btree;
 
         if (schemaObjectName != null && _v.Db is SatsaviConnection connection)
@@ -23,6 +24,7 @@ internal sealed partial class VdbeExecutor
                     attachedBtree.BeginTrans(1, out _);
                     target = attachedBtree;
                     schemaObjectName = unqualifiedName;
+                    schemaOfObject = schemaName;
                 }
             }
         }
@@ -51,8 +53,7 @@ internal sealed partial class VdbeExecutor
         }
         else
         {
-            var table = schemaConnection.Schema.FindTable(schemaObjectName) ??
-                        schemaConnection.Schema.FindTable(op.P4.Z ?? schemaObjectName);
+            var table = schemaConnection.Schema.FindTable(schemaObjectName, schemaOfObject);
             if (table != null)
                 table.RootPage = (int)rootPage;
         }
@@ -130,7 +131,6 @@ internal sealed partial class VdbeExecutor
                     }
                     catch
                     {
-                        // Preserve integrity-check behavior: skip a table when its probe cannot execute.
                     }
                 }
             }
@@ -168,11 +168,9 @@ internal sealed partial class VdbeExecutor
 
     private static void ExecuteLoadAnalysis(in VdbeOp op)
     {
-        // Statistics are loaded by the connection/compiler path; the opcode is currently a marker.
     }
 
     private static void ExecuteParseSchema(in VdbeOp op)
     {
-        // Schema parsing is completed by DDL execution; the opcode is currently a marker.
     }
 }

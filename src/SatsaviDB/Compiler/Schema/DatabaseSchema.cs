@@ -24,11 +24,13 @@ internal class DatabaseSchema
 
     public TableInfo? FindTable(string name, string schema = "main")
     {
-        if (_tables.TryGetValue(name, out var t)) return t;
-        if (!string.Equals(schema, "main", StringComparison.OrdinalIgnoreCase))
-            if (_tables.TryGetValue($"{schema}.{name}", out var t2)) return t2;
-        return null;
+        if (IsMainSchema(schema))
+            return _tables.TryGetValue(name, out var table) ? table : null;
+        return _tables.TryGetValue($"{schema}.{name}", out var attached) ? attached : null;
     }
+
+    private static bool IsMainSchema(string? schema)
+        => string.IsNullOrEmpty(schema) || string.Equals(schema, "main", StringComparison.OrdinalIgnoreCase);
 
     public TableInfo? FindTableInSchema(string name, string schemaName)
     {
