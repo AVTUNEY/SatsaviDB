@@ -133,6 +133,17 @@ public sealed class RandomNameResolutionRegressionTests
             "SELECT x.s, count(*) FROM c x JOIN c y ON y.a = x.a GROUP BY x.s ORDER BY 1");
 
     [Fact]
+    public void RowsReadFromTheRowidCache_GiveTheirOwnValues()
+        => SqliteScriptDifferential.AssertSameTranscript(
+            "CREATE TABLE one(id INTEGER)", "INSERT INTO one VALUES (80)", "CREATE TABLE m(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, s TEXT, r REAL)",
+            "INSERT INTO m VALUES (1, 8, 3, '27', 1.5), (2, NULL, 11, NULL, 2.5), (3, 28, 40, 'A', 3.5)", "CREATE TABLE j(id INTEGER PRIMARY KEY, s TEXT, mid)",
+            "INSERT INTO j VALUES (11, 'A', 3), (12, 'A', 1), (13, 'A', 3), (14, '27', 1), (15, 'A', 3), (16, 'x', 2), (17, 'A', 3)",
+            "SELECT id FROM m WHERE EXISTS (SELECT 1 FROM j JOIN m y ON y.s = j.s LEFT JOIN one ON one.id = y.b WHERE y.a = m.a AND y.s LIKE 'a%')",
+            "SELECT j.id, y.a, y.b, y.s, y.r, y.s LIKE 'a%', y.s LIKE '2%' FROM j JOIN m y ON y.id = j.mid ORDER BY j.id",
+            "SELECT sum(y.a * y.b), sum(y.a + y.b), max(y.s), avg(y.r) FROM j JOIN m y ON y.id = j.mid",
+            "SELECT j.s, sum(y.b), sum(y.a * y.b), count(y.s) FROM j JOIN m y ON y.id = j.mid GROUP BY j.s ORDER BY 1");
+
+    [Fact]
     public void NamesThatCannotBeResolved_AreReported()
         => Same(
             "SELECT x.* FROM c", "SELECT rowid FROM c, d", "SELECT x.a FROM c x, d x", "SELECT rowid FROM (SELECT a FROM d)",

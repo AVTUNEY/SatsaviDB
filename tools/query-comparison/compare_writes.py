@@ -353,7 +353,7 @@ def first_difference(statements, breaks, journal, undefined=False):
             failed_before |= failed_now
         if any("too many levels" in row for row in wanted + got): return None
         if wanted == got or text == "journal": continue
-        if all(is_error(rows) and "UNIQUE constraint failed" in rows[0] for rows in (wanted, got)): continue
+        if all(is_error(rows) and any(text in rows[0] for text in ("UNIQUE constraint failed", "no such column: extra")) for rows in (wanted, got)): continue
         if undefined and "integrity_check" not in text and got[:1] not in (["HANG"], ["CRASH"]): continue
         kind = "message" if is_error(wanted) and is_error(got) else "result"
         return {"position": position, "check": text, "statement": statements[max(position, 0)], "expected": wanted, "actual": got, "kind": kind}

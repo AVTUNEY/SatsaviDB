@@ -282,7 +282,7 @@ internal sealed partial class VdbeExecutor
             bool read;
             bool isNull;
             long value;
-            if (cur.PBtCursor.TryGetLocalPayload(out var payload))
+            if (TryGetCurrentPayload(cur, out var payload))
             {
                 read = TryReadTwoInt64ColumnsLocalNoCache(
                     payload,
@@ -349,7 +349,7 @@ internal sealed partial class VdbeExecutor
             bool read;
             bool isNull;
             long value;
-            if (cur.PBtCursor.TryGetLocalPayload(out var payload))
+            if (TryGetCurrentPayload(cur, out var payload))
             {
                 read = TryReadTwoInt64ColumnsLocalNoCache(
                     payload,
