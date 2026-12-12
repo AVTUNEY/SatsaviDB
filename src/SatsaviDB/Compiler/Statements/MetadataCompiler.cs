@@ -214,6 +214,14 @@ internal static class MetadataCompiler
             return ti;
         }
 
+        if (columnNames is { Count: > 0 } && HasStarColumn(branch))
+        {
+            List<string> declared = DerivedTableColumns.UniqueNames(columnNames);
+            for (int idx = 0; idx < declared.Count; idx++)
+                ti.Columns.Add(new ColumnInfo { Name = declared[idx], Index = idx });
+            return ti;
+        }
+
         var names = new List<string>(branch.Columns.Count);
         for (int idx = 0; idx < branch.Columns.Count; idx++)
         {
@@ -229,6 +237,9 @@ internal static class MetadataCompiler
             ti.Columns.Add(new ColumnInfo { Name = names[idx], Index = idx, ResultAffinity = ResultColumnAffinity(subSel, idx, schema) });
         return ti;
     }
+
+    private static bool HasStarColumn(Select select)
+        => select.Columns.Exists(static column => column.IsStar || column.Expression?.Kind == ExprKind.Star);
 
     internal static void ApplyResultAffinities(TableInfo table, Select body, DatabaseSchema schema)
     {

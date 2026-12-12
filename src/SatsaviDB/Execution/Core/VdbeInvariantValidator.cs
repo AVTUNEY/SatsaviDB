@@ -120,7 +120,6 @@ internal static class VdbeInvariantValidator
             case Opcode.IdxLT:
             case Opcode.IndexColumnStringNe:
             case Opcode.EphHas:
-            case Opcode.EphSeekFrom:
             case Opcode.RowSetRead:
             case Opcode.RowidListRead:
             case Opcode.RowSetTest:
@@ -155,6 +154,9 @@ internal static class VdbeInvariantValidator
             case Opcode.Gt:
             case Opcode.Ge:
                 CheckTarget(op.P2, pc, "P2", nOp, programName);
+                break;
+            case Opcode.EphSeekFrom:
+                CheckTarget(op.P3, pc, "P3", nOp, programName);
                 break;
             case Opcode.Jump:
                 CheckTarget(op.P1, pc, "P1", nOp, programName);
@@ -267,6 +269,7 @@ internal static class VdbeInvariantValidator
                 CheckRegRange(op.P2, Math.Max(op.P3, 1), pc, "P2", nMem, programName);
                 break;
             case Opcode.NewRowid:
+            case Opcode.EphSeekFrom:
                 CheckReg(op.P2, pc, "P2", nMem, programName);
                 break;
             case Opcode.FtsScan:
@@ -300,7 +303,6 @@ internal static class VdbeInvariantValidator
             case Opcode.IdxConflict:
             case Opcode.EphHas:
             case Opcode.EphAdd:
-            case Opcode.EphSeekFrom:
             case Opcode.IntSetTest:
             case Opcode.RowSetTest:
             case Opcode.Filter:

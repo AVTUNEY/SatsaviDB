@@ -448,6 +448,54 @@ internal static partial class PhysicalSelectCompiler
             ctx.CtePrefix = "WITH " + string.Join(", ", prefixParts) + " ";
     }
 
+    private static bool CanScanRecursiveSeedDirectly(Select seed, CompileContext ctx, DatabaseSchema schema)
+    {
+        if (seed.Prior != null || seed.Distinct || seed.GroupBy != null || seed.Having != null ||
+            seed.OrderBy != null || seed.Limit != null)
+            return false;
+        foreach (ResultColumn column in seed.Columns)
+        {
+            if (SqlCompilerUtilities.ContainsAggCall(column.Expression) || HasWindowFunc(column.Expression))
+                return false;
+        }
+
+        foreach (FromItem item in seed.From)
+        {
+            if (item.TableName == null || item.JoinOn != null || ctx.CteDefs.ContainsKey(item.TableName) ||
+                schema.FindTable(item.TableName, item.SchemaName ?? "main") is not { RootPage: > 0, IsView: false })
+                return false;
+        }
+
+        return true;
+    }
+
+    private static void EmitRecursiveSeedQuery(
+        CteDefinition cte,
+        Select seed,
+        Expr? rowLimit,
+        int cteCursor,
+        int rowCountReg,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        string seedSql = StatementSerializer.SelectToSql(seed);
+        if (rowLimit != null)
+            seedSql = $"SELECT * FROM ({seedSql}) LIMIT {StatementSerializer.ExprToSql(rowLimit)}";
+
+        var earlier = new List<string>();
+        foreach (CteDefinition definition in ctx.VisibleCtes ?? [])
+        {
+            if (ReferenceEquals(definition, cte))
+                break;
+            earlier.Add(StatementSerializer.CteToSql(definition));
+        }
+
+        if (earlier.Count > 0)
+            seedSql = "WITH " + string.Join(", ", earlier) + " " + seedSql;
+        b.AddOp4Str(Opcode.SubQueryEval, cteCursor, 0, 0, seedSql);
+        b.AddOp2(Opcode.EphCount, cteCursor, rowCountReg);
+    }
+
     private static void CompileRecursiveCte(
         CteDefinition cte,
         VdbeBuilder b,
@@ -466,11 +514,12 @@ internal static partial class PhysicalSelectCompiler
 
         var cteTi = new TableInfo { Name = cte.Name, Schema = "main" };
         var seedCtx = new CompileContext { Builder = b, Schema = schema };
+        bool scansSeedDirectly = CanScanRecursiveSeedDirectly(seedSel, ctx, schema);
 
         var seedOpens = new List<(int cursor, int rootPage, TableInfo table)>();
         foreach (var fi in seedSel.From)
         {
-            if (fi.TableName == null) continue;
+            if (!scansSeedDirectly || fi.TableName == null) continue;
             var srcTbl = schema.FindTable(fi.TableName, fi.SchemaName ?? "main");
             int srcCur = cursorCount++;
             b.AllocCursor(srcCur + 1);
@@ -482,9 +531,15 @@ internal static partial class PhysicalSelectCompiler
         foreach (var (c, rp, openTable) in seedOpens)
             SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, c, rp, openTable);
 
-        var seedCols = ExpandResultColumns(seedSel.Columns, seedCtx);
+        var seedCols = scansSeedDirectly ? ExpandResultColumns(seedSel.Columns, seedCtx) : new List<ResultColumn>();
+        if (!scansSeedDirectly)
+        {
+            cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, seedSel, cte.ColumnNames, schema, ctx.VisibleCtes);
+            nCteCols = cteTi.Columns.Count;
+        }
+
         if (nCteCols == 0) nCteCols = seedCols.Count;
-        for (int i = 0; i < nCteCols; i++)
+        for (int i = cteTi.Columns.Count; i < nCteCols; i++)
             cteTi.Columns.Add(new ColumnInfo
             {
                 Name = (cte.ColumnNames != null && i < cte.ColumnNames.Count)
@@ -506,6 +561,8 @@ internal static partial class PhysicalSelectCompiler
             EmitRecursiveCounterInteger(b, rowLimitReg, rowLimit.IntVal);
         }
         int loopEnd = b.MakeLabel();
+        if (!scansSeedDirectly)
+            EmitRecursiveSeedQuery(cte, seedSel, recSel.Limit, cteCursor, cteRowidReg, ctx, b);
 
         var seedEndLabels = new List<int>();
         var seedLoopTops = new List<int>();
@@ -518,7 +575,9 @@ internal static partial class PhysicalSelectCompiler
         }
 
         int seedSkipL = b.MakeLabel();
-        if (seedSel.Where != null)
+        if (!scansSeedDirectly)
+            b.AddOp2(Opcode.Goto, 0, seedSkipL);
+        else if (seedSel.Where != null)
         {
             int wcReg = seedCtx.AllocTemp();
             ExprCompiler.Compile(seedSel.Where, wcReg, seedCtx);

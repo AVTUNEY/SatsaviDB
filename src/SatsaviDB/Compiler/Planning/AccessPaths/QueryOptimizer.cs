@@ -294,7 +294,8 @@ internal static class QueryOptimizer
                 }
             }
 
-            if (refCount != 1 || !CanInlineCteBody(cte.Body) || ReferencedOutsideTopLevelFrom(select, cte.Name))
+            if (refCount != 1 || !CanInlineCteBody(cte.Body) || RenamesStarColumns(cte) ||
+                ReferencedOutsideTopLevelFrom(select, cte.Name))
             {
                 remaining.Add(cte);
                 continue;
@@ -511,6 +512,10 @@ internal static class QueryOptimizer
             return true;
         return false;
     }
+
+    private static bool RenamesStarColumns(CteDefinition cte)
+        => cte.ColumnNames is { Count: > 0 } &&
+           cte.Body.Columns.Exists(static column => column.IsStar || column.Expression?.Kind == ExprKind.Star);
 
     private static void ApplyCteColumnAliases(Select body, List<string>? columnNames)
     {
