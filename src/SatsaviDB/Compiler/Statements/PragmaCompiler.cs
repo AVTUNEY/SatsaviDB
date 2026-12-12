@@ -694,13 +694,7 @@ internal static class PragmaCompiler
                     int r = b.AllocReg();
                     if (pr.Value != null)
                     {
-                        int vv = 0;
-                        if (pr.Value is Expr valE)
-                        {
-                            if (valE.Kind == ExprKind.Lit_Int) vv = (int)valE.IntVal;
-                            else if (valE.Kind == ExprKind.Lit_String && valE.StrVal != null)
-                                vv = valE.StrVal == "0" ? 0 : 1;
-                        }
+                        int vv = PragmaBooleanValue(pr.Value as Expr) ? 1 : 0;
                         b.AddOp2(Opcode.Integer, vv, r);
                         b.AddOp4Str(Opcode.SetDbFlag, vv, r, 0, pr.Name);
                         b.AddOp0(Opcode.Halt); b.SetNumCols(0);
@@ -906,7 +900,9 @@ internal static class PragmaCompiler
             return number != 0;
         return text.Equals("on", StringComparison.OrdinalIgnoreCase) ||
                text.Equals("true", StringComparison.OrdinalIgnoreCase) ||
-               text.Equals("yes", StringComparison.OrdinalIgnoreCase);
+               text.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+               text.Equals("full", StringComparison.OrdinalIgnoreCase) ||
+               text.Equals("extra", StringComparison.OrdinalIgnoreCase);
     }
 
     private static void EmitDatabaseListRow(VdbeBuilder b, int register, int sequence, string name, string file)

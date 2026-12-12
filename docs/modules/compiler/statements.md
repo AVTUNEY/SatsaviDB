@@ -148,7 +148,8 @@ Called by `SqlStatementCompiler.Compile`.
   never reopen cursor 0 read-only; they did, and UPDATE/DELETE with such a subquery failed with
   "Delete failed: ReadOnly" or changed nothing (`Sql/SubqueryScopeDifferentialTests.cs`).
 - Triggers fire through `Opcode.VCallStmt` whose P4 is
-  `table \x01 whenSql \x02 bodySql`, built by `TriggerCompiler.EmitTriggers`
+  `schema.trigger \x03 table \x01 whenSql \x02 bodySql` (FK actions omit the
+  first part; P5 flags in [../execution/README.md](../execution/README.md)), built by `TriggerCompiler.EmitTriggers`
   from `StatementSerializer` output; the executor caches one command per
   encoded body (`ExecutionFrame.TriggerCommands`) and, because OLD/NEW values
   are compiled into the body as literals, discards its compiled statement
@@ -256,9 +257,9 @@ All "observed" items were reproduced with the built library.
   start at 150 (`ForeignKeyCursorBase`). Deferred violations are re-checked at COMMIT
   (`SatsaviConnection.ResolveDeferredForeignKeyViolations`, `ForeignKeyViolationQuery`). Known gaps are listed
   in the ADR.
-- PRAGMA gaps: boolean flags treat any string other than `"0"` as on, so
-  `PRAGMA recursive_triggers = false` reads back 1 (observed);
-  `table_info` returns `pk` as 0/1 instead of the key position; `table_xinfo` is identical to `table_info`;
+- Boolean PRAGMA flags parse values like SQLite (`PragmaBooleanValue`: integers, `on`/`yes`/`true`/`full`/`extra`;
+  anything else is off).
+- PRAGMA gaps: `table_info` returns `pk` as 0/1 instead of the key position; `table_xinfo` is identical to `table_info`;
   `temp_store`, `incremental_vacuum`, `data_store_directory` and the
   `analysis_limit`... `wal_hook` group are no-ops.
 - `ANALYZE` ignores its target (`MetadataCompiler.Compile(AnalyzeStmt)`

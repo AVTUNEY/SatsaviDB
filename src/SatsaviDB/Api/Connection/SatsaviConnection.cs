@@ -171,7 +171,7 @@ public sealed partial class SatsaviConnection : IDisposable
     /// <summary>
     /// Gets or sets recursive triggers.
     /// </summary>
-    public bool RecursiveTriggers { get; internal set; } = true;
+    public bool RecursiveTriggers { get; internal set; }
     /// <summary>
     /// Gets or sets writable schema.
     /// </summary>

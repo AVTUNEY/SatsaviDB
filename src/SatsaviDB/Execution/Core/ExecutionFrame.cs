@@ -169,6 +169,7 @@ internal sealed class ExecutionFrame
 internal sealed class TriggerCommandSet : IDisposable
 {
     internal required string TableName { get; init; }
+    internal string ProgramKey { get; init; } = string.Empty;
     internal SatsaviCommand? WhenCommand { get; init; }
     internal SatsaviCommand? BodyCommand { get; init; }
     internal bool ReadsRowValues { get; init; }

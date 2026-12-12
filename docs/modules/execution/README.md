@@ -69,10 +69,21 @@ DML target), so index entries, catalog rows, `satsavi_sequence`, ephemeral rows 
 `TotalChanges` when the program halts: `NChange` on success or OR FAIL, 0 when the statement was rolled back.
 `last_insert_rowid` moves only on an Insert with `VdbeOpFlags.InsertSetsLastRowid` (the INSERT row write in
 `DmlCompiler.InsertRow`, not the upsert update). Triggers and FK actions run as nested statements that publish their
-own counts into `TotalChanges`; `ExecuteTriggerStatement` restores `Changes` and `LastInsertRowid` afterwards, like
-SQLite's frame restore. `SatsaviCommand.ExecuteNonQuery` returns `NChange` (0 for DDL, TCL and PRAGMA).
-Gap: the table row is written before its index entries, so a row that then fails a UNIQUE check has already moved
-`last_insert_rowid` (SQLite checks constraints first). Tests: `Sql/ChangeCounterDifferentialTests.cs`.
+own counts into `TotalChanges`. A trigger program (all body statements of one firing, `VdbeOpFlags.TriggerStatement`
+with `TriggerProgramStart`/`TriggerProgramEnd` on its first and last `VCallStmt`) saves `Changes` and
+`LastInsertRowid` when it starts and restores them when it ends or fails (`BeginTriggerProgram`,
+`EndTriggerProgram`), like SQLite's frame restore, so later body statements see the rowids of earlier ones. FK
+actions (no trigger flag) restore both around each statement. `SatsaviCommand.ExecuteNonQuery` returns `NChange` (0
+for DDL, TCL and PRAGMA). The table row is written before its index entries, so `NoteRowInserted` keeps the previous
+`last_insert_rowid` and `UniqueConstraintFailure` puts it back when that row then fails a UNIQUE index (SQLite checks
+constraints before the write). Tests: `Sql/ChangeCounterDifferentialTests.cs`, `Sql/TriggerProgramDifferentialTests.cs`.
+
+Trigger recursion (`SatsaviConnection.TriggerPrograms.cs`): the connection owns a stack of running trigger programs
+(`schema.name`), empty whenever no trigger runs. With `PRAGMA recursive_triggers` off (the default, as in SQLite) a
+trigger already on the stack is skipped; otherwise a program at depth `SatsaviLimits.MaxTriggerDepth` (1000), or one
+that `RuntimeHelpers.TryEnsureSufficientExecutionStack` rejects, fails with "too many levels of trigger recursion".
+A nested statement failure is captured and rethrown after its `catch` block ends (`ExceptionDispatchInfo`): a
+rethrow inside a catch funclet keeps every deeper frame on the stack, and a 600-level recursion overflowed it.
 5. Return: `SatsaviCommand.ReleaseCompiled` calls `StatementPool.Return`, which calls `PrepareForPoolStorage` and stores the statement in the `[ThreadStatic]` slot or the shared stack.
 
 Full detail, including the field-by-field survival list, is in [statement-lifecycle-and-pooling.md](statement-lifecycle-and-pooling.md).

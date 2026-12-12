@@ -70,7 +70,6 @@ overwritten by the old `SET rowid` bug cannot be recovered.
   the single-table GROUP BY loop); for legacy records they return the stale value until the repair above.
 - REPLACE deletions do not fire DELETE triggers and do not run foreign-key actions for the deleted row (SQLite runs
   the FK actions, and the triggers when `recursive_triggers` is on).
-- Statements in triggers set `last_insert_rowid()` and it is not restored when the trigger ends (SQLite restores it).
 - With BEFORE triggers the unchanged columns of NEW are not reloaded after the trigger (SQLite reloads them).
 
 ## Tests

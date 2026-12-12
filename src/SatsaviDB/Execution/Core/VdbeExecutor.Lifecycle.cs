@@ -46,6 +46,7 @@ internal sealed partial class VdbeExecutor
 
     private void ReleaseExecutionState()
     {
+        _insertedRowSetLastRowid = false;
         if (_aggSlots != null || _aggSlotIndex != null)
             ClearAggState();
         if (_frame.HashTables.Count != 0)

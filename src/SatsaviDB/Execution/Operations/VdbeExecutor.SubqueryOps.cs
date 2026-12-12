@@ -5,21 +5,110 @@ namespace SatsaviDB.Execution;
 
 internal sealed partial class VdbeExecutor
 {
+    private TriggerProgramState _triggerProgram;
+
     private void ExecuteTriggerStatement(in VdbeOp op, Mem[] aMem)
     {
         if (_v.Db is not global::SatsaviDB.SatsaviConnection connection)
             return;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = (op.P5 & VdbeOpFlags.TriggerStatement) != 0
+            ? ExecuteTriggerProgramStatement(in op, aMem, connection)
+            : ExecuteNestedActionStatement(in op, aMem, connection);
+        failure?.Throw();
+    }
+
+    private System.Runtime.ExceptionServices.ExceptionDispatchInfo? ExecuteNestedActionStatement(in VdbeOp op,
+        Mem[] aMem, global::SatsaviDB.SatsaviConnection connection)
+    {
         long lastInsertRowid = connection.LastInsertRowid;
         long changes = connection.Changes;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
         try
         {
             RunTriggerStatement(in op, aMem);
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception);
         }
         finally
         {
             connection.LastInsertRowid = lastInsertRowid;
             connection.Changes = changes;
         }
+
+        return failure;
+    }
+
+    private System.Runtime.ExceptionServices.ExceptionDispatchInfo? ExecuteTriggerProgramStatement(in VdbeOp op,
+        Mem[] aMem, global::SatsaviDB.SatsaviConnection connection)
+    {
+        try
+        {
+            if ((op.P5 & VdbeOpFlags.TriggerProgramStart) != 0)
+                BeginTriggerProgram(connection, GetOrCreateTriggerCommands(connection, op.P4.Z!).ProgramKey);
+            if (!_triggerProgram.Skipped)
+                RunTriggerStatement(in op, aMem);
+        }
+        catch (Exception exception) when (!SatsaviErrorHandling.IsCritical(exception))
+        {
+            EndTriggerProgram(connection);
+            return System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception);
+        }
+        catch
+        {
+            EndTriggerProgram(connection);
+            throw;
+        }
+
+        if ((op.P5 & VdbeOpFlags.TriggerProgramEnd) != 0)
+            EndTriggerProgram(connection);
+        return null;
+    }
+
+    private void BeginTriggerProgram(global::SatsaviDB.SatsaviConnection connection, string programKey)
+    {
+        _triggerProgram = new TriggerProgramState
+        {
+            Active = true,
+            SavedLastInsertRowid = connection.LastInsertRowid,
+            SavedChanges = connection.Changes,
+        };
+        if (!connection.RecursiveTriggers && connection.IsTriggerProgramRunning(programKey))
+        {
+            _triggerProgram.Skipped = true;
+            return;
+        }
+
+        if (connection.TriggerProgramDepth >= global::SatsaviDB.SatsaviLimits.MaxTriggerDepth ||
+            !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            _triggerProgram = default;
+            throw new global::SatsaviDB.SatsaviException("too many levels of trigger recursion", ResultCode.Error);
+        }
+
+        connection.PushTriggerProgram(programKey);
+        _triggerProgram.Pushed = true;
+    }
+
+    private void EndTriggerProgram(global::SatsaviDB.SatsaviConnection connection)
+    {
+        if (!_triggerProgram.Active)
+            return;
+        if (_triggerProgram.Pushed)
+            connection.PopTriggerProgram();
+        connection.LastInsertRowid = _triggerProgram.SavedLastInsertRowid;
+        connection.Changes = _triggerProgram.SavedChanges;
+        _triggerProgram = default;
+    }
+
+    private struct TriggerProgramState
+    {
+        internal bool Active;
+        internal bool Skipped;
+        internal bool Pushed;
+        internal long SavedLastInsertRowid;
+        internal long SavedChanges;
     }
 
     private void RunTriggerStatement(in VdbeOp op, Mem[] aMem)
@@ -137,9 +226,19 @@ internal sealed partial class VdbeExecutor
         if (_frame.TriggerCommands.TryGetValue(encoded, out var cached))
             return cached;
 
-        int sep1 = encoded.IndexOf('\x01');
-        string tableName = sep1 >= 0 ? encoded[..sep1] : string.Empty;
-        string rest = sep1 >= 0 ? encoded[(sep1 + 1)..] : encoded;
+        string programKey = string.Empty;
+        string target = encoded;
+        int programEnd = encoded.IndexOf('\x03');
+        int sep0 = encoded.IndexOf('\x01');
+        if (programEnd >= 0 && (sep0 < 0 || programEnd < sep0))
+        {
+            programKey = encoded[..programEnd];
+            target = encoded[(programEnd + 1)..];
+        }
+
+        int sep1 = target.IndexOf('\x01');
+        string tableName = sep1 >= 0 ? target[..sep1] : string.Empty;
+        string rest = sep1 >= 0 ? target[(sep1 + 1)..] : target;
         int sep2 = rest.IndexOf('\x02');
         string whenSql = sep2 >= 0 ? rest[..sep2] : string.Empty;
         string sql = sep2 >= 0 ? rest[(sep2 + 1)..] : rest;
@@ -165,6 +264,7 @@ internal sealed partial class VdbeExecutor
             var commands = new TriggerCommandSet
             {
                 TableName = tableName,
+                ProgramKey = programKey,
                 WhenCommand = whenCommand,
                 BodyCommand = bodyCommand,
                 ReadsRowValues = ReferencesTriggerRow(whenSql) || ReferencesTriggerRow(sql),
