@@ -320,9 +320,23 @@ internal static class VdbeMem
         bool lInt = (lhs.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
         bool rInt = (rhs.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0;
         if (lInt && rInt) return lhs.I.CompareTo(rhs.I);
-        double ld = lInt ? (double)lhs.I : lhs.R;
-        double rd = rInt ? (double)rhs.I : rhs.R;
-        return ld.CompareTo(rd);
+        if (lInt) return CompareIntegerToReal(lhs.I, rhs.R);
+        if (rInt) return -CompareIntegerToReal(rhs.I, lhs.R);
+        return lhs.R.CompareTo(rhs.R);
+    }
+
+    public static int CompareIntegerToReal(long integer, double real)
+    {
+        if (double.IsNaN(real)) return 1;
+        if (real < -9223372036854775808.0) return 1;
+        if (real >= 9223372036854775808.0) return -1;
+        long truncated = (long)real;
+        if (integer < truncated) return -1;
+        if (integer > truncated) return 1;
+        double asReal = integer;
+        if (real < asReal) return 1;
+        if (real > asReal) return -1;
+        return 0;
     }
 
     public static int CompareText(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, string? collation)

@@ -30,9 +30,25 @@ is called from `PhysicalPlanCompiler.Compile` and `CompileFallback`
   branch only. The general path temporarily nulls them on the rightmost
   `Select` while serializing branches and restores them afterwards
   (the AST is mutated in place during compilation).
-- The column count is taken from the first branch
-  (`branches[0].Sel.Columns.Count`); output column names come from the
-  first branch's aliases or serialized expressions.
+- Every branch must produce as many columns as the one before it
+  (`EnsureSameColumnCounts`, `*` expanded with `DerivedTableColumns`); a
+  mismatch fails at prepare with SQLite's message (`SELECTs to the left and
+  right of UNION ALL do not have the same number of result columns`). Output
+  column names come from the first branch's aliases or serialized
+  expressions.
+- Equal rows with different representations (`12` and `12.0`) keep SQLite's
+  choice. Without ORDER BY SQLite builds an ephemeral index, so the last
+  inserted row wins for UNION and the first branch for INTERSECT/EXCEPT
+  (its last duplicate). With ORDER BY SQLite merges sorted branches, so the
+  first row of a branch wins within it and a later branch replaces an
+  earlier one for UNION. The general path follows both:
+  `VdbeExecutor.AddDistinctCompoundRow` replaces an equal row when its bytes
+  differ (`EphemeralRecordArena.ReplaceRecord`, `EphemeralRowList.ReplaceTracked`),
+  and `SubQueryEval` P2 bit `VdbeExecutor.CompoundKeepsFirstPerBranch`
+  (set when the compound has ORDER BY) limits that to rows of earlier
+  branches, each replaced once. Rows a UNION branch dedups out of the
+  accumulated list move into the new list, which then owns them; the old
+  list is cleared without returning them to the pool.
 - ORDER BY terms are resolved to output column positions with
   `PhysicalSelectCompiler.ResolveCompoundOrderByCol` against the first
   branch.
@@ -53,7 +69,7 @@ is called from `PhysicalPlanCompiler.Compile` and `CompileFallback`
 |---|---|---|
 | `CompoundSelectCompiler` | `Select/CompoundSelectCompiler.cs` | Compound code generation with several fast paths |
 | `SelectCompiler` | `Select/SelectCompilerFacade.cs` | Compatibility facade; forwards to `SqlStatementCompiler.Compile` (used by tests) |
-| `SelectNormalizer` | `Select/SelectQueryNormalizer.cs` | `QueryOptimizer.Optimize` then `PhysicalJoinReorderRules.Apply` (both Planning) |
+| `SelectNormalizer` | `Select/SelectQueryNormalizer.cs` | `QueryOptimizer.Optimize`, `PhysicalJoinReorderRules.Apply`, `ComparisonLiteralAffinity.Apply` (all Planning) |
 | `DerivedTableColumns` | `Select/DerivedTableColumns.cs` | Output column names of a view, derived table or CTE body with `*` / `alias.*` expanded against the schema, visible CTEs, VALUES and table-valued functions; `null` when a source is unknown |
 | `WindowDictionaryPool`, `WindowSpecDictionary` | `Select/WindowDictionaryPool.cs` | Pooled `Dictionary<string, WindowSpec>` for named windows |
 
@@ -109,9 +125,8 @@ issue). Tested by `tests/SatsaviDB.Tests/Execution/WindowDictionaryPoolTests.cs`
 
 All "observed" items were reproduced with the built library.
 
-- Column-count mismatch between branches is not detected; the first
-  branch's count wins. Observed: `SELECT a FROM t UNION SELECT a, b FROM t`
-  returns 4 rows and does not de-duplicate (SQLite: error).
+- Without ORDER BY, rows come out in insertion order; SQLite returns them
+  in its ephemeral index order (sorted). No order is promised either way.
 - The general path round-trips branches through SQL text and re-prepares
   them at run time; correlated references from a branch to an outer query
   cannot be resolved there.

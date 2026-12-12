@@ -28,6 +28,11 @@ Only `Dyn` grants write access. `Mem.PrepareOwnedBuffer` is the single path that
   never converted. `ApplyStorageAffinity` (column writes, `Opcode.Affinity` with P3 = 1, ADD COLUMN defaults)
   additionally stores REAL-affinity integers as REAL, where SQLite keeps them as integers and applies
   `RealAffinity` on read; the visible value is the same.
+- An INTEGER and a REAL compare exactly (`VdbeMem.CompareIntegerToReal`, SQLite's `sqlite3IntFloatCompare`), not as
+  two doubles: `9223372036854775807 < 9.2233720368547758e18` and `9007199254740993 > 9007199254740992.0`. `Compare`,
+  `CompareNumbers`, `BuiltinFunctions.MemCompare` (min/max, DISTINCT aggregates), the `TableAgg`/`GroupAgg` min/max
+  steps and `TopKHeap` use it. Persistent index order does not (indexes.md). IN-set keys (`MemToString`) key an
+  integral REAL as the equal integer.
 - `VdbeMem.CompareWithAffinity` (comparison opcodes with a P5 affinity) converts struct copies, never the
   registers: `TryNumericView` builds a fresh numeric `Mem` from numeric text, TEXT affinity formats the number
   into a stack buffer and compares bytes (`CompareText`, which also serves `Compare` for every collation).

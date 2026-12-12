@@ -184,14 +184,13 @@ from SQLite.
   `TryCompileSimpleTableAggregates`) decline columns with a missing-field
   default (`HasMissingFieldDefault`). `PatchRecord` (single-column UPDATE)
   fails on a short record.
-- `t2.rowid` in a join reads the first table's rowid (`ExprKind.Rowid` uses
-  `ctx.Tables[0]`). Observed `SELECT c.rowid, p.rowid FROM c JOIN p ...`
-  returns 10,10.
 - Scope order: inlined subqueries push their table with
   `PushInlineScope`; `ResolveColumn`/`ResolveColumnFull` search those
   entries innermost first, then the remaining tables in FROM order, so the
   inner scope wins (`EXISTS (SELECT 1 FROM t WHERE t.id > 5)` over `t`).
-  `ExprKind.Rowid` still uses `ctx.Tables[0]`.
+  Bare `rowid` (`ExprKind.Rowid`) and `t.rowid` / `oid` / `_rowid_` that
+  name no real column resolve their cursor the same way
+  (`CompileContext.TryResolveRowidCursor`).
 - `TryCompileScalarLookupInline` ignores LIMIT/OFFSET/ORDER BY/DISTINCT of
   the subquery (observed `LIMIT 0` still returns a value).
 - `x IN (SELECT ...)`, GROUP BY, `count(DISTINCT x)`, `min`/`max` and hash

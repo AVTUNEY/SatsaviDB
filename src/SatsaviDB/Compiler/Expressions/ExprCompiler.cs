@@ -48,6 +48,27 @@ internal partial class CompileContext
 
     public int InlineScopeDepth;
 
+    public static bool IsRowidName(string? name)
+        => string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(name, "oid", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(name, "_rowid_", StringComparison.OrdinalIgnoreCase);
+
+    public bool TryResolveRowidCursor(string? tbl, out int cursor)
+    {
+        for (int n = 0; n < Tables.Count; n++)
+        {
+            var (alias, table, candidate) = Tables[ScopeOrderIndex(n)];
+            if (tbl != null &&
+                !(alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase)) &&
+                !string.Equals(table.Name, tbl, StringComparison.OrdinalIgnoreCase))
+                continue;
+            cursor = candidate;
+            return true;
+        }
+        cursor = 0;
+        return false;
+    }
+
     private int ScopeOrderIndex(int n)
     {
         int depth = Math.Min(InlineScopeDepth, Tables.Count);
@@ -283,7 +304,12 @@ internal static partial class ExprCompiler
                         }
                     }
                     var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
-                    if (TryCompileColumnReadOverride(ctx, cursor, col, targetReg))
+                    if (colInfo == null && CompileContext.IsRowidName(expr.Name) &&
+                        ctx.TryResolveRowidCursor(expr.TableName, out int rowidCursor))
+                    {
+                        b.AddOp2(Opcode.Rowid, rowidCursor, targetReg);
+                    }
+                    else if (TryCompileColumnReadOverride(ctx, cursor, col, targetReg))
                     {
                     }
                     else if (colInfo?.IsGenerated == true && !colInfo.IsStored && colInfo.GeneratedExpr != null)
@@ -303,7 +329,7 @@ internal static partial class ExprCompiler
 
             case ExprKind.Rowid:
                 {
-                    int cursor = ctx.Tables.Count > 0 ? ctx.Tables[0].Cursor : 0;
+                    ctx.TryResolveRowidCursor(expr.TableName, out int cursor);
                     b.AddOp2(Opcode.Rowid, cursor, targetReg);
                     break;
                 }

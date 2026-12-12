@@ -549,8 +549,8 @@ internal sealed partial class VdbeExecutor
                 return true;
             }
 
-            double best = agg.Bool0 ? agg.Double0 : agg.Long0;
-            if ((isMax && arg.R > best) || (!isMax && arg.R < best))
+            int cmp = agg.Bool0 ? arg.R.CompareTo(agg.Double0) : -VdbeMem.CompareIntegerToReal(agg.Long0, arg.R);
+            if ((isMax && cmp > 0) || (!isMax && cmp < 0))
             {
                 agg.Bool0 = true;
                 agg.Double0 = arg.R;
@@ -568,8 +568,8 @@ internal sealed partial class VdbeExecutor
                 return true;
             }
 
-            double best = agg.Bool0 ? agg.Double0 : agg.Long0;
-            if ((isMax && arg.I > best) || (!isMax && arg.I < best))
+            int cmp = agg.Bool0 ? VdbeMem.CompareIntegerToReal(arg.I, agg.Double0) : arg.I.CompareTo(agg.Long0);
+            if ((isMax && cmp > 0) || (!isMax && cmp < 0))
             {
                 agg.Bool0 = false;
                 agg.Long0 = arg.I;

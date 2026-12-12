@@ -538,7 +538,7 @@ internal static class QueryOptimizer
             return select;
         if (sub.CompoundOp != CompoundOp.None || sub.Prior != null)
             return select;
-        if (AggregatesOrWindows(select) && ReshapesRows(sub))
+        if (AggregatesOrWindows(select) && (ReshapesRows(sub) || sub.OrderBy != null))
             return select;
 
         var outputMap = BuildDerivedOutputMap(sub);

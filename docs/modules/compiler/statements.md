@@ -222,8 +222,8 @@ All "observed" items were reproduced with the built library.
   register-form `IdxInsert` that CREATE INDEX uses (column defaults,
   expression columns and partial predicates included). In-memory
   autoindexes (no root page) are skipped; `REINDEX collation-name` is a
-  no-op. The `Clear` adds the removed entries to the statement's change
-  count.
+  no-op. `Clear` counts the removed entries as changes only when its P3 is
+  not 0 (SQLite's rule), and REINDEX emits P3 = 0.
 - `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).

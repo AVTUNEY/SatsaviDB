@@ -450,6 +450,12 @@ internal static partial class ExprCompiler
         }
 
         var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
+        if (colInfo == null && CompileContext.IsRowidName(expr.Name) &&
+            ctx.TryResolveRowidCursor(expr.TableName, out int rowidCursor))
+        {
+            ctx.Builder.AddOp2(Opcode.Rowid, rowidCursor, targetReg);
+            return;
+        }
         if (columnRegs != null && columnRegs.TryGetValue((cursor, col), out int cachedReg))
         {
             ctx.Builder.AddOp2(Opcode.SCopy, cachedReg, targetReg);
