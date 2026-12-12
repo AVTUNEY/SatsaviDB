@@ -33,8 +33,8 @@ cross-connection refresh), `PersistentIndexStore` and the executor
   the last two take a table key), so a lookup can never mix `main.x` and `aux.x`.
 - Schemas other than `main` must be registered (`RegisterSchema(name, file)` by
   `SatsaviConnection.AttachDatabase` and `CreateTempDatabase`; `UnregisterSchema` drops every object of the
-  schema). `temp` is registered on first use through `EnsureTempSchema` (a per-connection callback,
-  `TempSchemaProvider`). `CanonicalSchema` throws "unknown database X" for
+  schema). `temp` is registered on first use through `EnsureTempSchema`, which calls the static
+  `DatabaseSchema.TempSchemaFactory` with the schema's `TempSchemaOwner` (its connection). `CanonicalSchema` throws "unknown database X" for
   an unregistered name; DDL compilers call it before emitting anything.
 - Views and triggers resolve unqualified names inside their own schema (main included), as SQLite fixes
   them: `SchemaQualifier.Qualify` sets the schema on every unqualified table reference of a view body
@@ -87,10 +87,20 @@ cross-connection refresh), `PersistentIndexStore` and the executor
   the object's catalog row (`null` for autoindexes and R-tree tables).
   `CatalogName` is set when the catalog `name` differs from the parsed name
   (case); catalog row updates and deletes match on `CatalogWriter.NameOf`.
-- UNIQUE column and table constraints are in-memory `IndexInfo`s with
-  `IsAutoIndex = true` and `RootPage = 0`. They are not stored; `LoadSchema`
-  recreates them from the table definition and rebuilds their entries with a
-  table scan. They cannot be dropped with DROP INDEX.
+- UNIQUE column and table constraints, and every PRIMARY KEY that is not the
+  rowid alias (`SchemaObjectFactory.NeedsPrimaryKeyIndex`: TEXT, composite,
+  table-constraint and WITHOUT ROWID keys), are in-memory `IndexInfo`s with
+  `IsAutoIndex = true` and `RootPage = 0` (`CreateAutoIndexes`; the key index
+  comes first, has `IsPrimaryKey = true` so a duplicate fails with code 1555, and
+  an identical UNIQUE constraint is folded into it). They are not stored;
+  `LoadSchema` recreates them from the table definition and rebuilds their
+  entries with a table scan (`LoadTableRow` skips the simple-table fast path
+  for such tables). They cannot be dropped with DROP INDEX. Files written by
+  builds that had no key index may hold duplicate keys: they open unchanged and
+  `PRAGMA integrity_check` reports `non-unique entry in index <name>`.
+- The rowid alias is `SchemaObjectFactory.RowidAliasColumn`: the first column
+  flagged PRIMARY KEY when its type starts with `INT`, for rowid and WITHOUT
+  ROWID tables alike (ADR-0022 explains why `INT` stays an alias).
 
 ## Key types
 
@@ -133,7 +143,9 @@ cross-connection refresh), `PersistentIndexStore` and the executor
 
 ## Process-wide state
 
-None static. All state hangs off the connection's `DatabaseSchema`.
+`DatabaseSchema.TempSchemaFactory`: one stateless static delegate (set once by the `SatsaviConnection`
+constructor to `CreateTempDatabaseFor`); it holds no data and acts only on the owner passed to it.
+Everything else hangs off the connection's `DatabaseSchema`.
 Cross-connection effects come only through the database file (schema
 cookie). Within one connection, `TriggerNewRow`/`TriggerOldRow`/
 `TriggerTableInfo` are ambient mutable state on the schema object; nested
@@ -171,6 +183,10 @@ schema refresh in `tests/SatsaviDB.Tests/Concurrency/`.
   `PRAGMA index_list` and catalog queries differ from SQLite for UNIQUE tables in every schema.
 - `AddTrigger` does not check for duplicates; `TriggerCompiler` and
   `LoadSchema` reject a duplicate name before calling it.
-- Opening a file rescans every table that has a UNIQUE constraint to rebuild
-  its autoindex, and a cross-connection schema reload repeats that scan.
+- Opening a file rescans every table that has a UNIQUE constraint or a
+  non-alias PRIMARY KEY to rebuild its autoindex, and a cross-connection schema
+  reload repeats that scan; the whole key set is held in memory.
+- WITHOUT ROWID tables are stored as rowid tables: the key is enforced by the
+  autoindex and rows get ordinary rowids, so `SELECT *` without ORDER BY returns
+  insertion order, not key order.
 - `RTreeIndex.QueryRange` is a linear scan over a dictionary.

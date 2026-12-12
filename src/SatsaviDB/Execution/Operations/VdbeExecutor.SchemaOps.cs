@@ -97,57 +97,8 @@ internal sealed partial class VdbeExecutor
         {
             var schema = connection.Schema;
             var errors = new StringBuilder(512);
-            foreach (var table in schema.AllTables())
-            {
-                if (!SatsaviDB.Compiler.DatabaseSchema.IsMainSchema(table.Schema))
-                    continue;
-                for (int foreignKeyIndex = 0; foreignKeyIndex < table.ForeignKeys.Count; foreignKeyIndex++)
-                {
-                    var foreignKey = table.ForeignKeys[foreignKeyIndex];
-                    var parentTable = schema.FindTable(foreignKey.ParentTable);
-                    string parentPrimaryKey;
-                    if (foreignKey.ParentColName != null)
-                    {
-                        parentPrimaryKey = foreignKey.ParentColName;
-                    }
-                    else if (parentTable != null)
-                    {
-                        var primaryKeyColumn = parentTable.PkColumnIndex >= 0
-                            ? parentTable.Columns[parentTable.PkColumnIndex]
-                            : parentTable.Columns.Count > 0
-                                ? parentTable.Columns[0]
-                                : null;
-                        parentPrimaryKey = primaryKeyColumn?.Name ?? "rowid";
-                    }
-                    else
-                    {
-                        parentPrimaryKey = "rowid";
-                    }
-
-                    string childColumn = table.Columns.Count > foreignKey.LocalColIndex
-                        ? table.Columns[foreignKey.LocalColIndex].Name
-                        : "rowid";
-                    string sql =
-                        $"SELECT 1 FROM main.\"{table.Name}\" AS child WHERE child.\"{childColumn}\" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM main.\"{foreignKey.ParentTable}\" AS parent WHERE parent.\"{parentPrimaryKey}\" = child.\"{childColumn}\") LIMIT 1";
-                    try
-                    {
-                        using var check = connection.Prepare(sql);
-                        check.Vdbe.NoAutoCommit = true;
-                        if (check.Step() == StepResult.Row)
-                        {
-                            if (errors.Length > 0)
-                                errors.Append('\n');
-                            errors.Append(
-                                $"FOREIGN KEY constraint violation in table \"{table.Name}\" referencing \"{foreignKey.ParentTable}\"");
-                        }
-                    }
-                    catch
-                    {
-                    }
-                }
-            }
-
             connection.AppendIndexIntegrityErrors(errors);
+            AppendUniqueIndexErrors(schema, errors);
             connection.AppendBTreeIntegrityErrors(errors);
             if (errors.Length > 0)
                 result = errors.ToString();
@@ -155,6 +106,18 @@ internal sealed partial class VdbeExecutor
 
         byte[] bytes = Encoding.UTF8.GetBytes(result);
         registers[op.P2].SetString(bytes, bytes.Length);
+    }
+
+    private static void AppendUniqueIndexErrors(SatsaviDB.Compiler.DatabaseSchema schema, StringBuilder errors)
+    {
+        foreach (var index in schema.IndexesInSchema("main"))
+        {
+            if (!index.Unique || !index.StorageCurrent || !index.HasDuplicateKey())
+                continue;
+            if (errors.Length > 0)
+                errors.Append('\n');
+            errors.Append("non-unique entry in index ").Append(SatsaviDB.Compiler.CatalogWriter.NameOf(index));
+        }
     }
 
     private void ExecuteDropTable(in VdbeOp op)

@@ -193,15 +193,5 @@ internal static partial class DmlCompiler
         => PhysicalSelectCompiler.IsIntegerPrimaryKey(col);
 
     private static int RowidAliasColumn(TableInfo table)
-    {
-        if (table.WithoutRowid)
-            return -1;
-        for (int i = 0; i < table.Columns.Count; i++)
-        {
-            if (table.Columns[i].PrimaryKey)
-                return IsIntegerPrimaryKey(table.Columns[i]) ? i : -1;
-        }
-
-        return -1;
-    }
+        => SchemaObjectFactory.RowidAliasColumn(table);
 }

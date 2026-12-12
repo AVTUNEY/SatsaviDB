@@ -23,9 +23,11 @@ internal sealed partial class VdbeExecutor
             return true;
 
         btree.ClearTable((uint)op.P1, out long deletedCount);
+        if (op.P3 == 0)
+            return true;
+        _v.NChange += deletedCount;
         if (op.P3 > 0)
             registers[op.P3].SetInt64(IntVal(registers[op.P3]) + deletedCount);
-        _v.NChange += deletedCount;
         return true;
     }
 

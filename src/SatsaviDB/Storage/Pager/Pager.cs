@@ -1088,8 +1088,9 @@ internal sealed partial class Pager : IDisposable
         if (_wal == null || !_wal.TryGetIncrementalChangedPages(out var pages))
             return false;
 
-        foreach (uint pgno in pages)
+        for (int i = 0; i < pages.Count; i++)
         {
+            uint pgno = pages[i];
             if (pgno == 1) continue;
             var page = _pcache.Fetch(pgno, create: false);
             if (page == null) continue;
@@ -1099,8 +1100,9 @@ internal sealed partial class Pager : IDisposable
         }
 
         _contentVersion++;
-        foreach (uint pgno in pages)
+        for (int i = 0; i < pages.Count; i++)
         {
+            uint pgno = pages[i];
             if (pgno == 1)
             {
                 pageOneChanged = true;
@@ -1616,7 +1618,7 @@ internal sealed partial class Pager : IDisposable
         if (_memDb || _fd == null) return ResultCode.OK;
         if (_eLock >= type) return ResultCode.OK;
 
-        var started = _busyTimeoutMs > 0 ? Stopwatch.StartNew() : null;
+        long started = _busyTimeoutMs > 0 ? Stopwatch.GetTimestamp() : 0;
         int attempt = 0;
         while (true)
         {
@@ -1636,17 +1638,21 @@ internal sealed partial class Pager : IDisposable
             }
             else
             {
-                if (started == null || started.ElapsedMilliseconds >= _busyTimeoutMs)
+                long waited = started == 0 ? 0 : LockWaitMilliseconds(started);
+                if (started == 0 || waited >= _busyTimeoutMs)
                 {
-                    if (started != null)
-                        Interlocked.Add(ref _lockWaitMilliseconds, started.ElapsedMilliseconds);
+                    if (started != 0)
+                        Interlocked.Add(ref _lockWaitMilliseconds, waited);
                     return rc;
                 }
-                int remaining = _busyTimeoutMs - (int)started.ElapsedMilliseconds;
+                int remaining = _busyTimeoutMs - (int)waited;
                 Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
             }
         }
     }
+
+    private static long LockWaitMilliseconds(long startedTimestamp)
+        => (long)Stopwatch.GetElapsedTime(startedTimestamp).TotalMilliseconds;
 
     private void UnlockDb(LockType type)
     {

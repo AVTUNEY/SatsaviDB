@@ -73,7 +73,9 @@ public sealed partial class SatsaviConnection
         var rows = new List<CatalogRow>();
         using var cmd = new SatsaviCommand { Connection = this, BypassOperationLease = true };
         cmd.CommandText = DatabaseSchema.IsMainSchema(schemaName)
-            ? "SELECT type, name, tbl_name, rootpage, sql FROM main.satsavi_master"
+            ? _attachedDatabases.Count == 0
+                ? "SELECT type, name, tbl_name, rootpage, sql FROM satsavi_master"
+                : "SELECT type, name, tbl_name, rootpage, sql FROM main.satsavi_master"
             : $"SELECT type, name, tbl_name, rootpage, sql FROM {QuoteIdentifier(schemaName)}.satsavi_master";
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
@@ -114,7 +116,8 @@ public sealed partial class SatsaviConnection
             throw new SatsaviException(
                 $"Malformed schema row for table '{row.Name}': invalid root page {row.RootPage}.", ResultCode.Corrupt);
 
-        if (!TryParseSimpleCreateTable(row.Sql, row.Name, row.RootPage, ref schemaStrings, out TableInfo? table))
+        if (!TryParseSimpleCreateTable(row.Sql, row.Name, row.RootPage, ref schemaStrings, out TableInfo? table) ||
+            SchemaObjectFactory.NeedsPrimaryKeyIndex(table!))
             table = ParseCreateTable(row.Sql, row.Name, row.RootPage, schemaName, autoIndexes);
         if (table == null)
             throw new SatsaviException($"Malformed schema row for table '{row.Name}'.", ResultCode.Corrupt);
@@ -339,11 +342,5 @@ public sealed partial class SatsaviConnection
     }
 
     internal void MarkFtsIndexesStale()
-    {
-        foreach (var table in Schema.AllTables())
-        {
-            if (table.IsFts5)
-                table.FtsIndexStale = true;
-        }
-    }
+        => Schema.MarkFtsTablesStale();
 }

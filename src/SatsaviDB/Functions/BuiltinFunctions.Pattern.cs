@@ -18,10 +18,18 @@ internal static partial class BuiltinFunctions
 {
     [ThreadStatic] private static StringBuilder? _ftsSnippetSb;
 
+    private static bool IsBlobValue(in Mem value)
+        => (value.Flags & (MemFlags.Blob | MemFlags.Null)) == MemFlags.Blob;
+
     private static void GlobFunc(SatsaviContext ctx, Mem[] args)
     {
         var pa = args[0];
         var sa = args[1];
+        if (IsBlobValue(pa) || IsBlobValue(sa))
+        {
+            ctx.SetInt64(0);
+            return;
+        }
         if (IsNull(pa) || IsNull(sa))
         {
             ctx.SetNull();
@@ -61,10 +69,37 @@ internal static partial class BuiltinFunctions
     private static bool GlobMatchImpl(string pattern, string text)
         => GlobMatchCore(pattern.AsSpan(), text.AsSpan());
 
+    private static bool IsSingleCharacter(Mem value)
+    {
+        if ((value.Flags & (MemFlags.Str | MemFlags.Blob)) == 0 || value.Z == null)
+            return (Str(value) ?? string.Empty).Length == 1;
+
+        int characters = 0;
+        foreach (byte unit in value.Z.AsSpan(0, value.N))
+        {
+            if (unit == 0)
+                break;
+            if ((unit & 0xC0) != 0x80)
+                characters++;
+        }
+
+        return characters == 1;
+    }
+
     private static void LikeFunc(SatsaviContext ctx, Mem[] args)
     {
         var pa = args[0];
         var sa = args[1];
+        if (IsBlobValue(pa) || IsBlobValue(sa))
+        {
+            ctx.SetInt64(0);
+            return;
+        }
+        if (ctx.ArgCount >= 3 && !IsNull(args[2]) && !IsSingleCharacter(args[2]))
+        {
+            ctx.SetError("ESCAPE expression must be a single character");
+            return;
+        }
         if (IsNull(pa) || IsNull(sa) || (ctx.ArgCount >= 3 && IsNull(args[2])))
         {
             ctx.SetNull();

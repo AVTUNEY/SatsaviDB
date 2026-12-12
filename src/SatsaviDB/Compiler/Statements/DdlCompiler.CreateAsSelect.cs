@@ -43,6 +43,7 @@ internal static partial class DdlCompiler
         for (int i = 0; i < columnCount; i++)
             b.AddOp3(Opcode.Column, rowsCursor, i, valuesReg + i);
         b.AddOp3(Opcode.NewRowid, targetCursor, rowidReg, 0);
+        ExprCompiler.EmitStorageAffinity(b, table, valuesReg, columnCount);
         b.AddOp3(Opcode.MakeRecord, valuesReg, columnCount, recordReg);
         b.AddOp3(Opcode.Insert, targetCursor, recordReg, rowidReg);
         b.AddOp2(Opcode.Next, rowsCursor, loopTop);

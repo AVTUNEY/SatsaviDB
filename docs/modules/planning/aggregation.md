@@ -25,7 +25,7 @@
 ### Tier 1 (single base table, in order inside `TryCompile`)
 1. Grouped: GROUP BY present, no HAVING, no DISTINCT, no LIMIT/OFFSET, physical root `Project <- [Sort] <- Aggregate <- table`. Emits a full table scan with WHERE filter, `GroupAggStep` per row, and a sorter if ORDER BY maps to result columns.
 2. `count(*)` with no WHERE/ORDER/LIMIT: `Count` opcode on the table or the first non-partial index.
-3. Table aggregate with no WHERE: one `TableAgg` opcode.
+3. Table aggregate with no WHERE: one `TableAgg` opcode. `TableAgg` reads raw records, so a column with a missing-field default (added by `ALTER TABLE ADD COLUMN ... DEFAULT`) disables it.
 4. Filtered scalar aggregate (WHERE, no ORDER/LIMIT): optionally swap to a covering index; for `count(*)` try `TryEmitIndexedCountStar` (table-scan `TableAgg` with an int64 count spec, or `IndexCountRange` over an index seek/range); otherwise `FilteredAggregateEmitter.Emit` per access kind. The int64 count spec is only built for a column that can hold nothing but integers and NULL (rowid alias, or INTEGER/INT in a STRICT table; `ColumnHoldsOnlyIntegers`): when the runtime meets any other value it falls back to an unfiltered `TableAgg`, which counted every row.
 
 ### Tier 2 (`CompilePhysicalAggregateSelect`)
@@ -41,7 +41,17 @@ The earlier tier-2 fast-path chain also handles `TryCompileSimpleCountStar`, `Tr
 
 ## Invariants
 
-- `TryEmitIndexedCountStar` requires `RemainingTerms.Count == 0` before using `IndexCountRange`, i.e. it trusts the index bounds to be the whole WHERE. Other `FilteredAggregateEmitter` paths evaluate the full `select.Where` per row (`EmitWherePredicate`).
+- `TryEmitIndexedCountStar` uses `IndexCountRange` only when every WHERE conjunct is a term of the access path (`WhereFullyCoveredByAccessPath`; `RemainingTerms` lists only sargable terms, so an expression conjunct such as `amount * 1 < 30` used to be dropped). The only remaining terms it accepts are both range bounds given as parameters (`OnlyParameterRangeBoundsRemain`, the `category = ?1 AND amount >= ?2 AND amount < ?3` shape): it then applies the indexed columns' comparison affinity to the seek and stop keys (`Opcode.Affinity`) and exits with count 0 when a bound is NULL, and it declines unless every key column has numeric affinity, so the result matches the per-row comparison of the general path. Other `FilteredAggregateEmitter` paths evaluate the full `select.Where` per row (`EmitWherePredicate`).
+- Collation (W5.31): GROUP BY keys group by their collation (explicit COLLATE, else the column's;
+  `GroupKeyCollations`). A collated key disables the tier-1 grouped matcher (`AggregatePlanner.HasCollatedExpression`),
+  streaming, hash and join-hash grouping; the sorter-based path sorts with the collations (`SorterOpen` P4.P) and
+  detects group changes with `NeNull` carrying the collation (`EmitGroupKeyChangeJump`). The output key is the
+  group's first row (`EmitGroupedSorterDrainLoop` copies the key only when a group starts), like SQLite.
+  `min`/`max` and `count`/`sum`/`total`/`avg(DISTINCT ...)` over a NOCASE or RTRIM argument run as
+  `min__nocase`, `__count_distinct__rtrim`, ... (`AggregateCollationSuffix`, `AggregateFunctions.RegisterCollatedVariants`),
+  which compare with `VdbeMem.Compare` and hash folded text; tier 1 rejects such queries (`HasCollatedAggregate`)
+  and `TryCompileSimpleTableAggregates` declines them. Aggregate ORDER BY terms (including ordinals and aliases)
+  sort with the result expression's collation (`OrderByTermCollation`).
 - A GROUP BY with no aggregates reaches this area only when some group key is not projected; otherwise `QueryOptimizer.NormalizeGroupByWithoutAggregates` turns it into DISTINCT first ([access-paths.md](access-paths.md)).
 - Group boundaries in the sorter-based and streaming emitters (`EmitGroupedSorterDrainLoop`, `StreamingAggregateCompilation`) compare keys with `NeNull`, so NULL keys form their own group and NULL to non-NULL is a change.
 - OFFSET in `EmitHavingAndResult` (`ResultEmission.cs`) skips only the current group's row; LIMIT exhaustion jumps to the caller's end label.
@@ -63,6 +73,6 @@ None in this folder. Runtime aggregate state is pooled in Execution (`AggSlotPoo
 ## Known issues and risks
 
 All reproduced with the Release build.
-- **Collation.** On a `COLLATE NOCASE` column with 'Abc','abc','ABD', `SELECT name FROM t GROUP BY name ORDER BY 1` returns four groups with and without an index (SQLite merges 'Abc'/'abc'), which is wider than planning. An index on `name` no longer changes the result: indexes on non-BINARY columns are never used for order ([access-paths.md](access-paths.md)).
+- **Bare columns next to min/max.** SQLite fills bare columns (and a collated group key) from the row that produced `min()`/`max()`; this engine takes the group key from the group's first row.
 - **Filtered aggregates re-check WHERE.** `FilteredAggregateEmitter.EmitWherePredicate` evaluates the whole `select.Where` per row, which is why `sum(id) WHERE n < 20` is correct while the `IndexCountRange` count above is not.
 - **Tier-1 grouped emitter ignores LIMIT only by guard.** `TryMatchGroupedAggregate` rejects LIMIT/OFFSET/HAVING/DISTINCT, and `EmitGroupedAggregate` has no code for them; loosening the matcher without adding emission would silently drop those clauses.

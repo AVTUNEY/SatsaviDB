@@ -25,19 +25,30 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   behave as the SELECT does on its own) and loops over the rows. Parameters inside the SELECT are copied into
   the nested statement (see `docs/modules/execution/opcodes.md`).
 - Row order: load values; DEFAULT for every column that is not a target (an explicit NULL stays NULL);
-  stored generated columns; STRICT checks; rowid; NOT NULL and CHECK; foreign-key insert check; rowid conflict;
+  stored generated columns; column affinity; STRICT checks; rowid; NOT NULL and CHECK; foreign-key insert check; rowid conflict;
   unique-index conflicts; BEFORE triggers; `Insert`; index inserts; RETURNING; AFTER triggers.
+- Column affinity (`ExprCompiler.EmitStorageAffinity`, `Opcode.Affinity` with P3 = 1) converts every value
+  before constraints, triggers, the record and the index keys see it, with SQLite's rules
+  (`VdbeMem.ApplyStorageAffinity`): TEXT stringifies numbers, NUMERIC/INTEGER turn well-formed numeric text
+  into INTEGER (or REAL when not integral or out of range) and integral REALs into INTEGER, REAL stores every
+  number as REAL, BLOB (no declared type) keeps the value. STRICT tables convert the same way (`ANY` keeps the
+  value) and then `TypeCheck` rejects what is still the wrong type with SQLite's message
+  (`cannot store TEXT value in INT column t.c`). UPSERT DO UPDATE, every UPDATE body, the single-column
+  `PatchRecord` UPDATE (`EmitColumnStorageAffinity`) and CREATE TABLE AS SELECT apply it too. Rows already
+  stored are never rewritten.
 - Index entries are written and probed only through `EmitIndexEntryWrite`, `EmitIndexKeyFromRow` and
   `EmitSkipUnlessRowInIndex` (statements.md), so partial and expression indexes behave the same on every source.
-- Rowid: the explicit rowid target, else the INTEGER PRIMARY KEY column (`RowidAliasColumn`: declared
-  `PRIMARY KEY` on a column whose type starts with `INT`, not WITHOUT ROWID), else `NewRowid`. A NULL source
+- Rowid: the explicit rowid target, else the INTEGER PRIMARY KEY column (`SchemaObjectFactory.RowidAliasColumn`:
+  declared `PRIMARY KEY` on a column whose type starts with `INT`), else `NewRowid`. A NULL source
   allocates `NewRowid` (so NULL or an omitted key gets the next rowid per row, also in multi-row VALUES and
   INSERT ... SELECT); a non-NULL source must pass `MustBeInt` or the statement halts with `datatype mismatch`
   (SQLITE_MISMATCH). The final rowid is copied back into the key column so the record stores the integer. A
-  non-integer PRIMARY KEY (for example `TEXT PRIMARY KEY`) gets a new rowid; WITHOUT ROWID tables still use the
-  key value as the rowid.
+  non-integer PRIMARY KEY (for example `TEXT PRIMARY KEY`) gets a new rowid and is enforced by its autoindex
+  (schema.md). WITHOUT ROWID tables follow the same rule; they used to copy the key into the rowid, so distinct
+  text or composite keys overwrote each other.
 - AUTOINCREMENT (ADR-0019, `AutoincrementSequence`): when `satsavi_sequence` exists, the statement loads the
-  table's `seq` into registers (cursor 95), every `NewRowid` is raised to at least `seq + 1`, every stored rowid
+  table's `seq` into registers (cursor 95), every `NewRowid` is raised to at least `seq + 1` (when `seq` is already 2^63-1 the row fails with
+  `SQLITE_FULL` "database or disk is full", `EmitSequenceExhaustedCheck`, as SQLite does), every stored rowid
   raises `seq`, and `EmitSequenceStore` writes the row back before `Halt`.
 - Conflicts on the rowid (only when it came from a value) and on unique indexes: UPSERT targets covered by
   `ON CONFLICT(...)` (all constraints when no target) go to DO NOTHING or the DO UPDATE block; otherwise
@@ -54,14 +65,15 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
 
 ## Known issues and risks
 
-- A non-integer PRIMARY KEY has no unique index (the schema creates none), so duplicate keys are accepted.
 - A table made AUTOINCREMENT by an older build in a file without `satsavi_sequence` keeps `max(rowid) + 1`
   allocation (ADR-0019).
 - Partial unique indexes are probed and maintained as full indexes. UPSERT DO UPDATE does not run NOT NULL,
   CHECK or UPDATE triggers on the updated row.
 - `INT PRIMARY KEY` is treated as a rowid alias (SQLite aliases only `INTEGER PRIMARY KEY`); reads use the same rule.
+  Changing it would misread existing files, because UPDATE of the alias column rewrites the record but keeps the
+  old rowid (the row is not moved, also for `INTEGER PRIMARY KEY`); see ADR-0022.
 
 ## Tests
 
-`tests/SatsaviDB.Tests/Sql/InsertSemanticsDifferentialTests.cs`, `AutoincrementDifferentialTests.cs`, `ColumnDefaultDifferentialTests.cs`,
+`tests/SatsaviDB.Tests/Sql/InsertSemanticsDifferentialTests.cs`, `ColumnAffinityDifferentialTests.cs`, `AutoincrementDifferentialTests.cs`, `ColumnDefaultDifferentialTests.cs`,
 `UpsertTriggerTests.cs`, `InsertRegressionTests.cs`, `StatementAtomicityDifferentialTests.cs`.

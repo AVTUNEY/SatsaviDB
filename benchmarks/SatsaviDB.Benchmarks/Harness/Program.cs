@@ -1039,8 +1039,10 @@ internal static class Program
             : benchmarkVfsMetrics.Snapshot() - vfsBefore;
         Array.Sort(latencies);
         double totalMs = sw.Elapsed.TotalMilliseconds;
+        var validation = ValidateSatsaviConcurrentWrites(concurrentDataSource,
+            writerCount * ((long)options.WarmupIterations + options.Iterations));
         Console.WriteLine(
-            $"satsavi,{benchmark.Category},{benchmark.Name}_w{writerCount},{run},{latencies.Length},{totalRows},{totalMs:F6},{totalMs / latencies.Length:F6},{Percentile(latencies, 0.95):F6},{Percentile(latencies, 0.99):F6},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize},-1,0");
+            $"satsavi,{benchmark.Category},{benchmark.Name}_w{writerCount},{run},{latencies.Length},{totalRows},{totalMs:F6},{totalMs / latencies.Length:F6},{Percentile(latencies, 0.95):F6},{Percentile(latencies, 0.99):F6},{totalRows / sw.Elapsed.TotalSeconds:F0},{allocated},{GC.CollectionCount(0) - gen0Before},{GC.CollectionCount(1) - gen1Before},{GC.CollectionCount(2) - gen2Before},{vfsDelta.ReadCalls},{vfsDelta.WriteCalls},{vfsDelta.SyncCalls},{vfsDelta.FullSyncCalls},{vfsDelta.BytesRead},{vfsDelta.BytesWritten},{vfsDelta.MaxObservedFileSize},{validation.Rows},{validation.Checksum}");
         SatsaviStorageMetrics storageAfter = connections[0].GetStorageMetrics();
         long submissions = storageAfter.GroupCommitSubmissions - storageBefore.GroupCommitSubmissions;
         long batches = storageAfter.GroupCommitBatches - storageBefore.GroupCommitBatches;
@@ -1056,6 +1058,36 @@ internal static class Program
                 s_vfsMetricsByDatabase.TryRemove(
                     NormalizeDatabasePath(concurrentDataSource), out _);
         }
+    }
+
+    private static (long Rows, long Checksum) ValidateSatsaviConcurrentWrites(
+        string dataSource, long expectedRows)
+    {
+        using var connection = new SatsaviConnection(dataSource);
+        connection.Open();
+        long rows;
+        long checksum;
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText =
+                "SELECT count(*), total(writer), total(sequence) FROM concurrent_target";
+            using var reader = command.ExecuteReader();
+            if (!reader.Read())
+                throw new InvalidOperationException("concurrent_autocommit validation returned no row.");
+            rows = reader.GetInt64(0);
+            checksum = (long)reader.GetDouble(1) * 1_000_003L + (long)reader.GetDouble(2);
+        }
+        if (rows != expectedRows)
+            throw new InvalidOperationException(
+                $"concurrent_autocommit stored {rows} rows; expected {expectedRows}.");
+        using var integrityCheck = connection.CreateCommand();
+        integrityCheck.CommandText = "PRAGMA integrity_check";
+        string? integrity = Convert.ToString(integrityCheck.ExecuteScalar(),
+            System.Globalization.CultureInfo.InvariantCulture);
+        if (integrity != "ok")
+            throw new InvalidOperationException(
+                $"concurrent_autocommit integrity_check failed: {integrity}");
+        return (rows, checksum);
     }
 
     private static string NormalizeDatabasePath(string? path)

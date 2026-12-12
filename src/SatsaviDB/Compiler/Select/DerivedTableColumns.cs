@@ -110,6 +110,9 @@ internal static class DerivedTableColumns
         return shared;
     }
 
+    public static List<string>? SourceColumns(FromItem item, DatabaseSchema? schema, IReadOnlyList<CteDefinition>? ctes)
+        => SourceColumns(item, schema, ctes, 0);
+
     private static List<string>? SourceColumns(FromItem item, DatabaseSchema? schema, IReadOnlyList<CteDefinition>? ctes, int depth)
     {
         if (item.SubSelect != null)

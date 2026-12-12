@@ -22,7 +22,7 @@ Populated from the module docs' "Known issues and risks" sections; triage into `
 | G20 | FTS `-term` | Excludes the term (FTS3/4 style); FTS5 reads `-` as a column filter | front-end review |
 | G21 | `INDEXED BY name` | Accepted; the index name is not checked | front-end review |
 | G23 | RIGHT JOIN after another join; mixed window specs in one SELECT | Rejected with an explicit error | PLAN W1d.7, W1d.8 |
-| G24 | LEFT JOIN chains, 12 vs 12.0 in DISTINCT/GROUP BY, integer overflow in `+`, collation in IN/DISTINCT/UNIQUE NOCASE | Wrong results | PLAN W5.28, W5.29, W5.31 |
+| G24 | Type affinity in comparisons and INSERT; collation in GROUP BY/count(DISTINCT)/min/max; UNIQUE NOCASE | Wrong results | PLAN W5.31, W5.44 |
 | G25 | `INT PRIMARY KEY` | Treated as a rowid alias (SQLite: only `INTEGER PRIMARY KEY`) | PLAN W5.43 |
 | G26 | AUTOINCREMENT on attached databases | Rejected | ADR-0019 |
 | G27 | ATTACH | Unsafe (no commit for attached files, lost indexes/triggers) | PLAN W5.40 |

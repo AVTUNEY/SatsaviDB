@@ -3,7 +3,6 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private sealed class PhysicalAggregateShape
@@ -34,14 +33,15 @@ internal static partial class PhysicalSelectCompiler
         List<ResultColumn> resultExprs,
         int nCols,
         bool hasGroupBy,
-        int nGroupBy)
+        int nGroupBy,
+        CompileContext ctx)
     {
         var shape = new PhysicalAggregateShape();
 
-        ClassifyAggregateResultColumns(resultExprs, nCols, shape);
-        FindHiddenWrappedAggregates(resultExprs, shape);
+        ClassifyAggregateResultColumns(resultExprs, nCols, shape, ctx);
+        FindHiddenWrappedAggregates(resultExprs, shape, ctx);
         BuildGroupedNonAggregateLayout(sel, resultExprs, hasGroupBy, nGroupBy, shape);
-        DetectHiddenHavingAggregates(sel, resultExprs, shape);
+        DetectHiddenHavingAggregates(sel, resultExprs, shape, ctx);
         AssignAggregateFilterSlots(resultExprs, shape);
 
         shape.TotalDataCols = shape.TotalAggSlots + shape.TotalStoredNonAggSlots
@@ -54,7 +54,8 @@ internal static partial class PhysicalSelectCompiler
     private static void ClassifyAggregateResultColumns(
         List<ResultColumn> resultExprs,
         int nCols,
-        PhysicalAggregateShape shape)
+        PhysicalAggregateShape shape,
+        CompileContext ctx)
     {
         shape.AggInfoList = new List<(int ci, string fn, int na, bool star, int slot)>(nCols);
         shape.NonAggInfoList = new List<(int ci, int slot)>(nCols);
@@ -65,7 +66,7 @@ internal static partial class PhysicalSelectCompiler
             if (IsAggCall(ex))
             {
                 var aggregateExpr = ex!;
-                string fn = AggregateImplementationName(aggregateExpr);
+                string fn = AggregateImplementationName(aggregateExpr, ctx);
                 bool star = fn.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
                             && aggregateExpr.Args?.Count == 1 && aggregateExpr.Args[0].Kind == ExprKind.Star;
                 int na = star ? 0 : (aggregateExpr.Args?.Count ?? 0);
@@ -82,7 +83,8 @@ internal static partial class PhysicalSelectCompiler
 
     private static void FindHiddenWrappedAggregates(
         List<ResultColumn> resultExprs,
-        PhysicalAggregateShape shape)
+        PhysicalAggregateShape shape,
+        CompileContext ctx)
     {
         var aggExprKeySet = BuildAggregateExpressionKeySet(resultExprs, shape.AggInfoList);
         var nestedAggExprs = new List<Expr>();
@@ -96,7 +98,7 @@ internal static partial class PhysicalSelectCompiler
 
             shape.WrappedAggColSet.Add(ciW);
             foreach (var nestedAgg in nestedAggExprs)
-                AddHiddenWrappedAggregate(nestedAgg, aggExprKeySet, shape);
+                AddHiddenWrappedAggregate(nestedAgg, aggExprKeySet, shape, ctx);
         }
     }
 
@@ -113,7 +115,8 @@ internal static partial class PhysicalSelectCompiler
     private static void AddHiddenWrappedAggregate(
         Expr aggregateExpr,
         HashSet<string> projectedAggregateKeys,
-        PhysicalAggregateShape shape)
+        PhysicalAggregateShape shape,
+        CompileContext ctx)
     {
         string key = StatementSerializer.ExprToSql(aggregateExpr);
         if (shape.HiddenWrappedAggKeyMap.ContainsKey(key))
@@ -125,7 +128,7 @@ internal static partial class PhysicalSelectCompiler
             return;
         }
 
-        string fn = AggregateImplementationName(aggregateExpr);
+        string fn = AggregateImplementationName(aggregateExpr, ctx);
         bool star = fn.Equals("COUNT", StringComparison.OrdinalIgnoreCase)
                     && aggregateExpr.Args?.Count == 1 && aggregateExpr.Args[0].Kind == ExprKind.Star;
         int nArgs = star ? 0 : (aggregateExpr.Args?.Count ?? 0);
@@ -133,6 +136,61 @@ internal static partial class PhysicalSelectCompiler
         shape.HiddenWrappedAggKeyMap[key] = shape.HiddenWrappedAggs.Count;
         shape.HiddenWrappedAggs.Add((fn, nArgs, star, shape.HiddenWrappedArgSlots, 0, aggregateExpr));
         shape.HiddenWrappedArgSlots += nArgs;
+    }
+
+    private static string AggregateImplementationName(Expr expression, CompileContext ctx)
+    {
+        string name = AggregateImplementationName(expression);
+        string? suffix = AggregateCollationSuffix(expression, ctx);
+        return suffix == null ? name : name + suffix;
+    }
+
+    internal static bool HasCollatedAggregate(Select select, DatabaseSchema schema)
+    {
+        CompileContext? ctx = null;
+        foreach (var column in select.Columns)
+            if (column.Expression != null && ContainsCollatedAggregate(column.Expression, select, schema, ref ctx))
+                return true;
+        return select.Having != null && ContainsCollatedAggregate(select.Having, select, schema, ref ctx);
+    }
+
+    private static bool ContainsCollatedAggregate(Expr expr, Select select, DatabaseSchema schema, ref CompileContext? ctx)
+    {
+        if (expr.Kind == ExprKind.Function && expr.Over == null && IsCollatableAggregate(expr))
+        {
+            ctx ??= ExprCompiler.BuildSelectScope(select, new CompileContext { Schema = schema });
+            if (AggregateCollationSuffix(expr, ctx) != null)
+                return true;
+        }
+        if (expr.Args != null)
+            foreach (var arg in expr.Args)
+                if (ContainsCollatedAggregate(arg, select, schema, ref ctx))
+                    return true;
+        return false;
+    }
+
+    private static bool IsCollatableAggregate(Expr expression)
+    {
+        if (expression.Args is not { Count: 1 } || expression.Args[0].Kind == ExprKind.Star)
+            return false;
+        string? upper = expression.Name?.ToUpperInvariant();
+        return upper is "MIN" or "MAX" ||
+               (expression.Distinct && upper is "COUNT" or "SUM" or "TOTAL" or "AVG");
+    }
+
+    internal static string? AggregateCollationSuffix(Expr expression, CompileContext ctx)
+    {
+        if (!IsCollatableAggregate(expression))
+            return null;
+        string? collation = ExprCompiler.GetOrderByCollation(expression.Args![0], ctx);
+        if (IndexInfo.IsBinaryCollation(collation))
+            return null;
+        return collation!.ToUpperInvariant() switch
+        {
+            "NOCASE" => "__nocase",
+            "RTRIM" => "__rtrim",
+            _ => null,
+        };
     }
 
     private static string AggregateImplementationName(Expr expression)
@@ -200,7 +258,8 @@ internal static partial class PhysicalSelectCompiler
     private static void DetectHiddenHavingAggregates(
         Select sel,
         List<ResultColumn> resultExprs,
-        PhysicalAggregateShape shape)
+        PhysicalAggregateShape shape,
+        CompileContext ctx)
     {
         if (sel.Having == null)
             return;
@@ -214,7 +273,7 @@ internal static partial class PhysicalSelectCompiler
                 continue;
 
             shape.HasHiddenHavingAggs = true;
-            AddHiddenWrappedAggregate(aggExpr, aggExprKeySet, shape);
+            AddHiddenWrappedAggregate(aggExpr, aggExprKeySet, shape, ctx);
         }
     }
 

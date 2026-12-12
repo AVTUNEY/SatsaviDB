@@ -140,35 +140,4 @@ internal static partial class PhysicalSelectCompiler
         return false;
     }
 
-    private static bool ExprRefsPriorIndexProbe(
-        Expr? expr,
-        int tableIndex,
-        List<(int cursor, int endLabel)> cursorMap,
-        IndexJoinProbe?[] indexProbe,
-        CompileContext ctx)
-    {
-        if (expr == null)
-            return false;
-        for (int i = 1; i < tableIndex && i < cursorMap.Count && i < indexProbe.Length; i++)
-            if (indexProbe[i] != null && ExprRefsCursor(expr, cursorMap[i].cursor, ctx))
-                return true;
-        return false;
-    }
-
-    private static bool IndexProbeRefsPriorIndexProbe(
-        IndexJoinProbe probe,
-        int tableIndex,
-        List<(int cursor, int endLabel)> cursorMap,
-        IndexJoinProbe?[] indexProbe,
-        CompileContext ctx)
-    {
-        if (ExprRefsPriorIndexProbe(probe.OuterKeyExpr, tableIndex, cursorMap, indexProbe, ctx))
-            return true;
-        if (probe.OuterKeyExprs == null)
-            return false;
-        foreach (var expr in probe.OuterKeyExprs)
-            if (ExprRefsPriorIndexProbe(expr, tableIndex, cursorMap, indexProbe, ctx))
-                return true;
-        return false;
-    }
 }

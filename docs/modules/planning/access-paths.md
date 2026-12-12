@@ -28,7 +28,7 @@
 3. `FlattenSimpleDerivedTables` (derived table without DISTINCT/GROUP BY/ORDER BY/LIMIT/CTEs/windows; `CanFlattenSimpleDerivedTable`). An outer `*` or `alias.*` over the derived table is replaced by the derived table's own result columns (`ExpandStarToDerivedColumns`); when that is not possible (several FROM items, or derived columns that are stars or duplicate names) the derived table is not flattened (`SelectsAllColumnsOf`). `CollapseSingleDerivedWrappers` never collapses a wrapper whose columns include a star.
 4. `PushPredicatesIntoDerivedSubqueries`.
 5. `FlattenAggregateDerivedJoins`.
-6. `CollapseSingleDerivedWrappers`.
+6. `CollapseSingleDerivedWrappers`: merges `SELECT cols FROM (sub)` into `sub`. Declined when the wrapper aggregates or uses windows and `sub` reshapes rows (DISTINCT, GROUP BY, HAVING, LIMIT/OFFSET, aggregates, windows; `AggregatesOrWindows`, `ReshapesRows`), because `count(*)` would then count the base rows, or has ORDER BY (SQLite's flattening rule 16), because `group_concat` and other order-sensitive aggregates see the subquery's order.
 7. `FlattenNonCorrelatedSubqueries` -> `OptimizeWhereExpr`: strips DISTINCT from `IN (SELECT DISTINCT ...)` without LIMIT. LIKE is never rewritten into a range (the old `'pre~'` upper bound lost rows and numbers); LIKE-prefix index plans are built by the planners, only for columns with TEXT affinity (`QueryPlanningHelpers.HasTextAffinity`), with `IncrementString` upper bounds under `case_sensitive_like` and ASCII case variants otherwise.
 8. `HoistScalarSubqueries`: renames uncorrelated scalar subqueries in WHERE to `_hoisted_scalar_N`.
 9. `OptimizeInSubqueries`: single-table outer query; rewrites one `IN (SELECT unique_col ...)` or `EXISTS` on a unique column into an extra FROM item.
@@ -65,6 +65,18 @@ Tier 1 does not use `AccessPathPlanner`; its access path comes from `LogicalPhys
   pick them; tier 1 skips any index with an expression column. Only `AccessPathPlanner` uses them, matching
   `ExprSql` text.
 
+- Literals are compared in the column's affinity before any planner sees them: `ComparisonLiteralAffinity.Apply`
+  runs at the end of `SelectNormalizer.NormalizeForCompilation` (and on UPDATE/DELETE WHERE) and rewrites, in WHERE,
+  HAVING and ON, every literal compared with a column of a base table in scope (comparisons, BETWEEN, IN lists):
+  TEXT columns get the literal as text (`1` -> `'1'`), numeric columns get whole numeric text as a number
+  (`'12'` -> `12`). Parameters are annotated instead (`Expr.ComparisonAffinity`, except for INTEGER PRIMARY KEY
+  columns, whose seeks convert keys themselves). Unresolvable or ambiguous columns (derived tables, views, CTEs,
+  TVFs) are left alone; their runtime comparison still applies affinity. Index keys therefore compare in the same
+  domain as the SQL comparison, so the seek and the residual agree.
+- Rowid seeks follow SQLite for keys that are not integers: `NotExists`/`SeekRowid`/`Found` treat a key that is
+  not an integer after numeric affinity as not found (`TryRowidKey`); rowid `SeekGE`/`SeekGT`/`SeekLE`/`SeekLT`
+  round REAL bounds, give no rows for NULL and for text below, and all rows for text above
+  (`TryRowidLowerBound`, `TryRowidUpperBound`). `MustBeInt` applies NUMERIC affinity first.
 - Used terms are assumed to be fully enforced by the seek/stop opcodes, so they are not re-checked (`RemovePlannedAccessTerms`, `EmitResidualPredicate`). Any mismatch between index comparison and SQL comparison (NULL, affinity, collation) therefore returns wrong rows.
 - Range emitters do not skip NULL index keys or check NULL bound values, so the planners only mark a range bound as used (enforced by the index, dropped from the residual) when it cannot let such rows through: a lower bound is used only if its value is a non-NULL literal (`QueryPlanningHelpers.IsNonNullLiteral`); an upper bound only if it is a non-NULL literal and a lower bound exists, because NULL keys sort first and an upper-bound-only scan starts at them. Other bounds still position the scan but stay in `RemainingTerms`, so the WHERE re-checks every row (`AccessPathPlanner.AddEnforcedRangeTerms`, `LogicalPhysicalPlanBuilder.TryBuildIndexPrefixPlan`). A comparison with a NULL literal (`n = NULL`, `n > NULL`) is never a `WhereTerm` (`TryExtractColTerm`, tier-1 `IsComparableLiteral`).
 - IN-list values are normalised once at plan time by `QueryPlanningHelpers.TryBuildDistinctInValues` (both planners): NULL literals are dropped, literals equal as index keys (`12`, `12.0`) are kept once, and a list with a bound parameter is only used when it has a single value (parameters cannot be de-duplicated at compile time). Every multi-point emitter loops over the values once, so duplicates returned rows twice. Tier 1 also sorts literal values (`LiteralExprComparer`), which is what lets it report index order for a multi-point scan.
@@ -86,7 +98,7 @@ None.
 
 ## Known issues and risks
 
-- **Collation outside planning.** With or without an index, `r = 'x'` on a `COLLATE RTRIM` column ignores trailing spaces only partly, `name IN ('abc')` on a NOCASE column compares BINARY, and DISTINCT / GROUP BY on a NOCASE column keep case variants apart (expression evaluation and de-duplication, not planning). A UNIQUE index on a NOCASE column enforces BINARY uniqueness.
+- **Collation.** Comparisons, IN lists, IN (SELECT), DISTINCT, GROUP BY and collated aggregates follow column and explicit collations ([expressions.md](../compiler/expressions.md), [aggregation.md](aggregation.md)). Persistent index order is BINARY (`PersistentIndexStore.CompareRecords`), so NOCASE/RTRIM indexes are never used for seeks or order, and a UNIQUE index on a NOCASE/RTRIM column enforces BINARY uniqueness; fixing either needs a collation-aware index order (index format change, needs an ADR).
 
 All reproduced with the Release build unless marked.
 
@@ -95,4 +107,3 @@ All reproduced with the Release build unless marked.
 - **`IsIntegerPrimaryKey` accepts `INT PRIMARY KEY`.** SQLite treats only `INTEGER PRIMARY KEY` as a rowid alias. Probing `CREATE TABLE ip(id INT PRIMARY KEY, v)` showed rowid equal to `id`, so storage is consistent with the planner here; the divergence is from SQLite, not internal.
 - **Rowid paths win unconditionally.** `id > 5 AND email = 'x'` takes `RowidRange` even when a unique index on `email` exists (`AccessPathPlanner.Plan`). Performance only.
 - **`OptimizeInSubqueries` and self-joins.** `TryRewriteUniqueInSubqueryToJoin` / `TryRewriteUniqueExistsSubqueryToJoin` decline when the subquery's table name or alias is already used in the outer FROM: `WHERE id IN (SELECT id FROM t WHERE id > 3)` over `t` returned the cross product.
-- **CTE referenced from a subquery.** `WITH x AS (...) SELECT a FROM x WHERE a IN (SELECT a FROM x)` still fails with "no such table: x" although `InlineSingleUseCtes` no longer inlines it: subqueries are compiled as separate statements that do not see the outer CTEs (Sources area).

@@ -33,9 +33,7 @@ internal static partial class PhysicalSelectCompiler
         public bool[] InnerIndexCoversJoinBody = [];
         public (Expr InnerKey, Expr OuterKey)?[] HashJoinKey = [];
         public int[] HashJoinHtId = [];
-        public int[] HashJoinMatchTop = [];
         public int[] HashJoinMatchReg = [];
-        public int[] HashJoinNoMatchLabel = [];
     }
 
     private sealed class PhysicalAggregateExecutionModes
@@ -71,9 +69,7 @@ internal static partial class PhysicalSelectCompiler
             InnerIndexCoversJoinBody = new bool[cursorMap.Count],
             HashJoinKey = new (Expr InnerKey, Expr OuterKey)?[cursorMap.Count],
             HashJoinHtId = new int[cursorMap.Count],
-            HashJoinMatchTop = new int[cursorMap.Count],
-            HashJoinMatchReg = new int[cursorMap.Count],
-            HashJoinNoMatchLabel = new int[cursorMap.Count]
+            HashJoinMatchReg = new int[cursorMap.Count]
         };
 
         for (int i = 0; i < cursorMap.Count; i++)
@@ -121,12 +117,6 @@ internal static partial class PhysicalSelectCompiler
             if (state.RowidProbeExpr[i] == null && plannedJoinKind == PhysicalPlanKind.IndexedJoin)
             {
                 state.IndexProbe[i] = TryGetIndexJoinProbe(state.JoinOnConds[i], innerCursor, innerTable, ctx, schema);
-                if (state.IndexProbe[i] != null &&
-                    IndexProbeRefsPriorIndexProbe(state.IndexProbe[i]!.Value, i, cursorMap, state.IndexProbe, ctx))
-                {
-                    state.IndexProbe[i] = null;
-                }
-
                 if (state.IndexProbe[i] != null && innerTable != null)
                 {
                     state.InnerIndexInfo[i] = schema.FindIndex(state.IndexProbe[i]!.Value.IndexName);
@@ -137,7 +127,7 @@ internal static partial class PhysicalSelectCompiler
 
         for (int i = 1; i < cursorMap.Count && i < sel.From.Count; i++)
         {
-            if (state.IndexProbe[i] == null || state.IndexProbe[i]!.Value.Residual != null)
+            if (state.IndexProbe[i] == null || state.IndexProbe[i]!.Value.Residual != null || state.MatchedRegs[i] >= 0)
                 continue;
 
             if (InnerCursorRefsRequireOnlyRowid(sel, resultExprs, aggInfoList, nonAggInfoList,
@@ -154,8 +144,7 @@ internal static partial class PhysicalSelectCompiler
             if (rTreeCursors.ContainsKey(cursorMap[i].cursor)) continue;
 
             var hashJoinKey = TryGetHashJoinKey(state.JoinOnConds[i], cursorMap[i].cursor, ctx);
-            if (hashJoinKey != null && !ExprRefsPriorIndexProbe(hashJoinKey.Value.OuterKey, i, cursorMap,
-                    state.IndexProbe, ctx))
+            if (hashJoinKey != null)
             {
                 state.HashJoinKey[i] = hashJoinKey;
                 state.HashJoinHtId[i] = nextHashTableId++;

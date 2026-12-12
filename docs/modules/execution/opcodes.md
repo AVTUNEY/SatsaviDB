@@ -22,7 +22,8 @@ Conventions follow SQLite loosely: `P2` is usually a jump target or destination 
 | File | Ops (examples) |
 |---|---|
 | `Memory/VdbeExecutor.RegisterOps.cs` | `String`, `Null`, `Blob`, `Move` |
-| `Memory/VdbeExecutor.MemOps.cs` | `Copy`, `SCopy`, arithmetic, `Concat`, logic |
+| `Memory/VdbeExecutor.MemOps.cs` | `Copy`, `SCopy`, `Concat`, logic |
+| `Memory/VdbeExecutor.Arithmetic.cs` | `Add`/`Subtract`/`Multiply`/`Divide`/`Remainder`, `Negative`, `Cast` value conversion (SQLite numeric rules, overflow to REAL; see [compiler/expressions.md](../compiler/expressions.md)) |
 | `Operations/VdbeExecutor.ComparisonOps.cs`, `ValueFilterOps.cs` | comparisons, filters |
 | `Operations/VdbeExecutor.ResultOps.cs`, `FastResultOps.cs` | `ResultRow*`, fused result paths |
 | `Operations/VdbeExecutor.FunctionOps.cs` | `Function`, `PureFunc*`, `AggStep`, `AggFinal` |
@@ -44,7 +45,7 @@ Opcodes in the enum without a `case` in `ExecuteLoop` (verified by search): `FkC
 - `SubQueryEval` runs SQL text as a nested statement. `GetOrPrepareStatement` copies the outer program's bound parameters into it (`BindOuterParameters`, slot by slot); the serializer writes every variable as `?N` with its original number (`StatementSerializer`, `ExprKind.Variable`) and `SqlStatementCompiler.ReserveVariables` sizes `AVar` from `Statement.VariableCount`, so a parameter used only inside a subquery is still bound. Every nested step goes through `StepSubquery`: `Error` (a `Halt` with an error, a storage failure) throws `SatsaviException` with the nested message and codes instead of ending the loop as if the subquery had no more rows.
 
 ### Peephole fast paths
-Several handlers inspect the *following* ops and, when they match a fixed shape, produce the row themselves and jump past them. Examples (verified): `ExecuteColumn` (next op is a one-column `ResultRow` reading the same register), `ExecuteSorterData` (next op is `ResultRow` of the same width), `TryReturnMaterializedCoveredJoinResult` (`Column`/`FastColumn`, `ResultRow2`, `Next`, `Next`), `TryReturnSimpleRowidSeekResult`, `TryReturnIndexTableResult3`, `TryReturnRowidLookupJoinResult`. `IndexCoveredResult` advances the native index cursor in reverse when its P5 direction flag is set, so a descending covered scan needs no separate `Prev` (pinned by `QueryOptimizationTests`). About 23 sites index `opcodes[nextPc...]`. A change to the code generator's op order can silently disable these paths (results stay correct, speed drops); a change to the semantics of the matched ops must be mirrored in the fast path.
+Several handlers inspect the *following* ops and, when they match a fixed shape, produce the row themselves and jump past them. Examples (verified): `ExecuteColumn` (next op is a one-column `ResultRow` reading the same register), `ExecuteSorterData` (next op is `ResultRow` of the same width), `TryReturnMaterializedCoveredJoinResult` (`Column`/`FastColumn`, `ResultRow2`, `Next`, `Next`), `TryReturnSimpleRowidSeekResult` (only when the reads cover every `ResultRow` register, `TryGetSimpleRowidSeekResultShape`; a value computed before the seek, as in `SELECT cid, (SELECT ...)`, came out NULL), `TryReturnIndexTableResult3`, `TryReturnRowidLookupJoinResult`. `IndexCoveredResult` advances the native index cursor in reverse when its P5 direction flag is set, so a descending covered scan needs no separate `Prev` (pinned by `QueryOptimizationTests`). About 23 sites index `opcodes[nextPc...]`. A change to the code generator's op order can silently disable these paths (results stay correct, speed drops); a change to the semantics of the matched ops must be mirrored in the fast path.
 
 ### Sub-programs and nested SQL
 - `Program` (`ExecuteProgram`) builds a new `Vdbe` and `VdbeExecutor` for `P4.PProgram`, sharing `Db` and `Btree`, and steps it to completion. The nested executor's resources (cursors, `BtCursor`s) are never released explicitly.
@@ -57,8 +58,12 @@ Several handlers inspect the *following* ops and, when they match a fixed shape,
   database and records the root page on the table of that schema
   (`DatabaseSchema.FindTable(name, schema)`), never on a main table of the same
   name (`AttachedSchemaNameResolutionTests`).
-- `IntegrityCk`: a table whose foreign-key probe throws is skipped, so the check
-  reports the remaining problems instead of failing.
+- `IntegrityCk`: index entry counts and mismatches
+  (`SatsaviConnection.AppendIndexIntegrityErrors`), duplicate unique keys and
+  b-tree structure. Like SQLite it does not check foreign keys (that is
+  `PRAGMA foreign_key_check`); it used to report them. A unique index whose loaded
+  entries hold two equal keys without NULLs adds `non-unique entry in index <name>`
+  (`AppendUniqueIndexErrors`, `IndexInfo.HasDuplicateKey`), as SQLite does.
 - `LoadAnalysis` and `ParseSchema` are markers: statistics are loaded by the
   connection and compiler, and DDL execution updates the schema itself.
 

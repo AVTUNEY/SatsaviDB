@@ -43,6 +43,8 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0019](0019-autoincrement-sequence-table.md) | AUTOINCREMENT keeps its high-water mark in `satsavi_sequence` | accepted |
 | [0020](0020-attached-database-transactions-and-super-journal.md) | Attached databases join the transaction; super-journal for multi-file commits | accepted |
 | [0021](0021-schema-namespaces-name-search-order-and-temp.md) | Schema namespaces, name search order and the TEMP database | accepted |
+| [0022](0022-int-primary-key-rowid-alias.md) | `INT PRIMARY KEY` stays a rowid alias until a per-table marker exists | proposed (blocked) |
+| [0023](0023-collated-and-exact-index-key-order.md) | Collated and exact index key order (schema format 6) | proposed |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 

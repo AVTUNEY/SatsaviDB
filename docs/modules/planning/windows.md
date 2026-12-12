@@ -29,7 +29,9 @@ All five run inside `TryCompilePhysicalFastPath` before the general path, in the
 2. Sorter row layout: the sort keys (partition keys, then window order keys; one NULL placeholder key when there are none, `sorterKeySlots`), followed by data columns numbered from 0: non-window result columns, then LAG/LEAD arguments (`lagLeadSorterCols`), then aggregate arguments (`aggWinArgCols`).
 3. Scan the source and insert every row into the window sorter.
 4. Drain in sorted order, tracking partition boundaries; compute ranking functions, LAG/LEAD, NTILE/PERCENT_RANK/CUME_DIST (which need partition row counts), and aggregate windows. With a window ORDER BY, RANGE default frames extend to peers (`EmitRangeForwardPeerScan`, incremental for SUM/COUNT/TOTAL); explicit frames use `EmitFrameWindowAgg`.
-5. If the outer query has ORDER BY, results go through a second sorter.
+5. If the outer query has ORDER BY, results go through a second sorter. Outer ORDER BY keys that contain a window function are computed at output time (with the result-register maps), not stored before the window pass.
+
+Before step 1, `RewriteWindowSumTotal` rewrites `SUM(x) OVER w` to `CASE WHEN COUNT(x) OVER w = 0 THEN NULL ELSE SUM(x) OVER w END` and `TOTAL(x) OVER w` to `TOTAL(x) OVER w + 0.0`, because every accumulator starts at integer 0. The rewrite mutates the expression node in place, so outer ORDER BY items that reference it see the same value. The running fast path declines TOTAL and declines SUM unless the argument is NOT NULL or the rowid (`WindowArgumentNeverNull`); the bounded-rows SUM path tracks a non-NULL count itself, stops after the last input row, and declines columns with an ADD COLUMN default.
 
 ## Invariants
 
@@ -42,7 +44,7 @@ All five run inside `TryCompilePhysicalFastPath` before the general path, in the
 
 ## Tests
 
-`Sql/WindowTests.cs`, `Execution/SorterAndWindowTests.cs`, `Execution/WindowDictionaryPoolTests.cs` (one end-to-end window test that asserts only the row count), `Sql/SqliteDifferentialTests.cs`, `Sql/SqliteSemanticDifferentialTests.cs`, `Durability/SemanticDurabilityDifferentialTests.cs`, `Performance/SorterAndPatternPerformanceTests.cs`.
+`Sql/WindowTests.cs`, `Sql/ArithmeticAndWindowNullDifferentialTests.cs` (NULL-only frames, TOTAL type, fast vs general path), `Execution/SorterAndWindowTests.cs`, `Execution/WindowDictionaryPoolTests.cs` (one end-to-end window test that asserts only the row count), `Sql/SqliteDifferentialTests.cs`, `Sql/SqliteSemanticDifferentialTests.cs`, `Durability/SemanticDurabilityDifferentialTests.cs`, `Performance/SorterAndPatternPerformanceTests.cs`.
 
 ## How to change it
 
@@ -54,5 +56,4 @@ All five run inside `TryCompilePhysicalFastPath` before the general path, in the
 
 All reproduced with the Release build on `w(id, g, v) = (1,1,30),(2,1,10),(3,2,20)`.
 - **Several window specs are rejected**, not computed (one sort pass per spec is not implemented).
-- **Window SUM over only NULL values returns 0**, not NULL: the default-frame and frame accumulators start at integer 0 (`TryCompilePhysicalWindowSelect`, `EmitFrameWindowAgg`). Reproduced for `sum(v) OVER (PARTITION BY g)` with an all-NULL partition and for the leading NULL peers of `sum(v) OVER (ORDER BY v)`.
 - **Weak test coverage.** `WindowDictionaryPoolTests.SelectCompiler_WindowFunctionQuery_ExecutesCorrectly` runs `SUM(amount) OVER (PARTITION BY year)` but asserts only `rows.Count == 3`, so the wrong values above pass.

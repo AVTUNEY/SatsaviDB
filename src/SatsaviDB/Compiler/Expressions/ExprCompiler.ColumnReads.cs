@@ -30,7 +30,7 @@ internal static partial class ExprCompiler
             return false;
         if ((value.Flags & MemFlags.Null) != 0)
             return false;
-        VdbeMem.ApplyAffinity(ref value, DeclaredTypeAffinity(info.TypeName), 1);
+        VdbeMem.ApplyStorageAffinity(ref value, DeclaredTypeAffinity(info.TypeName), 1);
         if ((value.Flags & (MemFlags.Str | MemFlags.Blob)) != 0)
         {
             byte[] owned = value.Z == null ? System.Array.Empty<byte>() : value.Z.AsSpan(0, value.N).ToArray();
@@ -80,6 +80,56 @@ internal static partial class ExprCompiler
                 return false;
         }
     }
+
+    internal static Affinity ColumnComparisonAffinity(ColumnInfo column)
+    {
+        if (column.ResultAffinity is { } resultAffinity)
+            return resultAffinity;
+        if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
+            return Affinity.Integer;
+        var affinity = DeclaredTypeAffinity(column.TypeName);
+        return affinity == Affinity.Text ? Affinity.Text : affinity == Affinity.Blob ? Affinity.Blob : Affinity.Numeric;
+    }
+
+    internal static Affinity ColumnStorageAffinity(TableInfo table, ColumnInfo column)
+    {
+        if (table.IsStrict && IsStrictAnyColumn(column))
+            return Affinity.Blob;
+        return DeclaredTypeAffinity(column.TypeName);
+    }
+
+    internal static void EmitStorageAffinity(VdbeBuilder b, TableInfo table, int baseReg, int columnCount)
+    {
+        int count = Math.Min(columnCount, table.Columns.Count);
+        var affinities = new char[count];
+        bool converts = false;
+        for (int i = 0; i < count; i++)
+        {
+            affinities[i] = (char)ColumnStorageAffinity(table, table.Columns[i]);
+            converts |= affinities[i] != (char)Affinity.Blob;
+        }
+        if (converts)
+            b.AddOp4Str(Opcode.Affinity, baseReg, count, 1, new string(affinities));
+    }
+
+    internal static void EmitColumnStorageAffinity(VdbeBuilder b, TableInfo table, int column, int reg)
+    {
+        Affinity affinity = ColumnStorageAffinity(table, table.Columns[column]);
+        if (affinity != Affinity.Blob)
+            b.AddOp4Str(Opcode.Affinity, reg, 1, 1, ((char)affinity).ToString());
+    }
+
+    private static void CompileVirtualGeneratedColumn(ColumnInfo column, int targetReg, CompileContext ctx)
+    {
+        Compile(column.GeneratedExpr!, targetReg, ctx);
+        Affinity affinity = DeclaredTypeAffinity(column.TypeName);
+        if (affinity != Affinity.Blob)
+            ctx.Builder.AddOp4Str(Opcode.Affinity, targetReg, 1, 1, ((char)affinity).ToString());
+    }
+
+    private static bool IsStrictAnyColumn(ColumnInfo column)
+        => string.IsNullOrWhiteSpace(column.TypeName) ||
+           string.Equals(column.TypeName.Trim(), "ANY", StringComparison.OrdinalIgnoreCase);
 
     private static Affinity DeclaredTypeAffinity(string? typeName)
     {

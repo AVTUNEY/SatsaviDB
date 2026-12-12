@@ -243,22 +243,7 @@ internal sealed partial class VdbeExecutor
     }
 
     private static void StepGroupAggSumInt64(SatsaviAggContext aggregate, long value)
-    {
-        aggregate.Bool1 = true;
-        aggregate.Long1++;
-        if (!aggregate.Bool0 && !aggregate.Bool2)
-        {
-            try
-            {
-                aggregate.Long0 = checked(aggregate.Long0 + value);
-            }
-            catch (OverflowException)
-            {
-                aggregate.Bool2 = true;
-            }
-        }
-        aggregate.Double0 += value;
-    }
+        => aggregate.Sum.AddInteger(value);
 
     private bool RewindGroupAgg(int stateId)
     {
@@ -300,10 +285,7 @@ internal sealed partial class VdbeExecutor
             {
                 var source = entry.Aggs![fn.DerivedFromFunctionIndex];
                 ref Mem derivedDestination = ref aMem[resultBase + fn.ResultColumnIndex];
-                if (source.Long1 == 0)
-                    derivedDestination.SetNull();
-                else
-                    derivedDestination.SetDouble(source.Double0 / source.Long1);
+                SetAverageResult(ref derivedDestination, in source.Sum);
                 continue;
             }
             var agg = entry.Aggs![i];
@@ -412,21 +394,11 @@ internal sealed partial class VdbeExecutor
                 return true;
 
             case GroupAggFastKind.Sum:
-                if (!agg.Bool1)
-                    dest.SetNull();
-                else if (agg.Bool2)
-                    throw SumIntegerOverflow();
-                else if (!agg.Bool0)
-                    dest.SetInt64(agg.Long0);
-                else
-                    dest.SetDouble(agg.Double0);
+                SetSumResult(ref dest, in agg.Sum);
                 return true;
 
             case GroupAggFastKind.Avg:
-                if (agg.Long0 == 0)
-                    dest.SetNull();
-                else
-                    dest.SetDouble(agg.Double0 / agg.Long0);
+                SetAverageResult(ref dest, in agg.Sum);
                 return true;
 
             case GroupAggFastKind.Min:
@@ -483,24 +455,10 @@ internal sealed partial class VdbeExecutor
     }
 
     private static void StepGroupAggSum(SatsaviAggContext agg, in Mem arg)
-    {
-        if ((arg.Flags & MemFlags.Null) != 0)
-            return;
-
-        agg.Long1++;
-        AggregateFunctions.StepSum(agg, in arg);
-    }
+        => agg.Sum.Add(in arg);
 
     private static void StepGroupAggAvg(SatsaviAggContext agg, in Mem arg)
-    {
-        if ((arg.Flags & MemFlags.Null) != 0)
-            return;
-
-        agg.Double0 += (arg.Flags & MemFlags.Real) != 0 ? arg.R :
-            (arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? (double)arg.I :
-            BuiltinFunctions.ParseDouble(in arg);
-        agg.Long0++;
-    }
+        => agg.Sum.Add(in arg);
 
     private static void StepGroupAggMinMax(SatsaviAggContext agg, in Mem arg, bool isMax)
     {
@@ -549,8 +507,8 @@ internal sealed partial class VdbeExecutor
                 return true;
             }
 
-            double best = agg.Bool0 ? agg.Double0 : agg.Long0;
-            if ((isMax && arg.R > best) || (!isMax && arg.R < best))
+            int cmp = agg.Bool0 ? arg.R.CompareTo(agg.Double0) : -VdbeMem.CompareIntegerToReal(agg.Long0, arg.R);
+            if ((isMax && cmp > 0) || (!isMax && cmp < 0))
             {
                 agg.Bool0 = true;
                 agg.Double0 = arg.R;
@@ -568,8 +526,8 @@ internal sealed partial class VdbeExecutor
                 return true;
             }
 
-            double best = agg.Bool0 ? agg.Double0 : agg.Long0;
-            if ((isMax && arg.I > best) || (!isMax && arg.I < best))
+            int cmp = agg.Bool0 ? VdbeMem.CompareIntegerToReal(arg.I, agg.Double0) : arg.I.CompareTo(agg.Long0);
+            if ((isMax && cmp > 0) || (!isMax && cmp < 0))
             {
                 agg.Bool0 = false;
                 agg.Long0 = arg.I;

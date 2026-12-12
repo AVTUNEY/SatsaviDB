@@ -7,6 +7,9 @@ public sealed partial class SatsaviConnection
 {
     private const int MaxAttachedSchemaLoadAttempts = 100;
 
+    private static void CreateTempDatabaseFor(object owner)
+        => ((SatsaviConnection)owner).CreateTempDatabase();
+
     internal bool StorageOnly { get; init; }
 
     private void LoadAttachedSchema(AttachedDatabase database)
@@ -83,7 +86,7 @@ public sealed partial class SatsaviConnection
         var storage = new SatsaviConnection(":memory:") { StorageOnly = true };
         storage.Open();
         var database = new AttachedDatabase(DatabaseSchema.TempSchemaName, "", storage);
-        _attachedDatabases.Add(database);
+        AddAttachedDatabase(database);
         Schema.RegisterSchema(DatabaseSchema.TempSchemaName);
         AddCatalogTables(DatabaseSchema.TempSchemaName);
         ClearQueryPlanCache();

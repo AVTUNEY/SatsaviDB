@@ -1318,7 +1318,7 @@ public sealed partial class SatsaviConnection : IDisposable
         if (!memory)
             file = CanonicalFilePath.Resolve(file);
         var database = new AttachedDatabase(schemaName, file, storage);
-        _attachedDatabases.Add(database);
+        AddAttachedDatabase(database);
         Schema.RegisterSchema(schemaName, file);
         try
         {
@@ -1327,7 +1327,7 @@ public sealed partial class SatsaviConnection : IDisposable
         catch
         {
             Schema.UnregisterSchema(schemaName);
-            _attachedDatabases.Remove(database);
+            _attachedDatabaseList?.Remove(database);
             storage.Dispose();
             throw;
         }
@@ -1344,7 +1344,7 @@ public sealed partial class SatsaviConnection : IDisposable
         if (database.Btree.TxnState() != (int)TransactionStatePublic.None)
             throw new SatsaviException($"database {schemaName} is locked", ResultCode.Error);
         Schema.UnregisterSchema(database.Name);
-        _attachedDatabases.Remove(database);
+        _attachedDatabaseList?.Remove(database);
         ClearQueryPlanCache();
         database.Storage.Dispose();
     }

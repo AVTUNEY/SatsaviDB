@@ -71,6 +71,13 @@ internal static partial class PhysicalPlanCompiler
         out string? rejectionReason)
     {
         rejectionReason = null;
+        SelectNormalizer.ResolveOrdinalsOverStar(select, schema);
+        if (HasOrdinalOverStar(select))
+        {
+            rejectionReason = "ORDER BY ordinal over an unexpanded *";
+            return false;
+        }
+
         var planningSelect = ResolveOrderByOutputReferences(select);
 
         if (TryCompileConstantRowProjection(planningSelect, b, schema))
@@ -116,6 +123,12 @@ internal static partial class PhysicalPlanCompiler
         catch (SatsaviException ex)
         {
             rejectionReason = $"logical/physical planning failed: {ex.Message}";
+            return false;
+        }
+
+        if (PhysicalSelectCompiler.HasCollatedAggregate(planningSelect, schema))
+        {
+            rejectionReason = "aggregate over a collated argument requires the general aggregate path";
             return false;
         }
 

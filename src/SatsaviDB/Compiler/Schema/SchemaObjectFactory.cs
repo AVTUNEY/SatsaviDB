@@ -81,23 +81,62 @@ internal static class SchemaObjectFactory
     internal static List<IndexInfo> CreateAutoIndexes(CreateTableStmt ct, TableInfo table, bool requireColumns)
     {
         var indexes = new List<IndexInfo>();
+        if (NeedsPrimaryKeyIndex(table) && PrimaryKeyColumnNames(ct) is { Count: > 0 } primaryKey)
+            AddAutoIndex(indexes, ct.Table, table, primaryKey, requireColumns, isPrimaryKey: true);
+
         foreach (var definition in ct.Columns)
         {
             if (definition.Unique && !definition.PrimaryKey)
-                AddAutoIndex(indexes, ct.Table, table, new[] { definition.Name }, requireColumns);
+                AddAutoIndex(indexes, ct.Table, table, new[] { definition.Name }, requireColumns, isPrimaryKey: false);
         }
 
         foreach (var constraint in ct.Constraints)
         {
             if (constraint.Type == TableConstraint.Kind.Unique && constraint.Columns.Count > 0)
-                AddAutoIndex(indexes, ct.Table, table, constraint.Columns, requireColumns);
+                AddAutoIndex(indexes, ct.Table, table, constraint.Columns, requireColumns, isPrimaryKey: false);
         }
 
         return indexes;
     }
 
+    internal static int RowidAliasColumn(TableInfo table)
+    {
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            if (table.Columns[i].PrimaryKey)
+                return QueryPlanningHelpers.IsIntegerPrimaryKey(table.Columns[i]) ? i : -1;
+        }
+
+        return -1;
+    }
+
+    internal static bool NeedsPrimaryKeyIndex(TableInfo table)
+        => (table.PkColumnIndex >= 0 || table.PrimaryKeyColumns.Count > 0) && RowidAliasColumn(table) < 0;
+
+    private static List<string> PrimaryKeyColumnNames(CreateTableStmt ct)
+    {
+        foreach (var definition in ct.Columns)
+        {
+            if (definition.PrimaryKey)
+                return new List<string> { definition.Name };
+        }
+
+        foreach (var constraint in ct.Constraints)
+        {
+            if (constraint.Type == TableConstraint.Kind.PrimaryKey && constraint.Columns.Count > 0)
+                return new List<string>(constraint.Columns);
+        }
+
+        return new List<string>();
+    }
+
     private static void AddAutoIndex(
-        List<IndexInfo> indexes, string tableName, TableInfo table, IReadOnlyList<string> columns, bool requireColumns)
+        List<IndexInfo> indexes,
+        string tableName,
+        TableInfo table,
+        IReadOnlyList<string> columns,
+        bool requireColumns,
+        bool isPrimaryKey)
     {
         foreach (string column in columns)
         {
@@ -108,7 +147,10 @@ internal static class SchemaObjectFactory
             return;
         }
 
-        indexes.Add(CreateAutoIndex(tableName, table, columns));
+        var index = CreateAutoIndex(tableName, table, columns);
+        index.IsPrimaryKey = isPrimaryKey;
+        if (!indexes.Exists(existing => string.Equals(existing.Name, index.Name, StringComparison.OrdinalIgnoreCase)))
+            indexes.Add(index);
     }
 
     internal static TriggerInfo CreateTrigger(CreateTriggerStmt ct, string? sql, string schema = "main",

@@ -76,6 +76,53 @@ internal static class MetadataCompiler
             schema.AddTable(content);
     }
 
+    private static void EmitIndexRebuild(TableInfo table, IndexInfo idx, VdbeBuilder b, DatabaseSchema schema)
+    {
+        if (idx.RootPage <= 0)
+            return;
+
+        const int tableCursor = 0;
+        const int indexCursor = 1;
+        b.AllocCursor(2);
+        SchemaRouting.EmitDatabaseOp(b, Opcode.Clear, idx.RootPage, 0, 0, idx.Schema);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, tableCursor, table.RootPage > 0 ? table.RootPage : 1, table);
+        b.AddOp4Str(Opcode.OpenIndex, indexCursor, 0, 0, idx.Name);
+
+        var ctx = new CompileContext { Builder = b, Schema = schema };
+        ctx.Tables.Add((table.Name, table, tableCursor));
+
+        int endLabel = b.MakeLabel();
+        b.AddOp2(Opcode.Rewind, tableCursor, endLabel);
+        int loopTop = b.Vdbe.NOp;
+
+        int columnCount = idx.Columns.Count;
+        int keysBase = ctx.AllocTemp(columnCount + 1);
+        for (int i = 0; i < columnCount; i++)
+        {
+            var columnExpr = i < idx.ColumnExprs.Count ? idx.ColumnExprs[i] : null;
+            if (columnExpr != null)
+                ExprCompiler.Compile(columnExpr, keysBase + i, ctx);
+            else
+                ExprCompiler.EmitTableColumnRead(b, tableCursor, idx.ColumnIndexes[i], table, keysBase + i);
+        }
+        b.AddOp2(Opcode.Rowid, tableCursor, keysBase + columnCount);
+
+        int skipInsert = -1;
+        if (idx.WhereExpr != null)
+        {
+            int predicateReg = ctx.AllocTemp();
+            ExprCompiler.Compile(idx.WhereExpr, predicateReg, ctx);
+            skipInsert = b.AddOp3(Opcode.IfNot, predicateReg, 0, 0);
+        }
+
+        b.AddOp3(Opcode.IdxInsert, indexCursor, keysBase, columnCount);
+        if (skipInsert >= 0)
+            b.JumpHere(skipInsert);
+
+        b.AddOp2(Opcode.Next, tableCursor, loopTop);
+        b.ResolveLabel(endLabel);
+    }
+
     internal static void Compile(ReindexStmt rei, VdbeBuilder b, DatabaseSchema schema)
     {
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
@@ -107,56 +154,7 @@ internal static class MetadataCompiler
         }
 
         foreach (var (table, idx) in targets)
-        {
-            int tblCsr2 = 0, idxCsr2 = 1;
-            b.AllocCursor(2);
-            SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, tblCsr2, table.RootPage > 0 ? table.RootPage : 1, table);
-            b.AddOp4Str(Opcode.OpenIndex, idxCsr2, 0, 0, idx.Name);
-
-            b.AddOp2(Opcode.EphClear, idxCsr2, 0);
-
-            var rctx = new CompileContext { Builder = b, Schema = schema };
-            rctx.Tables.Add((table.Name, table, tblCsr2));
-
-            int endLbl2 = b.MakeLabel();
-            b.AddOp2(Opcode.Rewind, tblCsr2, endLbl2);
-            int loopTop2 = b.Vdbe.NOp;
-
-            int nIdxCols = idx.Columns.Count;
-            int keysBase = rctx.AllocTemp(nIdxCols + 1);
-            int idxRreg = keysBase + nIdxCols;
-
-            int notInIndex = -1;
-            if (idx.WhereExpr != null)
-            {
-                int predicateReg = rctx.AllocTemp();
-                ExprCompiler.Compile(idx.WhereExpr, predicateReg, rctx);
-                notInIndex = b.AddOp3(Opcode.IfNot, predicateReg, 0, 0);
-            }
-
-            for (int ci3 = 0; ci3 < nIdxCols; ci3++)
-            {
-                var columnExpr = ci3 < idx.ColumnExprs.Count ? idx.ColumnExprs[ci3] : null;
-                if (columnExpr != null)
-                {
-                    ExprCompiler.Compile(columnExpr, keysBase + ci3, rctx);
-                    continue;
-                }
-
-                int colPos = idx.ColumnIndexes.Count > ci3 ? idx.ColumnIndexes[ci3] : ci3;
-                b.AddOp3(Opcode.Column, tblCsr2, colPos, keysBase + ci3);
-            }
-            b.AddOp2(Opcode.Rowid, tblCsr2, idxRreg);
-
-            int keyRec2 = rctx.AllocTemp();
-            b.AddOp3(Opcode.MakeRecord, keysBase, nIdxCols + 1, keyRec2);
-            b.AddOp4Str(Opcode.IdxInsert, idxCsr2, keyRec2, 0, idx.Name);
-            if (notInIndex >= 0)
-                b.JumpHere(notInIndex);
-
-            b.AddOp2(Opcode.Next, tblCsr2, loopTop2);
-            b.ResolveLabel(endLbl2);
-        }
+            EmitIndexRebuild(table, idx, b, schema);
 
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
@@ -182,7 +180,7 @@ internal static class MetadataCompiler
         if (expanded != null)
         {
             for (int i = 0; i < expanded.Count; i++)
-                ti.Columns.Add(new ColumnInfo { Name = expanded[i], Index = i });
+                ti.Columns.Add(new ColumnInfo { Name = expanded[i], Index = i, ResultAffinity = ResultColumnAffinity(subSel, i, schema) });
             return ti;
         }
 
@@ -192,9 +190,36 @@ internal static class MetadataCompiler
             string colName = (columnNames != null && idx < columnNames.Count)
                 ? columnNames[idx]
                 : col.Alias ?? (col.Expression?.Kind == ExprKind.Column ? col.Expression.Name ?? $"col{idx}" : $"col{idx}");
-            ti.Columns.Add(new ColumnInfo { Name = colName, Index = idx++ });
+            ti.Columns.Add(new ColumnInfo { Name = colName, Index = idx, ResultAffinity = ResultColumnAffinity(subSel, idx, schema) });
+            idx++;
         }
         return ti;
+    }
+
+    internal static void ApplyResultAffinities(TableInfo table, Select body, DatabaseSchema schema)
+    {
+        for (int i = 0; i < table.Columns.Count; i++)
+            table.Columns[i].ResultAffinity = ResultColumnAffinity(body, i, schema);
+    }
+
+    internal static Affinity ResultColumnAffinity(Select subSel, int column, DatabaseSchema? schema)
+    {
+        if (schema == null)
+            return Affinity.None;
+        var branches = new List<Select>();
+        for (var branch = subSel; branch != null; branch = branch.Prior)
+            branches.Add(branch);
+        var scope = new CompileContext { Schema = schema };
+        for (int i = branches.Count - 1; i >= 0; i--)
+        {
+            var branch = branches[i];
+            if (branch.Columns.Exists(c => c.IsStar || c.TableStar != null || c.Expression?.Kind == ExprKind.Star))
+                return Affinity.None;
+            Affinity affinity = ExprCompiler.SelectColumnAffinity(branch, column, scope);
+            if (affinity != Affinity.None)
+                return affinity;
+        }
+        return Affinity.None;
     }
 
     internal static TableInfo MakeTvfTableInfo(string funcName, string alias)

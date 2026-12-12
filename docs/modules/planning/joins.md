@@ -34,13 +34,17 @@
 ### 3. Strategy labels (`SelectPlanBuilder.ChooseJoinKind`)
 RowidLookupJoin > IndexedJoin > HashJoin > NestedLoopJoin, decided from the first `=` conjunct that names an inner column. See [core-models.md](core-models.md).
 
-### 4. Emission (`AnalyzePhysicalJoins`, `EmitSelect`)
-- LEFT and FULL items get a matched register (`MatchedRegs`) used for null-row emission.
-- `RowidLookupJoin`: `TryGetRowidJoinProbe` requires the whole ON to be a single `=` between the inner IPK/rowid and an outer-only expression; emits `MustBeInt` + `NotExists`.
-- `IndexedJoin`: `TryGetIndexJoinProbe` (skips partial indexes) builds a key; the probe is deferred until after earlier predicates when it references another index-probed cursor. Emits `SeekGE` + `IdxGT`, then either a covered-column cache or `IdxRowid` + `NotExists`. Residual ON terms are compiled separately.
-- `HashJoin`: `EmitPhysicalHashJoinBuilds` emits `BuildHashTable`, scans the inner table once with `AddRowToHashTable`; the probe uses `ProbeHashTable` and loops over matching rowids.
-- If a labelled strategy cannot be realised (no usable probe/key) the inner table is scanned with `Rewind` and the ON condition is a plain filter.
-- FULL JOIN unmatched right rows come from `EmitPhysicalFullOuterUnmatchedRows`.
+### 4. Emission (`AnalyzePhysicalJoins`, `EmitInnerJoinLoopHeads`, `EmitInnerJoinLoopTails`)
+- `AnalyzePhysicalJoins` (and `AnalyzePhysicalAggregateJoinState` for aggregates) picks, per inner FROM item, a rowid probe, an index probe, a hash key or a plain scan. LEFT and FULL items get a matched register (`MatchedRegs`).
+- `PhysicalSelectCompiler.JoinLoopEmission.cs` emits the inner loops for all three consumers (plain projection and sorter in `EmitSelect`, `EmitGroupedAggregateRowQualification`, `EmitNoGroupAggregatePredicates`). For each item `i`, in FROM order, one block: reset matched/null-mode registers, TVF open, R-tree filter, open and position the cursor, check the rest of the ON clause (failure jumps to `next_i`), set matched, then the continue label `cont_i`. Every probe key is compiled after all earlier items are positioned, so a key may reference any earlier item.
+  - `RowidLookupJoin`: `TryGetRowidJoinProbe` requires the whole ON to be a single `=` between the inner IPK/rowid and an outer-only expression; `MustBeInt` + `NotExists`, no loop.
+  - `IndexedJoin`: `TryGetIndexJoinProbe` (skips partial indexes) builds a key; NULL key parts skip the item (`=` never matches NULL); `SeekGE` + `IdxGT`, then either a covered-column cache or `IdxRowid` + `NotExists`; the residual ON is checked.
+  - `HashJoin`: `EmitPhysicalHashJoinBuilds` fills the table once before the outer loop; the probe uses `ProbeHashTable` and `NextHashMatch`, and the full ON is re-checked.
+  - Otherwise `Rewind`/`Next` with the ON as a filter.
+- The caller emits the body (WHERE, result row, sorter insert or aggregate step) once, then `EmitInnerJoinLoopTails` closes the loops innermost first. At the end of a LEFT/FULL item that matched nothing it runs `NullRow`, sets the null-mode register and jumps back to `cont_i`, so the NULL-extended row flows through the later items, the WHERE clause and the body like any other row; `next_i` leaves the item when null mode is set. This is SQLite's `iLeftJoin` scheme.
+- Column caches: a LEFT/FULL item compiles its block with a copy of the column-register dictionary and never caches its own columns (index-covered caches, `IndexProbeRowidOnly`, `NotExistsExistsOnly` are disabled), because the jump to `cont_i` skips the code that would fill them.
+- FULL JOIN unmatched right rows come from `EmitPhysicalFullOuterUnmatchedRows` after the loops (two FROM items only).
+- Outer-key streaming GROUP BY (`IsOuterKeyStreamingGroupBy`) emits a group only when the body ran for that outer row (`StreamingGroupRowsReg`), so an inner join or a WHERE that removes every joined row produces no group.
 
 ## Invariants
 
@@ -57,19 +61,18 @@ None in this folder. Hash tables are rented at runtime from `HashTablePool` (Exe
 
 ## Tests
 
-`Sql/JoinTests.cs`, `Execution/HashJoinTests.cs`, `Sql/CoreGapProbeTests.cs` (JoinOrderPlanner), `Sql/FeatureProbeTests.cs` (RIGHT JOIN), `Compiler/PlanInvariantValidatorTests.cs`, `Sql/SqliteDifferentialTests.cs`.
+`Sql/PlannerJoinDifferentialTests.cs` (join chains, LEFT JOIN followed by joins, aggregates over joins, `t.*`, with and without indexes), `Sql/JoinTests.cs`, `Execution/HashJoinTests.cs`, `Sql/CoreGapProbeTests.cs` (JoinOrderPlanner), `Sql/FeatureProbeTests.cs` (RIGHT JOIN), `Compiler/PlanInvariantValidatorTests.cs`, `Sql/SqliteDifferentialTests.cs`.
 
 ## How to change it
 
 - New heuristic reorder: add a method to `PhysicalJoinReorderRules.Apply`. It runs before `JoinOrderPlanner`, so the cost-based planner sees your output as the identity order. Copy items with `CloneFromItem` (it does not copy `FuncName`/`FuncArgs`; only use it for plain tables).
-- New strategy: add a `PhysicalPlanKind`, choose it in `ChooseJoinKind`, realise it in `AnalyzePhysicalJoins` and the loop-open/loop-tail code in `EmitSelect` and `JoinTailCompilation`, and also in the aggregate join paths (`GroupedAggregateStartup`, `NoGroupAggregateCompilation`). Update `PlanInvariantValidator`.
+- New strategy: add a `PhysicalPlanKind`, choose it in `ChooseJoinKind`, choose it in `AnalyzePhysicalJoins`/`AnalyzePhysicalAggregateJoinState` and realise it in `EmitInnerJoinLoopHead`/`EmitInnerJoinLoopTails` (shared by every consumer). Update `PlanInvariantValidator`.
 - Test with LEFT JOIN null rows, NULL join keys, duplicate keys, mixed integer/real keys, and `SELECT *` column order.
 
 ## Known issues and risks
 
 All reproduced with the Release build unless marked.
-- **LEFT JOIN followed by another join.** `b LEFT JOIN a ON .. JOIN c ON c.bid = b.id` returns the NULL-extended row of `b` joined to an unrelated `c` row, and `.. LEFT JOIN c` repeats rows (reproduced; also reached through `a RIGHT JOIN b JOIN c`). Not traced; it is in the generic join loop, not the RIGHT JOIN rewrite.
 - **RIGHT JOIN USING** returns the cross product (`USING` is not bound, see W1b.2).
-- **Hash join keys.** `HashJoinTable.HashMem` hashes an integral REAL like the equal integer, so `1` and `1.0` meet. Values equal only after affinity conversion (`'1'` vs `1`) or under a non-BINARY collation still hash apart and are missed (not fixed).
+- **Hash join keys.** `HashJoinTable.HashMem` hashes an integral REAL like the equal integer, so `1` and `1.0` meet. An equality whose comparison affinity would convert a key (`TEXT` column = `INTEGER` column) is not used as a hash key (`HashKeyNeedsNoConversion`), so the join falls back to a probe or a nested loop with the ON check. An index probe is used only when the index column serves the comparison affinity (`ExprCompiler.IndexColumnServesComparison`) and its key is converted (`IndexJoinProbe.KeyAffinities`, `CompileIndexProbeKey`). Equalities whose comparison collation is not BINARY are never used as hash keys or index probes.
 - **Plan label vs execution.** `IndexedJoin` labelled for a partial index runs as a nested loop ([core-models.md](core-models.md)).
 - **Unqualified columns in `JoinOrderPlanner`.** `TryGetInnerColumn` requires `expr.TableName == innerAlias`, so ON clauses with unqualified columns are never probe-able and block reordering (performance only).

@@ -68,7 +68,8 @@ internal static partial class PhysicalSelectCompiler
         if (amountCol < 0)
             return false;
         string? amountType = table.Columns[amountCol].TypeName;
-        if (amountType == null || amountType.IndexOf("INT", StringComparison.OrdinalIgnoreCase) < 0)
+        if (amountType == null || amountType.IndexOf("INT", StringComparison.OrdinalIgnoreCase) < 0 ||
+            ExprCompiler.HasMissingFieldDefault(table.Columns[amountCol]))
             return false;
 
         int rootPage = table.RootPage > 0 ? table.RootPage : 1;
@@ -250,7 +251,8 @@ internal static partial class PhysicalSelectCompiler
         if (amountCol < 0)
             return false;
         string? amountType = table.Columns[amountCol].TypeName;
-        if (amountType == null || amountType.IndexOf("INT", StringComparison.OrdinalIgnoreCase) < 0)
+        if (amountType == null || amountType.IndexOf("INT", StringComparison.OrdinalIgnoreCase) < 0 ||
+            ExprCompiler.HasMissingFieldDefault(table.Columns[amountCol]))
             return false;
 
         int rootPage = table.RootPage > 0 ? table.RootPage : 1;
@@ -422,6 +424,8 @@ internal static partial class PhysicalSelectCompiler
 
         if (windowExpr == null || windowResultIndex < 0)
             return false;
+        if (windowFn == "TOTAL" || (windowFn == "SUM" && !WindowArgumentNeverNull(windowArg, ctx)))
+            return false;
 
         var orderBy = windowExpr.Over!.OrderBy!;
         var orderExpr = orderBy[0].Expr;
@@ -574,6 +578,18 @@ internal static partial class PhysicalSelectCompiler
         for (int i = 0; i < resultExprs.Count; i++)
             b.SetColName(i, 0, resultExprs[i].Alias ?? StatementSerializer.ExprToSql(resultExprs[i].Expression));
         return true;
+    }
+
+    private static bool WindowArgumentNeverNull(Expr? arg, CompileContext ctx)
+    {
+        if (arg == null)
+            return false;
+        if (arg.Kind == ExprKind.Rowid)
+            return true;
+        if (arg.Kind != ExprKind.Column || arg.Name == null)
+            return false;
+        var info = ctx.ResolveColumnFull(arg.TableName, arg.Name).colInfo;
+        return info != null && (info.NotNull || IsIntegerPrimaryKey(info));
     }
 
     private static bool TryGetStreamingRunningWindow(Expr? expr, out string fn, out Expr? arg)

@@ -1527,7 +1527,8 @@ internal static class LogicalPhysicalPlanBuilder
     private static bool IsComparableLiteral(BoundExpression expression)
         => expression.Kind == BoundExpressionKind.Literal &&
            expression.SourceKind != ExprKind.Lit_Null &&
-           IndexInfo.IsBinaryCollation(expression.Source.Collation);
+           IndexInfo.IsBinaryCollation(expression.Source.Collation) &&
+           !QueryPlanningHelpers.IsInexactIndexKey(expression.Source);
 
     private static bool IsBinaryOrderColumn(BoundExpression expression)
         => IndexInfo.IsBinaryCollation(expression.Source.Collation);

@@ -4,7 +4,13 @@ namespace SatsaviDB;
 
 public sealed partial class SatsaviConnection
 {
-    private readonly List<AttachedDatabase> _attachedDatabases = new();
+    private static readonly List<AttachedDatabase> s_noAttachedDatabases = new(0);
+    private List<AttachedDatabase>? _attachedDatabaseList;
+
+    private List<AttachedDatabase> _attachedDatabases => _attachedDatabaseList ?? s_noAttachedDatabases;
+
+    private void AddAttachedDatabase(AttachedDatabase database)
+        => (_attachedDatabaseList ??= new List<AttachedDatabase>()).Add(database);
     private bool _simulatedCrashInCommit;
 
     internal bool HasAttachedDatabases => _attachedDatabases.Count != 0;
@@ -299,6 +305,6 @@ public sealed partial class SatsaviConnection
                 ReportSuppressedCleanupFailure(exception, "detach-on-close");
             }
         }
-        _attachedDatabases.Clear();
+        _attachedDatabaseList?.Clear();
     }
 }

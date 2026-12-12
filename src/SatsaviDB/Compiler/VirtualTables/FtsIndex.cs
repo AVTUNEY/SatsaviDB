@@ -234,12 +234,25 @@ internal class FtsIndex
                 {
                     var result = new HashSet<long>();
                     foreach (var tok in MatchingTokens(node.Term!))
-                        if (Inverted.TryGetValue(tok, out var set))
+                    {
+                        if (!Inverted.TryGetValue(tok, out var set))
+                            continue;
+                        if (node.Columns == null)
+                        {
                             result.UnionWith(set);
+                            continue;
+                        }
+
+                        foreach (long rowid in set)
+                        {
+                            if (DocumentHasTokenInColumns(rowid, tok, node.Columns))
+                                result.Add(rowid);
+                        }
+                    }
                     return result;
                 }
             case QueryNodeKind.Phrase:
-                return EvalPhrase(node.PhraseTerms!);
+                return EvalPhrase(node.PhraseTerms!, node.Columns);
             case QueryNodeKind.And:
                 {
                     var left = EvalQuery(node.Left!);
@@ -264,7 +277,25 @@ internal class FtsIndex
         }
     }
 
-    private HashSet<long> EvalPhrase(List<string> terms)
+    private bool DocumentHasTokenInColumns(long rowid, string token, HashSet<int> columns)
+    {
+        if (!_docTokens.TryGetValue(rowid, out var tokenizedVals))
+            return false;
+        foreach (int column in columns)
+        {
+            if (column >= tokenizedVals.Length || tokenizedVals[column] == null)
+                continue;
+            foreach (string candidate in tokenizedVals[column])
+            {
+                if (string.Equals(candidate, token, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private HashSet<long> EvalPhrase(List<string> terms, HashSet<int>? columns)
     {
         var phraseTerms = new List<string>(terms.Count);
         HashSet<long>? candidates = null;
@@ -286,9 +317,10 @@ internal class FtsIndex
         foreach (var rowid in candidates)
         {
             if (!_docTokens.TryGetValue(rowid, out var tokenizedVals)) continue;
-            foreach (var tokens in tokenizedVals)
+            for (int column = 0; column < tokenizedVals.Length; column++)
             {
-                if (tokens == null || tokens.Length == 0) continue;
+                var tokens = tokenizedVals[column];
+                if (tokens == null || tokens.Length == 0 || (columns != null && !columns.Contains(column))) continue;
                 for (int i = 0; i <= tokens.Length - phraseTerms.Count; i++)
                 {
                     bool match = true;
@@ -329,6 +361,7 @@ internal class FtsIndex
         public string? Term;
         public List<string>? PhraseTerms;
         public QueryNode? Left, Right;
+        public HashSet<int>? Columns;
     }
 
     private QueryNode? ParseQuery(string query)
@@ -357,7 +390,7 @@ internal class FtsIndex
                !string.Equals(toks[pos], "OR", StringComparison.OrdinalIgnoreCase) &&
                toks[pos] != ")")
         {
-            if (toks[pos] == "-")
+            if (toks[pos] == "-" && !IsColumnFilterAt(toks, pos + 1))
             {
                 left = ParseExclusion(left, toks, ref pos);
                 continue;
@@ -372,7 +405,7 @@ internal class FtsIndex
 
     private QueryNode? ParseExclusion(QueryNode? left, List<string> toks, ref int pos)
     {
-        if (pos >= toks.Count || toks[pos] != "-")
+        if (pos >= toks.Count || toks[pos] != "-" || IsColumnFilterAt(toks, pos + 1))
             return left ?? ParseNot(toks, ref pos);
         pos++;
         var excluded = ParseAtom(toks, ref pos);
@@ -397,6 +430,12 @@ internal class FtsIndex
     private QueryNode? ParseAtom(List<string> toks, ref int pos)
     {
         if (pos >= toks.Count) return null;
+        if (TryParseColumnFilter(toks, ref pos, out var columns))
+        {
+            var filtered = ParseAtom(toks, ref pos);
+            RestrictToColumns(filtered, columns);
+            return filtered;
+        }
         if (toks[pos] == "(")
         {
             pos++;
@@ -416,6 +455,85 @@ internal class FtsIndex
         return new QueryNode { Kind = QueryNodeKind.Term, Term = t };
     }
 
+    private static bool IsColumnFilterAt(List<string> toks, int pos)
+    {
+        if (pos >= toks.Count)
+            return false;
+        if (toks[pos] == "{")
+            return true;
+        return pos + 1 < toks.Count && toks[pos + 1] == ":" && IsBareword(toks[pos]);
+    }
+
+    private static bool IsBareword(string token)
+        => token.Length > 0 && token[0] != '"' && token is not ("(" or ")" or "-" or ":" or "{" or "}");
+
+    private bool TryParseColumnFilter(List<string> toks, ref int pos, out HashSet<int> columns)
+    {
+        columns = new HashSet<int>();
+        bool negated = toks[pos] == "-";
+        int start = negated ? pos + 1 : pos;
+        if (!IsColumnFilterAt(toks, start))
+            return false;
+
+        var names = new List<string>();
+        int next = start;
+        if (toks[next] == "{")
+        {
+            next++;
+            while (next < toks.Count && toks[next] != "}")
+                names.Add(toks[next++]);
+            next++;
+        }
+        else
+        {
+            names.Add(toks[next++]);
+        }
+
+        if (next >= toks.Count || toks[next] != ":")
+            throw new SatsaviException("fts5: syntax error near \"" + (next < toks.Count ? toks[next] : "") + "\"");
+        pos = next + 1;
+
+        var named = new HashSet<int>();
+        foreach (string name in names)
+        {
+            int index = ContentColumns.FindIndex(column => string.Equals(column, name, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+                throw new SatsaviException($"no such column: {name}");
+            named.Add(index + 1);
+        }
+
+        if (!negated)
+        {
+            columns = named;
+            return true;
+        }
+
+        for (int column = 1; column <= ContentColumns.Count; column++)
+        {
+            if (!named.Contains(column))
+                columns.Add(column);
+        }
+
+        return true;
+    }
+
+    private static void RestrictToColumns(QueryNode? node, HashSet<int> columns)
+    {
+        if (node == null)
+            return;
+        if (node.Kind is QueryNodeKind.Term or QueryNodeKind.Phrase)
+        {
+            if (node.Columns == null)
+                node.Columns = new HashSet<int>(columns);
+            else
+                node.Columns.IntersectWith(columns);
+            return;
+        }
+
+        RestrictToColumns(node.Left, columns);
+        RestrictToColumns(node.Right, columns);
+    }
+
     private static List<string> TokenizeQuery(string query)
     {
         var result = new List<string>();
@@ -431,15 +549,15 @@ internal class FtsIndex
                 i = end + 1;
                 continue;
             }
-            if (query[i] == '(' || query[i] == ')' || query[i] == '-')
+            if (query[i] is '(' or ')' or '-' or ':' or '{' or '}')
             {
-                result.Add(query[i] == '(' ? "(" : query[i] == ')' ? ")" : "-");
+                result.Add(query[i].ToString());
                 i++;
                 continue;
             }
             int start = i;
             while (i < query.Length && !char.IsWhiteSpace(query[i]) &&
-                   query[i] != '(' && query[i] != ')')
+                   query[i] is not ('(' or ')' or ':' or '{' or '}' or '"'))
                 i++;
             result.Add(query[start..i]);
         }

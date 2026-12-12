@@ -42,6 +42,8 @@ internal static partial class PhysicalSelectCompiler
         {
             if (rc.Expression?.Kind != ExprKind.Column || rc.Expression.Name == null)
                 return false;
+            if (!IndexInfo.IsBinaryCollation(ExprCompiler.GetOrderByCollation(rc.Expression, ctx)))
+                return false;
 
             distinctColNames.Add(rc.Expression.Name);
         }

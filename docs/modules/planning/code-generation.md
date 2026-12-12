@@ -36,22 +36,24 @@ See [README.md](README.md#end-to-end-flow) for the full ordered lists. Rules tha
 ### Tier-2 fast-path chain (`TryCompilePhysicalFastPath`)
 `TryCompileSimpleCountStar` -> `TryCompileSimpleTableAggregates` -> `TryCompileThreeBucketCaseCount` -> (window queries) `TryCompileStreamingBoundedRowsSumWindow`, `TryCompileStreamingLagLeadDiffWindow`, `TryCompileStreamingRankDenseRankWindow`, `TryCompileStreamingPartitionedRowNumberWindow`, `TryCompileStreamingOrderedRunningWindow` -> `TryCompileIndexedCountGroupBy`. Recursive-CTE counter fast paths run earlier, before sources are opened.
 
+ORDER BY ordinals over `*`/`t.*` are replaced by the expanded column (`SelectNormalizer.ResolveOrdinalsOverStar`, also run at the start of `TryCompile`); if a source's columns are unknown, tier 1 rejects the query (`HasOrdinalOverStar`) and tier 2 resolves the ordinal after expansion (`ResolveOrderByAliases`).
+
 ### Generic non-aggregate loop (`EmitSelect`, `!isAgg` branch)
 1. Compile LIMIT and OFFSET into registers; `IfNot limit -> limitZeroLabel` exits immediately for LIMIT 0.
-2. Single-table shortcuts (DISTINCT index, ordered index, rowid equality/range, index access, multi-point, LIKE prefix). Each emits a full program and returns.
+2. Single-table shortcuts (DISTINCT index, only for BINARY columns because index order is binary; ordered index, rowid equality/range, index access, multi-point, LIKE prefix). Each emits a full program and returns.
 3. `AnalyzePhysicalJoins` ([joins.md](joins.md)); split WHERE into `earlyWhere` (only outer cursor) and `lateWhere` (`SplitWhereForCursor`); extract an FTS5 `MATCH` into an `FtsScan`.
 4. `PlanPhysicalOuterAccess` picks how the outer table is read (index, IN-value ephemeral, rowid range, or full scan).
-5. Emit nested loops: for each inner cursor a rowid probe, index probe (immediate or deferred), hash probe, or `Rewind`.
-6. Join ON conditions and `lateWhere` jump to `skipLabel`. Covered-column register caches (`predicateColumnRegs`) let predicates read index columns without touching the table.
-7. Output: sorter insert (with optional `SorterCheck`/`SorterCheckColumnProduct` top-K pruning for literal LIMIT without OFFSET/WITH TIES), or direct projection with OFFSET countdown, DISTINCT via `MakeRecord`/`EphHas`/`EphAdd`, and `DecrJumpZero` on the limit.
-8. Loop tails (`EmitPhysicalDirectJoinLoopTail`, `EmitPhysicalOrderedJoinLoopTail`) emit LEFT JOIN null rows and `Next`; the non-sorter, non-skip branch also emits FULL JOIN unmatched rows.
+5. `EmitInnerJoinLoopHeads` emits one nested loop per inner cursor (rowid probe, index probe, hash probe or `Rewind`), each followed by its ON check ([joins.md](joins.md)).
+6. `lateWhere` jumps to `skipLabel`. Covered-column register caches (`predicateColumnRegs`) let predicates read index columns without touching the table.
+7. Output: sorter insert (with optional `SorterCheck`/`SorterCheckColumnProduct` top-K pruning for literal LIMIT without OFFSET/WITH TIES), or direct projection with OFFSET countdown, DISTINCT via a key record (`DistinctKeyEmission.EmitKeyRecord`: `MakeRecord` with `DistinctKeyRecord`, so `12` and `12.0` and, per column collation, NOCASE/RTRIM variants give one key) plus `EphHas`/`EphAdd`, and `DecrJumpZero` on the limit.
+8. `EmitPhysicalJoinLoopTail` closes the inner loops (`EmitInnerJoinLoopTails`, which re-enters the body for LEFT JOIN null rows) and advances the outer cursor; the non-skip branches then emit FULL JOIN unmatched rows.
 
 ### DISTINCT over several index ranges
 Tier 1 allocates the DISTINCT set inside `EmitProjectedColumns`, once per emitted row loop, so the unrolled multi-point and LIKE-prefix emitters would get one set per value; `TryCompile` rejects DISTINCT for those access kinds. Tier 2's `TryCompilePhysicalIndexMultiPoint` has no DISTINCT handling and is skipped for DISTINCT queries.
 
 ### LIMIT/OFFSET conventions
 - Tier 1 only compiles LIMIT/OFFSET that are non-negative integer literals and refuses `WITH TIES` (`CanCompileSimpleLimit`). When a sorter is used, limit/offset are applied in `EmitSortDrain` instead of per row.
-- Tier 2 compiles any expression into registers. With DISTINCT, OFFSET is counted down after the de-duplication check (`EmitPhysicalDirectProjectionResult` `offsetAfterDistinctReg`, also in `EmitPhysicalDirectOuterNullResult`, which now de-duplicates LEFT JOIN null rows too). The single-table rowid-range, index and multi-point shortcuts have no DISTINCT handling and are skipped for DISTINCT queries; tier 1 rejects unsorted DISTINCT with OFFSET.
+- Tier 2 compiles any expression into registers. With DISTINCT, OFFSET is counted down after the de-duplication check (`EmitPhysicalDirectProjectionResult` `offsetAfterDistinctReg`; LEFT JOIN null rows go through the same code). The single-table rowid-range, index and multi-point shortcuts have no DISTINCT handling and are skipped for DISTINCT queries; tier 1 rejects unsorted DISTINCT with OFFSET.
 
 ## Invariants
 
@@ -78,7 +80,7 @@ Tier 1 allocates the DISTINCT set inside `EmitProjectedColumns`, once per emitte
 5. Tests: add SQLite differential cases (`SqliteSemanticDifferentialTests`) covering NULLs in key and payload, duplicate keys, collation, DISTINCT, ORDER BY, LIMIT/OFFSET; add an equivalence test that compares results with the shape slightly perturbed so the general path runs (for example add `+ 0` to a column); add an allocation/performance case in `Performance/` if the motivation is speed.
 6. EXPLAIN shows the tier (marker) but not which emitter ran; assert on a distinctive opcode instead.
 
-**Changing the generic loop**: it is one ~850-line method with label bookkeeping shared across ~20 local arrays (`PhysicalJoinAnalysis`). Change one branch at a time and run `JoinTests`, `LimitPushdownTests`, `WithTiesTests`.
+**Changing the generic loop**: `EmitSelect` is one long method with label bookkeeping shared across local arrays (`PhysicalJoinAnalysis`); join loops themselves live in `JoinLoopEmission.cs`. Change one branch at a time and run `JoinTests`, `LimitPushdownTests`, `WithTiesTests`.
 
 ## Known issues and risks
 

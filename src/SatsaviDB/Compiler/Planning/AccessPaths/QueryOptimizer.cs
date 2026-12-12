@@ -538,6 +538,8 @@ internal static class QueryOptimizer
             return select;
         if (sub.CompoundOp != CompoundOp.None || sub.Prior != null)
             return select;
+        if (AggregatesOrWindows(select) && (ReshapesRows(sub) || sub.OrderBy != null))
+            return select;
 
         var outputMap = BuildDerivedOutputMap(sub);
         if (outputMap.Count == 0)
@@ -562,6 +564,23 @@ internal static class QueryOptimizer
             collapsed.OriginalSql = select.OriginalSql;
         return collapsed;
     }
+
+    private static bool AggregatesOrWindows(Select select)
+    {
+        foreach (var column in select.Columns)
+            if (column.Expression != null &&
+                (SqlCompilerUtilities.ContainsAggCall(column.Expression) || ContainsWindowCall(column.Expression)))
+                return true;
+        if (select.OrderBy != null)
+            foreach (var item in select.OrderBy)
+                if (SqlCompilerUtilities.ContainsAggCall(item.Expr) || ContainsWindowCall(item.Expr))
+                    return true;
+        return false;
+    }
+
+    private static bool ReshapesRows(Select sub)
+        => sub.Distinct || sub.GroupBy != null || sub.Having != null || sub.Limit != null || sub.Offset != null ||
+           sub.WindowDefs != null || AggregatesOrWindows(sub);
 
     private static Select FlattenSimpleDerivedTables(Select select, bool caseSensitiveLike)
     {

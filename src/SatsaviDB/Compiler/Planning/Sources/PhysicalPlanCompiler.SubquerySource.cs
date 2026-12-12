@@ -10,7 +10,7 @@ internal static partial class PhysicalPlanCompiler
         VdbeBuilder b,
         DatabaseSchema schema)
     {
-        if (!CanCompileSubquerySourceProjection(select, out var from, out var table, out var projectedColumns, out var executionSelect))
+        if (!CanCompileSubquerySourceProjection(select, schema, out var from, out var table, out var projectedColumns, out var executionSelect))
             return false;
 
         EmitProgramHeader(b);
@@ -56,6 +56,7 @@ internal static partial class PhysicalPlanCompiler
 
     private static bool CanCompileSubquerySourceProjection(
         Select select,
+        DatabaseSchema schema,
         out FromItem from,
         out TableInfo table,
         out List<ColumnInfo> projectedColumns,
@@ -95,7 +96,7 @@ internal static partial class PhysicalPlanCompiler
             return false;
         }
 
-        table = BuildSubquerySourceTableInfo(from);
+        table = BuildSubquerySourceTableInfo(from, schema);
 
         if (select.Where != null && !CanCompileSingleTableExpression(select.Where, from, table))
             return false;
@@ -116,7 +117,7 @@ internal static partial class PhysicalPlanCompiler
         return TryBuildProjectionColumns(select, from, table, out executionSelect, out projectedColumns);
     }
 
-    private static TableInfo BuildSubquerySourceTableInfo(FromItem from)
+    private static TableInfo BuildSubquerySourceTableInfo(FromItem from, DatabaseSchema schema)
     {
         var source = GetSubqueryResultShape(from.SubSelect!);
         var table = new TableInfo
@@ -131,6 +132,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 Name = GetSubquerySourceColumnName(source.Columns[i], i),
                 Index = i,
+                ResultAffinity = MetadataCompiler.ResultColumnAffinity(from.SubSelect!, i, schema),
             });
         }
 

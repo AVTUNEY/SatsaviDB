@@ -55,10 +55,12 @@ public sealed partial class SatsaviConnection
             }
             ReloadStorageForWriter(path,
                 refreshStorage: !attachedSharedStorage,
-                rebaseLogicalState: requiresLogicalRebase);
+                rebaseLogicalState: requiresLogicalRebase,
+                refreshCacheForBegin: attachedSharedStorage && !retainsLease);
         }
         catch
         {
+            _btree?.EndWriterTurn();
             lease.Dispose();
             throw;
         }
@@ -103,7 +105,8 @@ public sealed partial class SatsaviConnection
     private void ReloadStorageForWriter(
         string path,
         bool refreshStorage = true,
-        bool rebaseLogicalState = true)
+        bool rebaseLogicalState = true,
+        bool refreshCacheForBegin = false)
     {
         if (_openedVfs == null || _btree == null)
             throw new SatsaviException("database storage is not open", ResultCode.Misuse);
@@ -113,6 +116,12 @@ public sealed partial class SatsaviConnection
         {
             _btree.PrepareWriterBegin(cacheSafe: false);
             var rc = _btree.RefreshReadSnapshot(forceCacheReload: true);
+            if (rc != ResultCode.OK)
+                throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);
+        }
+        else if (refreshCacheForBegin)
+        {
+            var rc = _btree.RefreshWriterCacheBeforeBegin();
             if (rc != ResultCode.OK)
                 throw new SatsaviException($"Cannot refresh database '{path}' for writing.", rc);
         }
@@ -336,6 +345,7 @@ public sealed partial class SatsaviConnection
         {
             var lease = Interlocked.Exchange(ref _lease, null);
             if (lease == null) return;
+            _connection._btree?.EndWriterTurn();
             try { lease.Dispose(); }
             finally
             {

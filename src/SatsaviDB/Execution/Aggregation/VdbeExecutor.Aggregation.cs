@@ -335,9 +335,7 @@ internal sealed partial class VdbeExecutor
 
         long rowCount = 0;
         long nonNullCount = 0;
-        long sumLong = 0;
-        double sumDouble = 0.0;
-        bool sumOverflowed = false;
+        var sum = new SumAccumulator();
         bool hasValue = false;
         long min = 0;
         long max = 0;
@@ -374,19 +372,7 @@ internal sealed partial class VdbeExecutor
             if (!isNull)
             {
                 nonNullCount++;
-                if (!sumOverflowed)
-                {
-                    try
-                    {
-                        sumLong = checked(sumLong + value);
-                    }
-                    catch (OverflowException)
-                    {
-                        sumOverflowed = true;
-                    }
-                }
-
-                sumDouble += value;
+                sum.AddInteger(value);
 
                 if (!hasValue)
                 {
@@ -416,21 +402,13 @@ internal sealed partial class VdbeExecutor
                     dest.SetInt64(fn.ArgCount == 0 ? rowCount : nonNullCount);
                     break;
                 case SatsaviAggFastKind.Sum:
-                    if (!hasValue)
-                        dest.SetNull();
-                    else if (sumOverflowed)
-                        throw SumIntegerOverflow();
-                    else
-                        dest.SetInt64(sumLong);
+                    SetSumResult(ref dest, in sum);
                     break;
                 case SatsaviAggFastKind.Total:
-                    dest.SetDouble(hasValue ? sumDouble : 0.0);
+                    dest.SetDouble(sum.RealTotal);
                     break;
                 case SatsaviAggFastKind.Avg:
-                    if (nonNullCount == 0)
-                        dest.SetNull();
-                    else
-                        dest.SetDouble(sumDouble / nonNullCount);
+                    SetAverageResult(ref dest, in sum);
                     break;
                 case SatsaviAggFastKind.Min:
                     if (!hasValue)
@@ -505,11 +483,7 @@ internal sealed partial class VdbeExecutor
         int smallInnerRowidLength = 0;
         bool smallInnerRowidsDense = false;
         bool hasSmallInnerRowidSet = false;
-        long sumInt = 0;
-        double sumDouble = 0;
-        bool hasReal = false;
-        bool hasValue = false;
-        bool overflow = false;
+        var sum = new SumAccumulator();
 
         try
         {
@@ -591,7 +565,7 @@ internal sealed partial class VdbeExecutor
 
                         if (exists && !valueNull)
                         {
-                            StepRowidJoinSumInt64(intValue, hasReal, ref sumInt, ref sumDouble, ref hasValue, ref overflow);
+                            sum.AddInteger(intValue);
                         }
                     }
                 }
@@ -621,7 +595,7 @@ internal sealed partial class VdbeExecutor
 
                         if (exists)
                         {
-                            StepRowidJoinSumValue(in value, ref sumInt, ref sumDouble, ref hasReal, ref hasValue, ref overflow);
+                            sum.Add(in value);
                         }
                     }
                 }
@@ -629,14 +603,7 @@ internal sealed partial class VdbeExecutor
                 AdvanceAggregateCursor(outerBt, out rc, out found);
             }
 
-            if (!hasValue)
-                dest.SetNull();
-            else if (overflow)
-                throw SumIntegerOverflow();
-            else if (!hasReal)
-                dest.SetInt64(sumInt);
-            else
-                dest.SetDouble(sumDouble);
+            SetSumResult(ref dest, in sum);
             outer.NullRow = true;
         }
         finally
@@ -831,21 +798,13 @@ internal sealed partial class VdbeExecutor
     {
         public string? Label;
         public long Count;
-        public long SumInt;
-        public double SumDouble;
-        public bool HasReal;
-        public bool HasValue;
-        public bool Overflow;
+        public SumAccumulator Sum;
 
         public void Reset()
         {
             Label = null;
             Count = 0;
-            SumInt = 0;
-            SumDouble = 0;
-            HasReal = false;
-            HasValue = false;
-            Overflow = false;
+            Sum = default;
         }
     }
 
@@ -898,14 +857,7 @@ internal sealed partial class VdbeExecutor
         var group = state.Entries[state.ReadIndex];
         SetRowidJoinGroupLabel(ref _v.AMem[resultBase], group.Label);
         _v.AMem[resultBase + 1].SetInt64(group.Count);
-        if (!group.HasValue)
-            _v.AMem[resultBase + 2].SetNull();
-        else if (group.Overflow)
-            throw SumIntegerOverflow();
-        else if (!group.HasReal)
-            _v.AMem[resultBase + 2].SetInt64(group.SumInt);
-        else
-            _v.AMem[resultBase + 2].SetDouble(group.SumDouble);
+        SetSumResult(ref _v.AMem[resultBase + 2], in group.Sum);
     }
 
     private void CleanupRowidJoinGroupResultStates()
@@ -1248,185 +1200,36 @@ internal sealed partial class VdbeExecutor
     {
         SetRowidJoinGroupLabel(ref _v.AMem[tempBase], group.Label);
         _v.AMem[tempBase + 1].SetInt64(group.Count);
-        if (!group.HasValue)
-            _v.AMem[tempBase + 2].SetNull();
-        else if (group.Overflow)
-            throw SumIntegerOverflow();
-        else if (!group.HasReal)
-            _v.AMem[tempBase + 2].SetInt64(group.SumInt);
-        else
-            _v.AMem[tempBase + 2].SetDouble(group.SumDouble);
+        SetSumResult(ref _v.AMem[tempBase + 2], in group.Sum);
 
         sorter.AddRow(_v.AMem, tempBase, 3);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void StepRowidJoinGroupInt64(RowidJoinGroupState group, long value)
-    {
-        group.HasValue = true;
-        if (group.HasReal || group.Overflow)
-        {
-            group.SumDouble += value;
-        }
-        else
-        {
-            if (WillInt64AddOverflow(group.SumInt, value))
-            {
-                group.Overflow = true;
-                group.SumDouble = (double)group.SumInt + value;
-            }
-            else
-            {
-                group.SumInt += value;
-            }
-        }
-    }
+        => group.Sum.AddInteger(value);
 
     private static void StepRowidJoinGroupValue(RowidJoinGroupState group, in Mem value)
+        => group.Sum.Add(in value);
+
+    private static void SetSumResult(ref Mem dest, in SumAccumulator sum)
     {
-        if ((value.Flags & MemFlags.Null) != 0)
-            return;
-
-        if ((value.Flags & MemFlags.Str) != 0 &&
-            SqlNumericText.NumericType(in value, out long textInteger, out _) == SqlNumericKind.Integer)
-        {
-            StepRowidJoinGroupInt64(group, textInteger);
-            return;
-        }
-
-        group.HasValue = true;
-        if ((value.Flags & MemFlags.Real) != 0)
-        {
-            if (!group.HasReal)
-            {
-                group.SumDouble = group.Overflow ? group.SumDouble : group.SumInt;
-                group.HasReal = true;
-            }
-
-            group.Overflow = false;
-            group.SumDouble += value.R;
-        }
-        else if ((value.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
-        {
-            if (group.HasReal || group.Overflow)
-            {
-                group.SumDouble += value.I;
-            }
-            else
-            {
-                if (WillInt64AddOverflow(group.SumInt, value.I))
-                {
-                    group.Overflow = true;
-                    group.SumDouble = (double)group.SumInt + value.I;
-                }
-                else
-                {
-                    group.SumInt += value.I;
-                }
-            }
-        }
+        if (!sum.HasValue)
+            dest.SetNull();
+        else if (sum.IntegerOverflow)
+            throw SumIntegerOverflow();
+        else if (!sum.Approximate)
+            dest.SetInt64(sum.IntegerSum);
         else
-        {
-            if (!group.HasReal)
-            {
-                group.SumDouble = group.Overflow ? group.SumDouble : group.SumInt;
-                group.HasReal = true;
-            }
-
-            group.Overflow = false;
-            group.SumDouble += BuiltinFunctions.ParseDouble(in value);
-        }
+            dest.SetDouble(sum.RealTotal);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void StepRowidJoinSumInt64(
-        long value,
-        bool hasReal,
-        ref long sumInt,
-        ref double sumDouble,
-        ref bool hasValue,
-        ref bool overflow)
+    private static void SetAverageResult(ref Mem dest, in SumAccumulator sum)
     {
-        hasValue = true;
-        if (overflow || hasReal)
-        {
-            sumDouble += value;
-        }
+        if (!sum.HasValue)
+            dest.SetNull();
         else
-        {
-            if (WillInt64AddOverflow(sumInt, value))
-            {
-                overflow = true;
-                sumDouble = (double)sumInt + value;
-            }
-            else
-            {
-                sumInt += value;
-            }
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void StepRowidJoinSumValue(
-        in Mem value,
-        ref long sumInt,
-        ref double sumDouble,
-        ref bool hasReal,
-        ref bool hasValue,
-        ref bool overflow)
-    {
-        if ((value.Flags & MemFlags.Null) != 0)
-            return;
-
-        if ((value.Flags & MemFlags.Str) != 0 &&
-            SqlNumericText.NumericType(in value, out long textInteger, out _) == SqlNumericKind.Integer)
-        {
-            StepRowidJoinSumInt64(textInteger, hasReal, ref sumInt, ref sumDouble, ref hasValue, ref overflow);
-            return;
-        }
-
-        hasValue = true;
-        if ((value.Flags & MemFlags.Real) != 0)
-        {
-            if (!hasReal)
-            {
-                sumDouble = overflow ? sumDouble : sumInt;
-                hasReal = true;
-            }
-
-            overflow = false;
-            sumDouble += value.R;
-        }
-        else if ((value.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0)
-        {
-            if (hasReal || overflow)
-            {
-                sumDouble += value.I;
-            }
-            else
-            {
-                if (WillInt64AddOverflow(sumInt, value.I))
-                {
-                    overflow = true;
-                    sumDouble = (double)sumInt + value.I;
-                }
-                else
-                {
-                    sumInt += value.I;
-                }
-            }
-        }
-        else
-        {
-            if (!hasReal)
-            {
-                sumDouble = overflow ? sumDouble : sumInt;
-                hasReal = true;
-            }
-
-            overflow = false;
-            sumDouble += BuiltinFunctions.ParseDouble(in value);
-        }
+            dest.SetDouble(sum.RealTotal / sum.Count);
     }
 
     internal static SatsaviException SumIntegerOverflow() => new("integer overflow");
@@ -1526,28 +1329,15 @@ internal sealed partial class VdbeExecutor
                 return true;
 
             case SatsaviAggFastKind.Sum:
-                if (!agg.Bool1)
-                    dest.SetNull();
-                else if (agg.Bool2)
-                    throw SumIntegerOverflow();
-                else if (!agg.Bool0)
-                    dest.SetInt64(agg.Long0);
-                else
-                    dest.SetDouble(agg.Double0);
+                SetSumResult(ref dest, in agg.Sum);
                 return true;
 
             case SatsaviAggFastKind.Total:
-                double total = 0.0;
-                if (agg.Bool1)
-                    total = (!agg.Bool0 && !agg.Bool2) ? agg.Long0 : agg.Double0;
-                dest.SetDouble(total);
+                dest.SetDouble(agg.Sum.RealTotal);
                 return true;
 
             case SatsaviAggFastKind.Avg:
-                if (agg.Long0 == 0)
-                    dest.SetNull();
-                else
-                    dest.SetDouble(agg.Double0 / agg.Long0);
+                SetAverageResult(ref dest, in agg.Sum);
                 return true;
 
             case SatsaviAggFastKind.Min:
@@ -1571,15 +1361,7 @@ internal sealed partial class VdbeExecutor
         => AggregateFunctions.StepSum(agg, in arg);
 
     private static void StepFastAvg(SatsaviAggContext agg, in Mem arg)
-    {
-        if ((arg.Flags & MemFlags.Null) != 0)
-            return;
-
-        agg.Double0 += (arg.Flags & MemFlags.Real) != 0 ? arg.R :
-            (arg.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0 ? arg.I :
-            BuiltinFunctions.ParseDouble(in arg);
-        agg.Long0++;
-    }
+        => agg.Sum.Add(in arg);
 
     private static bool TryStepFastNumericMinMax(SatsaviAggContext agg, in Mem arg, bool isMax)
     {
@@ -1602,8 +1384,8 @@ internal sealed partial class VdbeExecutor
                 return true;
             }
 
-            double best = agg.Bool0 ? agg.Double0 : agg.Long0;
-            if ((isMax && arg.R > best) || (!isMax && arg.R < best))
+            int cmp = agg.Bool0 ? arg.R.CompareTo(agg.Double0) : -VdbeMem.CompareIntegerToReal(agg.Long0, arg.R);
+            if ((isMax && cmp > 0) || (!isMax && cmp < 0))
             {
                 agg.Bool0 = true;
                 agg.Double0 = arg.R;
@@ -1621,8 +1403,8 @@ internal sealed partial class VdbeExecutor
                 return true;
             }
 
-            double best = agg.Bool0 ? agg.Double0 : agg.Long0;
-            if ((isMax && arg.I > best) || (!isMax && arg.I < best))
+            int cmp = agg.Bool0 ? VdbeMem.CompareIntegerToReal(arg.I, agg.Double0) : arg.I.CompareTo(agg.Long0);
+            if ((isMax && cmp > 0) || (!isMax && cmp < 0))
             {
                 agg.Bool0 = false;
                 agg.Long0 = arg.I;

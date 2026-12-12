@@ -30,32 +30,49 @@ internal class DatabaseSchema
 
     public static string KeyOf(TableInfo table) => QualifiedKey(table.Schema, table.Name);
 
-    private readonly List<string> _attachedSchemaNames = new();
-    private readonly List<string> _attachedSchemaFiles = new();
+    private sealed class DatabaseList
+    {
+        public string MainFile = "";
+        public readonly List<string> Names = new();
+        public readonly List<string> Files = new();
+    }
 
-    public IReadOnlyList<string> AttachedSchemaNames => _attachedSchemaNames;
+    private DatabaseList? _databases;
 
-    public IReadOnlyList<string> AttachedSchemaFiles => _attachedSchemaFiles;
+    public IReadOnlyList<string> AttachedSchemaNames => (IReadOnlyList<string>?)_databases?.Names ?? Array.Empty<string>();
 
-    public string MainFile { get; internal set; } = "";
+    public IReadOnlyList<string> AttachedSchemaFiles => (IReadOnlyList<string>?)_databases?.Files ?? Array.Empty<string>();
+
+    public string MainFile
+    {
+        get => _databases?.MainFile ?? "";
+        internal set
+        {
+            if (value.Length > 0 || _databases != null)
+                (_databases ??= new DatabaseList()).MainFile = value;
+        }
+    }
 
     internal void RegisterSchema(string schemaName, string file = "")
     {
         if (HasSchema(schemaName))
             return;
-        _attachedSchemaNames.Add(schemaName);
-        _attachedSchemaFiles.Add(file);
+        _databases ??= new DatabaseList();
+        _databases.Names.Add(schemaName);
+        _databases.Files.Add(file);
     }
 
     internal void UnregisterSchema(string schemaName)
     {
         RemoveSchema(schemaName);
-        for (int i = _attachedSchemaNames.Count - 1; i >= 0; i--)
+        if (_databases == null)
+            return;
+        for (int i = _databases.Names.Count - 1; i >= 0; i--)
         {
-            if (!string.Equals(_attachedSchemaNames[i], schemaName, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(_databases.Names[i], schemaName, StringComparison.OrdinalIgnoreCase))
                 continue;
-            _attachedSchemaNames.RemoveAt(i);
-            _attachedSchemaFiles.RemoveAt(i);
+            _databases.Names.RemoveAt(i);
+            _databases.Files.RemoveAt(i);
         }
     }
 
@@ -63,7 +80,7 @@ internal class DatabaseSchema
     {
         if (IsMainSchema(schemaName))
             return true;
-        foreach (string name in _attachedSchemaNames)
+        foreach (string name in AttachedSchemaNames)
         {
             if (string.Equals(name, schemaName, StringComparison.OrdinalIgnoreCase))
                 return true;
@@ -75,7 +92,7 @@ internal class DatabaseSchema
     {
         if (IsMainSchema(schemaName))
             return "main";
-        foreach (string name in _attachedSchemaNames)
+        foreach (string name in AttachedSchemaNames)
         {
             if (string.Equals(name, schemaName, StringComparison.OrdinalIgnoreCase))
                 return name;
@@ -88,7 +105,7 @@ internal class DatabaseSchema
         if (HasSchema(TempSchemaName))
             yield return TempSchemaName;
         yield return "main";
-        foreach (string name in _attachedSchemaNames)
+        foreach (string name in AttachedSchemaNames)
         {
             if (!string.Equals(name, TempSchemaName, StringComparison.OrdinalIgnoreCase))
                 yield return name;
@@ -97,12 +114,14 @@ internal class DatabaseSchema
 
     public const string TempSchemaName = "temp";
 
-    internal Action? TempSchemaProvider { get; set; }
+    internal static Action<object>? TempSchemaFactory { get; set; }
+
+    internal object? TempSchemaOwner { get; set; }
 
     public string EnsureTempSchema()
     {
-        if (!HasSchema(TempSchemaName))
-            TempSchemaProvider?.Invoke();
+        if (!HasSchema(TempSchemaName) && TempSchemaOwner is { } owner)
+            TempSchemaFactory?.Invoke(owner);
         if (!HasSchema(TempSchemaName))
             throw new SatsaviException("temporary objects are not available on this connection", ResultCode.Error);
         return TempSchemaName;
@@ -156,6 +175,15 @@ internal class DatabaseSchema
     public IEnumerable<TableInfo> Tables => _tables.Values;
     public IEnumerable<TableInfo> AllTables() => _tables.Values;
     public bool HasTriggers => _triggers.Count != 0;
+
+    internal void MarkFtsTablesStale()
+    {
+        foreach (var table in _tables.Values)
+        {
+            if (table.IsFts5)
+                table.FtsIndexStale = true;
+        }
+    }
 
     internal void MarkStorageRebased()
     {

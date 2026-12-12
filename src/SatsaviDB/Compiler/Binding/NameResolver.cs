@@ -543,7 +543,13 @@ internal sealed partial class NameResolver
             case FunctionCallCheck.WindowFunctionWithoutOver:
                 throw new SatsaviException($"misuse of window function {name}()");
         }
+
+        if (name == "likelihood" && call.Args is { Count: 2 } && !IsProbabilityLiteral(call.Args[1]))
+            throw new SatsaviException($"second argument to {name}() must be a constant between 0.0 and 1.0");
     }
+
+    private static bool IsProbabilityLiteral(Expr argument)
+        => argument.Kind == ExprKind.Lit_Float && !double.IsNegative(argument.FloatVal) && argument.FloatVal <= 1.0;
 
     private void ResolveColumn(Expr expr, Scope scope, bool allowAliases)
     {

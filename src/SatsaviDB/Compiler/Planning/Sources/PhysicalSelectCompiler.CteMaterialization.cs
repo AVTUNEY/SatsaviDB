@@ -5,7 +5,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void MaterializePhysicalCtes(
@@ -19,6 +18,8 @@ internal static partial class PhysicalSelectCompiler
         if (sel.Ctes == null)
             return;
 
+        if (ctx.CtePrefix.Length == 0)
+            ctx.VisibleCtes = sel.Ctes;
         var processedCteDefs = new List<CteDefinition>();
         foreach (var cte in sel.Ctes)
         {
@@ -38,6 +39,7 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.OpenEphemeral, cteCursor, 0);
 
             var cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames);
+            MetadataCompiler.ApplyResultAffinities(cteTi, cte.Body, schema);
             string cteBodySql = StatementSerializer.SelectToSql(cte.Body);
 
             if (processedCteDefs.Count > 0)

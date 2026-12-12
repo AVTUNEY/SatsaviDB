@@ -1469,9 +1469,17 @@ internal sealed partial class VdbeExecutor
         Dictionary<RowFingerprint, int> index,
         RowFingerprint fingerprint,
         byte[] candidate)
+        => FindSerializedRow(rows, fingerprints, index, fingerprint, candidate) >= 0;
+
+    private static int FindSerializedRow(
+        List<byte[]> rows,
+        List<RowFingerprint>? fingerprints,
+        Dictionary<RowFingerprint, int> index,
+        RowFingerprint fingerprint,
+        byte[] candidate)
     {
         if (!index.TryGetValue(fingerprint, out int firstIndex))
-            return false;
+            return -1;
 
         for (int i = firstIndex; i < rows.Count; i++)
         {
@@ -1479,10 +1487,32 @@ internal sealed partial class VdbeExecutor
                 ? fingerprints[i]
                 : MakeSerializedRowFingerprint(rows[i]);
             if (existing.Equals(fingerprint) && SerializedRowsEqual(rows[i], candidate))
-                return true;
+                return i;
         }
 
-        return false;
+        return -1;
+    }
+
+    private static int FindSerializedRow(
+        EphemeralRecordArena rows,
+        List<RowFingerprint> fingerprints,
+        Dictionary<RowFingerprint, int> index,
+        RowFingerprint fingerprint,
+        ReadOnlySpan<byte> candidate)
+    {
+        if (!index.TryGetValue(fingerprint, out int firstIndex))
+            return -1;
+
+        for (int i = firstIndex; i < rows.Count; i++)
+        {
+            RowFingerprint existing = i < fingerprints.Count
+                ? fingerprints[i]
+                : MakeSerializedRowFingerprint(rows.GetSpan(i));
+            if (existing.Equals(fingerprint) && SerializedRowsEqual(rows.GetSpan(i), candidate))
+                return i;
+        }
+
+        return -1;
     }
 
     private static bool ContainsExactSerializedRow(

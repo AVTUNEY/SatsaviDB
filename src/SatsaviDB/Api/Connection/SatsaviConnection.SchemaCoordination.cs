@@ -198,8 +198,10 @@ public sealed partial class SatsaviConnection
         _nextRowidCache.Clear();
         InvalidateFtsCaches();
         MarkFtsIndexesStale();
-        foreach (var index in Schema.IndexesInSchema("main").ToArray())
+        foreach (var index in Schema.AllIndexes().ToArray())
         {
+            if (!DatabaseSchema.IsMainSchema(index.Schema))
+                continue;
             if (index.RootPage > 0)
                 index.MarkStorageStale();
             else if (CanRebuildSimpleIndex(index))
