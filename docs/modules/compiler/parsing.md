@@ -131,8 +131,9 @@ Identifiers are quoted only when they are not plain identifiers or are
 keywords (`QuoteIdentifier`); reals always carry a `.` or exponent;
 negative numbers are parenthesized. `ExprToSql` is also the identity key
 for expressions (aggregate de-duplication, HAVING maps, index-expression
-matching) and the fallback result-column name, so any change to its output
-changes those keys and names. `SelectBranchToSql(branch, ctes)` prefixes a
+matching), so any change to its output changes those keys. Result-column
+names come from `ResultColumn.SourceName` (select.md); the round-trip test
+ignores that field, like `OriginalSql`. `SelectBranchToSql(branch, ctes)` prefixes a
 compound's CTEs to a single branch.
 
 ## Process-wide state

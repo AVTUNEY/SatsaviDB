@@ -34,8 +34,7 @@ is called from `PhysicalPlanCompiler.Compile` and `CompileFallback`
   (`EnsureSameColumnCounts`, `*` expanded with `DerivedTableColumns`); a
   mismatch fails at prepare with SQLite's message (`SELECTs to the left and
   right of UNION ALL do not have the same number of result columns`). Output
-  column names come from the first branch's aliases or serialized
-  expressions.
+  column names come from the first branch (see result column names below).
 - Equal rows with different representations (`12` and `12.0`) keep SQLite's
   choice. Without ORDER BY SQLite builds an ephemeral index, so the last
   inserted row wins for UNION and the first branch for INTERSECT/EXCEPT
@@ -70,7 +69,7 @@ is called from `PhysicalPlanCompiler.Compile` and `CompileFallback`
 | `CompoundSelectCompiler` | `Select/CompoundSelectCompiler.cs` | Compound code generation with several fast paths |
 | `SelectCompiler` | `Select/SelectCompilerFacade.cs` | Compatibility facade; forwards to `SqlStatementCompiler.Compile` (used by tests) |
 | `SelectNormalizer` | `Select/SelectQueryNormalizer.cs` | `QueryOptimizer.Optimize`, `PhysicalJoinReorderRules.Apply`, `ComparisonLiteralAffinity.Apply` (all Planning) |
-| `DerivedTableColumns` | `Select/DerivedTableColumns.cs` | Output column names of a view, derived table or CTE body with `*` / `alias.*` expanded against the schema, visible CTEs, VALUES and table-valued functions; `null` when a source is unknown |
+| `DerivedTableColumns` | `Select/DerivedTableColumns.cs` | Output column names of a view, derived table or CTE body with `*` / `alias.*` expanded against the schema, visible CTEs, VALUES and table-valued functions; `null` when a source is unknown. `OutputNameOverrides` gives the top-level names below |
 | `WindowDictionaryPool`, `WindowSpecDictionary` | `Select/WindowDictionaryPool.cs` | Pooled `Dictionary<string, WindowSpec>` for named windows |
 
 ## Flow (`CompileCompound`)
@@ -137,3 +136,18 @@ All "observed" items were reproduced with the built library.
 - The rightmost `Select` is mutated during compilation (ORDER BY/LIMIT
   nulled and restored); an exception in between leaves the AST modified.
   Unverified: whether any caller reuses the AST after a failed compile.
+
+## Result column names
+
+SQLite names an unaliased result expression by its source text and a column reference by its declared
+name. The parser keeps the trimmed text of every result expression that is not a plain column in
+`ResultColumn.SourceName` (`Parser.ParseResultColumn`; a `COLLATE` makes it an expression).
+`SqlStatementCompiler.Compile` computes `DerivedTableColumns.OutputNameOverrides` before planning (the
+planner rewrites and clones the AST) and, when the count matches `Vdbe.NResColumn`, overwrites the names
+the code generators chose: the first branch's `SourceName`s, `*` expanded through tables, derived tables,
+CTEs and views (view names come from the catalog text, `TableInfo.Sql`, not the serialized `ViewSql`), and
+`rowid`/`oid`/`_rowid_` named after the INTEGER PRIMARY KEY column. Derived-table and view columns use
+`SourceName` too, so `SELECT "a+1" FROM (SELECT a+1 FROM t)` resolves. Cached plans are compiled from
+`SqlNormalizer.Normalize` text, so names are lower-case and runs of whitespace collapse to one space
+(SQLite keeps the text as written; tests compare ignoring case, `Sql/ResultColumnNameDifferentialTests.cs`).
+Not covered: RETURNING names, duplicate derived names (SQLite appends `:N`).

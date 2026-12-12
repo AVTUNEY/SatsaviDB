@@ -167,6 +167,9 @@ internal static class SqlNormalizer
             {
                 if (!inString)
                 {
+                    if (prevWasSpace > 0 && sb.Length > 0)
+                        sb.Append(' ');
+                    prevWasSpace = 0;
                     inString = true;
                     stringChar = c;
                     sb.Append(c);
