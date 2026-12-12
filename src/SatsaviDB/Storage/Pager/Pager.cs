@@ -84,6 +84,7 @@ internal sealed partial class Pager : IDisposable
     private bool _dbFileModified;
     private bool _changeCountDone;
     private const int MaxWalReaderRegistrationAttempts = 100;
+    private const int YieldingRegistrationAttempts = 10;
     private WalReaderRegistration? _walReaderSnapshot;
     private long _checkpointAttempts;
     private long _checkpointCompletions;
@@ -276,11 +277,14 @@ internal sealed partial class Pager : IDisposable
             try { _walReaderSnapshot = _wal!.RegisterReaderSnapshot(_busyTimeoutMs); }
             catch (SatsaviException ex) { return (ResultCode)ex.SatsaviErrorCode; }
 
-            if (!_wal.PublishedStateMovedPastSnapshot())
+            bool resetInProgress = _wal.IsResetInProgress;
+            if (!resetInProgress && !_wal.PublishedStateMovedPastSnapshot())
                 return ResultCode.OK;
 
             _walReaderSnapshot?.Dispose();
             _walReaderSnapshot = null;
+            if (resetInProgress)
+                Thread.Sleep(attempt < YieldingRegistrationAttempts ? 0 : 1);
             if (attempt == MaxWalReaderRegistrationAttempts)
                 return ResultCode.Busy;
             var rc = RefreshWalSnapshot();

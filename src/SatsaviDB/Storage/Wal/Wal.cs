@@ -425,6 +425,8 @@ internal sealed class Wal
         => _sharedIndex?.RegisterReader(
             new WalReaderSnapshot(_generation, _nFrames), timeoutMilliseconds, default);
 
+    internal bool IsResetInProgress => _sharedIndex?.IsResetInProgress() == true;
+
     internal bool PublishedStateMovedPastSnapshot()
     {
         if (_sharedIndex == null) return false;
@@ -867,19 +869,12 @@ internal sealed class Wal
                 if (mode == (int)SatsaviCheckpointMode.Full)
                     return ResultCode.OK;
 
-                _index.Clear();
-                _frames.Clear();
-                _nFrames = 0;
-                _dbSize = 0;
-                var headerRc = WriteWalHeader();
-                if (headerRc != ResultCode.OK) return headerRc;
-                _generation++;
-                if (_sharedIndex != null)
-                {
-                    var published = _sharedIndex.Publish(
-                        _generation, _salt1, _salt2, 0, 0);
-                    _snapshotSequence = published.Sequence;
-                }
+                var resetRc = ResetPublishedLog(out bool readerArrived);
+                if (resetRc != ResultCode.OK) return resetRc;
+                if (readerArrived)
+                    return mode == (int)SatsaviCheckpointMode.Passive
+                        ? ResultCode.OK
+                        : ResultCode.Busy;
                 PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointHeaderWrite);
 
                 if (mode != (int)SatsaviCheckpointMode.Restart)
@@ -905,6 +900,30 @@ internal sealed class Wal
         }
     }
 
+
+    private ResultCode ResetPublishedLog(out bool readerArrived)
+    {
+        _sharedIndex!.BeginReset();
+        try
+        {
+            readerArrived = TryGetOldestReaderFrame(out _);
+            if (readerArrived) return ResultCode.OK;
+
+            _index.Clear();
+            _frames.Clear();
+            _nFrames = 0;
+            _dbSize = 0;
+            var rc = WriteWalHeader();
+            if (rc != ResultCode.OK) return rc;
+            _generation++;
+            _snapshotSequence = _sharedIndex.Publish(_generation, _salt1, _salt2, 0, 0).Sequence;
+            return ResultCode.OK;
+        }
+        finally
+        {
+            _sharedIndex.EndReset();
+        }
+    }
 
     private long FrameOffset(uint frameNo)
         => WalHeaderSize + ((long)(frameNo - 1)) * (_pageSize + FrameHeaderSize);

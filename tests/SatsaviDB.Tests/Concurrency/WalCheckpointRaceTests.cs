@@ -29,7 +29,7 @@ public sealed class WalCheckpointRaceTests : IDisposable
         using SatsaviConnection writer = OpenWalWriter();
         var vfs = new DefaultVfs();
         var wal = new Wal();
-        Assert.Equal(ResultCode.OK, wal.Open(vfs, _path + "-wal", int.Parse(DbHelper.Scalar(writer, "PRAGMA page_size")!)));
+        Assert.Equal(ResultCode.OK, wal.Open(vfs, _path + "-wal", PageSize(writer)));
         Assert.Equal(ResultCode.OK, vfs.Open(_path, OpenFlags.ReadWrite, out var database, out _));
         try
         {
@@ -49,6 +49,48 @@ public sealed class WalCheckpointRaceTests : IDisposable
         AssertRows("1,2,3,4", check);
         Assert.Equal("ok", DbHelper.Scalar(check, "PRAGMA integrity_check"));
     }
+
+    [Theory]
+    [InlineData(SatsaviCheckpointMode.Passive, ResultCode.OK)]
+    [InlineData(SatsaviCheckpointMode.Restart, ResultCode.Busy)]
+    [InlineData(SatsaviCheckpointMode.Truncate, ResultCode.Busy)]
+    public void ReaderStartingWhileACheckpointCopiesPages_KeepsItsSnapshot(
+        SatsaviCheckpointMode mode, ResultCode expected)
+    {
+        using SatsaviConnection writer = OpenWalWriter();
+        DbHelper.Exec(writer, "INSERT INTO t VALUES(2)");
+        using SatsaviConnection reader = DbHelper.OpenFile(_path);
+        var hook = new WalHookVfs(new DefaultVfs());
+        var wal = new Wal();
+        Assert.Equal(ResultCode.OK, wal.Open(hook, _path + "-wal", PageSize(writer)));
+        Assert.Equal(ResultCode.OK, hook.Open(_path, OpenFlags.ReadWrite, out var database, out _));
+        try
+        {
+            hook.ArmBeforeFirstFrameWrite(() =>
+            {
+                DbHelper.Exec(reader, "BEGIN");
+                Assert.Equal("1", DbHelper.Scalar(reader, "SELECT count(*) FROM satsavi_master"));
+            });
+            var hookedDatabase = new WalHookFile(database!, hook);
+            Assert.Equal(expected, wal.Checkpoint(hookedDatabase, (int)mode, out _, out _));
+            Assert.True(hook.FrameWriteHookFired);
+        }
+        finally
+        {
+            database!.Dispose();
+            wal.Close();
+        }
+
+        for (int i = 0; i < 5; i++)
+            DbHelper.Exec(writer, "UPDATE t SET x = x + 10");
+        AssertRows("1,2", reader);
+        DbHelper.Exec(reader, "COMMIT");
+        AssertRows("51,52", reader);
+        Assert.Equal("ok", DbHelper.Scalar(reader, "PRAGMA integrity_check"));
+    }
+
+    private static int PageSize(SatsaviConnection connection)
+        => int.Parse(DbHelper.Scalar(connection, "PRAGMA page_size")!);
 
     private SatsaviConnection OpenWalWriter()
     {

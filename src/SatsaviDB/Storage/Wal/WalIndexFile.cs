@@ -15,6 +15,7 @@ internal sealed unsafe class WalIndexFile : IDisposable
     private const int StagedHeaderSize = 72;
     private const long CoordinationLockOffset = HeaderSize * HeaderCopies;
     private const long WriterLockOffset = CoordinationLockOffset + 1;
+    private const long ResetOwnerOffset = 192;
     private const long ProcessBaseOffset = 256;
     private const int ProcessSlotSize = 8;
     private const int ProcessSlotCount = 64;
@@ -438,6 +439,27 @@ internal sealed unsafe class WalIndexFile : IDisposable
             return new WalReaderRegistration(this, index, token);
         }
         throw new SatsaviException("no shared WAL reader slots are available", ResultCode.Busy);
+    }
+
+    public void BeginReset()
+    {
+        ThrowIfDisposed();
+        Volatile.Write(ref Unsafe.AsRef<int>(_mappedBase + ResetOwnerOffset), Environment.ProcessId);
+        Interlocked.MemoryBarrier();
+    }
+
+    public void EndReset()
+    {
+        ThrowIfDisposed();
+        Volatile.Write(ref Unsafe.AsRef<int>(_mappedBase + ResetOwnerOffset), 0);
+    }
+
+    public bool IsResetInProgress()
+    {
+        ThrowIfDisposed();
+        Interlocked.MemoryBarrier();
+        int owner = Volatile.Read(ref Unsafe.AsRef<int>(_mappedBase + ResetOwnerOffset));
+        return owner != 0 && IsProcessAlive(owner);
     }
 
     public bool HasLiveStagedCommit(bool processCommitInFlight)
