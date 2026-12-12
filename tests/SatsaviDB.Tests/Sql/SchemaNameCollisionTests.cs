@@ -6,8 +6,6 @@ namespace SatsaviDB.Tests;
 
 public sealed class SchemaNameCollisionTests
 {
-    private const bool IdentifierCaseFoldingGap = true;
-
     public SchemaNameCollisionTests()
     {
         SQLitePCL.Batteries_V2.Init();
@@ -39,7 +37,7 @@ public sealed class SchemaNameCollisionTests
             {
                 ExecuteScript(connection, setupSql);
                 var error = Assert.Throws<SatsaviException>(() => DbHelper.Exec(connection, duplicateSql));
-                Assert.Equal(expectedMessage, error.Message, ignoreCase: IdentifierCaseFoldingGap);
+                Assert.Equal(expectedMessage, error.Message);
                 Assert.Equal(ResultCode.Error, error.ResultCode);
             }
 

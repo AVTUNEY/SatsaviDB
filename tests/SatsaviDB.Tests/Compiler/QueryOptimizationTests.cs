@@ -1309,7 +1309,7 @@ public class QueryOptimizationTests : IDisposable
 
         Assert.Null(optimized.Where);
         Assert.Null(optimized.From[1].SubSelect);
-        Assert.Equal("orders", optimized.From[1].TableName, ignoreCase: true);
+        Assert.Equal("orders", optimized.From[1].TableName);
         Assert.NotNull(optimized.Having);
         Assert.Contains("SUM(total)", StatementSerializer.ExprToSql(optimized.Having!), StringComparison.OrdinalIgnoreCase);
     }
@@ -1330,7 +1330,7 @@ public class QueryOptimizationTests : IDisposable
 
         Assert.Equal(2, optimized.From.Count);
         Assert.Null(optimized.From[1].SubSelect);
-        Assert.Equal("orders", optimized.From[1].TableName, ignoreCase: true);
+        Assert.Equal("orders", optimized.From[1].TableName);
         Assert.NotNull(optimized.GroupBy);
         Assert.NotNull(optimized.Having);
         Assert.Contains("SUM(total)", StatementSerializer.ExprToSql(optimized.Having!), StringComparison.OrdinalIgnoreCase);
@@ -1394,7 +1394,7 @@ public class QueryOptimizationTests : IDisposable
         var from = Assert.Single(optimized.From);
 
         Assert.Null(from.SubSelect);
-        Assert.Equal("orders", from.TableName, ignoreCase: true);
+        Assert.Equal("orders", from.TableName);
         Assert.NotNull(optimized.Where);
 
         var whereSql = StatementSerializer.ExprToSql(optimized.Where!);
@@ -1415,7 +1415,7 @@ public class QueryOptimizationTests : IDisposable
 
         Assert.Null(optimized.Ctes);
         Assert.Null(from.SubSelect);
-        Assert.Equal("products", from.TableName, ignoreCase: true);
+        Assert.Equal("products", from.TableName);
         Assert.NotNull(optimized.Where);
         Assert.Contains("price < 30", StatementSerializer.ExprToSql(optimized.Where!), StringComparison.OrdinalIgnoreCase);
     }
@@ -1592,7 +1592,7 @@ public class QueryOptimizationTests : IDisposable
 
         Assert.Single(optimized.From);
         Assert.Null(optimized.From[0].SubSelect);
-        Assert.Equal("products", optimized.From[0].TableName, ignoreCase: true);
+        Assert.Equal("products", optimized.From[0].TableName);
         Assert.NotNull(optimized.GroupBy);
         Assert.NotNull(optimized.Having);
         Assert.NotNull(optimized.OrderBy);

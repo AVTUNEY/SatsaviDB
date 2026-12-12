@@ -53,7 +53,7 @@ internal sealed class SqliteDifferentialHarness : IDisposable
         Assert.Contains(expectedMessage, sqliteMessage, StringComparison.Ordinal);
 
         var error = Assert.Throws<SatsaviException>(() => DbHelper.Query(Satsavi, sql));
-        Assert.Equal(expectedMessage, error.Message, ignoreCase: true);
+        Assert.Equal(expectedMessage, error.Message);
         Assert.Equal(ResultCode.Error, error.ResultCode);
     }
 
