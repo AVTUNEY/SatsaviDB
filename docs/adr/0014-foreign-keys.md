@@ -30,9 +30,10 @@ returned nothing (an empty table filter skipped every table) and at most one row
   nested DELETE/UPDATE statements through the trigger mechanism (`VCallStmt`), so child indexes, triggers,
   further foreign keys and chains of cascades behave like ordinary statements; NO ACTION is checked after the
   actions, so a row that only references itself can be deleted.
-- Deferred violations are counted (`DeferredFkViolations`) and resolved by re-checking every key at COMMIT (or at
-  the end of an autocommit statement): a later INSERT of the parent clears the violation. A failing COMMIT keeps
-  the transaction open, as in SQLite.
+- A key that is not satisfied when its row is written is recorded with a query that finds orphans (`FkCheck`,
+  `SatsaviConnection.RecheckForeignKey`) and checked again at the end of the statement, or at COMMIT for deferred
+  keys. `DeferredFkViolations` is the number of recorded deferred keys. A failing COMMIT keeps the transaction open.
+  (Until 2026-12-12 violations were counted, and NO ACTION was checked per row.)
 - `PRAGMA foreign_key_list` reports one row per column with SQLite's ids and action names; `foreign_key_check`
   is compiled into a query over every key.
 
@@ -40,8 +41,6 @@ returned nothing (an empty table filter skipped every table) and at most one row
 
 - Existing callers that relied on enforcement without enabling the pragma lose it; `ForeignKeyTests` now enables
   it explicitly.
-- NO ACTION is checked per row after the row's actions, not once at the end of the statement: a statement that
-  removes a referenced parent and the referencing child in a later row still fails where SQLite succeeds.
 - Parent-key comparisons do not apply the parent column's affinity or collation.
 - Rows removed by REPLACE run the same RESTRICT checks and ON DELETE actions as DELETE; their NO ACTION checks run
   after the new row is written, so a replacement that keeps the key passes (`ReplacedRowEmitter`).
