@@ -36,9 +36,13 @@ tables, the scan loops and the two fast paths), `DmlCompiler.UpdateRow.cs` (`Upd
   other rows, first collects the target rowids (`RowidListAdd`; the WHERE is evaluated in that pass) and then
   updates each one after `SeekRowid`, skipping rowids that no longer exist. A moved row is therefore never visited
   twice, and the scan cursor is never stepped after a delete. `UPDATE ... FROM` collects `(rowid, SET values)` per
-  join row in sorter 201 instead, because the SET values depend on the FROM row. Index scans collect first also
+  target row in sorter 201 instead, because the SET values depend on the FROM row. Index scans collect first also
   when the scan index is maintained. As in SQLite, `UPDATE t SET id = id + 1` over consecutive keys fails on the
   first collision and the statement is rolled back.
+- `UPDATE ... FROM` changes each target row at most once, like SQLite. The target table is the outer loop; every
+  join row that passes WHERE evaluates the SET values and deep-copies them (`Opcode.Copy`) into held registers
+  (`EmitHeldFromMatch`), so the last matching join row wins. After the FROM loops the row is updated (or collected
+  for the two-pass drain) once, if any join row matched; LIMIT counts target rows.
 - Change counting: each updated row counts once. The `Delete` of a moved row's old image and of a row removed by
   REPLACE carries `VdbeOpFlags.DeleteWithoutChangeCount` (INSERT OR REPLACE uses it too, so it reports 1 change
   like SQLite instead of 2). UPDATE writes carry `VdbeOpFlags.InsertKeepsLastRowid`, so `last_insert_rowid()` is
@@ -66,7 +70,6 @@ overwritten by the old `SET rowid` bug cannot be recovered.
   the single-table GROUP BY loop); for legacy records they return the stale value until the repair above.
 - REPLACE deletions do not fire DELETE triggers and do not run foreign-key actions for the deleted row (SQLite runs
   the FK actions, and the triggers when `recursive_triggers` is on).
-- `UPDATE ... FROM` updates a target row once per matching FROM row (SQLite uses one of them).
 - Statements in triggers set `last_insert_rowid()` and it is not restored when the trigger ends (SQLite restores it).
 - With BEFORE triggers the unchanged columns of NEW are not reloaded after the trigger (SQLite reloads them).
 
