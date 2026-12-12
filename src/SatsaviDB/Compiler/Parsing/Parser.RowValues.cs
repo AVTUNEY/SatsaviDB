@@ -153,7 +153,7 @@ internal sealed partial class Parser
         => new() { Kind = ExprKind.Column, TableName = RowSourceName, Name = RowSourceColumnName(index) };
 
     private static Expr Call(string name, Expr argument)
-        => new() { Kind = ExprKind.Function, Name = name, Args = new List<Expr> { argument } };
+        => new FunctionCallExpr { Kind = ExprKind.Function, Name = name, Spelling = name, Args = new List<Expr> { argument } };
 
     private static Expr Not(Expr operand)
         => new() { Kind = ExprKind.Unary, Name = "NOT", Args = new List<Expr> { operand } };

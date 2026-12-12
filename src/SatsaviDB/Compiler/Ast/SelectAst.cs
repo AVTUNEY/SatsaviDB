@@ -13,8 +13,12 @@ internal enum WindowFrameBound
     UnboundedFollowing,
 }
 
+internal enum WindowFrameExclusion { None, NoOthers, CurrentRow, Group, Ties }
+
 internal class WindowSpec
 {
+    public bool IsReference;
+    public bool HasExplicitFrame;
     public string? WindowName;
     public List<Expr>? PartitionBy;
     public List<OrderByItem>? OrderBy;
@@ -23,6 +27,7 @@ internal class WindowSpec
     public Expr? FrameStartOffset;
     public WindowFrameBound FrameEnd = WindowFrameBound.CurrentRow;
     public Expr? FrameEndOffset;
+    public WindowFrameExclusion Exclusion;
 
     internal WindowSpec ShallowCopy() => (WindowSpec)MemberwiseClone();
 }

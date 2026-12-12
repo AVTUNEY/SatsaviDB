@@ -32,7 +32,7 @@ internal sealed partial class VdbeExecutor
         for (int i = 0; i < _v.NOp; i++)
         {
             VdbeOp candidate = _v.AOp[i];
-            if (candidate.Opcode == Opcode.SorterRow && candidate.P1 == cursorIndex)
+            if (candidate.Opcode is Opcode.SorterRow or Opcode.WindowRow && candidate.P1 == cursorIndex)
             {
                 requiresRandomAccess = true;
                 break;

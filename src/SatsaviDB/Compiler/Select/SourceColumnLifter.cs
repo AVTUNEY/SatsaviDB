@@ -55,8 +55,10 @@ internal sealed class SourceColumnLifter
             string key = source + "." + name;
             if (!_slots.ContainsKey(key))
             {
+                Expr slotSource = expr.ShallowCopy();
+                slotSource.Collation = null;
                 _slots[key] = _sources.Count;
-                _sources.Add(expr);
+                _sources.Add(slotSource);
             }
             return true;
         }
@@ -171,14 +173,9 @@ internal sealed class SourceColumnLifter
 
     private WindowSpec RewriteSpec(WindowSpec spec, IReadOnlyDictionary<Expr, string>? replacements)
     {
-        var copy = new WindowSpec
-        {
-            FrameType = spec.FrameType,
-            FrameStart = spec.FrameStart,
-            FrameEnd = spec.FrameEnd,
-            FrameStartOffset = spec.FrameStartOffset == null ? null : Rewrite(spec.FrameStartOffset, replacements),
-            FrameEndOffset = spec.FrameEndOffset == null ? null : Rewrite(spec.FrameEndOffset, replacements),
-        };
+        WindowSpec copy = spec.ShallowCopy();
+        copy.FrameStartOffset = spec.FrameStartOffset == null ? null : Rewrite(spec.FrameStartOffset, replacements);
+        copy.FrameEndOffset = spec.FrameEndOffset == null ? null : Rewrite(spec.FrameEndOffset, replacements);
         if (spec.PartitionBy != null)
         {
             copy.PartitionBy = new List<Expr>(spec.PartitionBy.Count);

@@ -328,6 +328,11 @@ internal enum Opcode
     RowidListRead = 378,
     PatchRecord = 379,
     AggSkipsBareColumns = 380,
+    WindowRow = 381,
+    WindowFrame = 382,
+    WindowFrameOffset = 383,
+    WindowAggregate = 384,
+    WindowValue = 385,
 }
 
 internal enum P4Type : sbyte
@@ -356,4 +361,5 @@ internal enum P4Type : sbyte
     TableAggSpec = -21,
     MovingSumRowsSpec = -22,
     LagLeadDiffRowsSpec = -23,
+    WindowOperatorSpec = -24,
 }

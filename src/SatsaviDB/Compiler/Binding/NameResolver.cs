@@ -133,6 +133,7 @@ internal sealed partial class NameResolver
                 ResolveWindow(spec, scope);
         }
 
+        WindowSpecResolver.Resolve(select);
         if (_reportErrors)
             CheckOrderByAggregates(select, resolveOrderBy);
     }
@@ -574,7 +575,12 @@ internal sealed partial class NameResolver
                 throw new SatsaviException($"wrong number of arguments to function {spelling}()");
             case FunctionCallCheck.WindowFunctionWithoutOver:
                 throw new SatsaviException($"misuse of window function {spelling}()");
+            case FunctionCallCheck.NotAWindowFunction:
+                throw new SatsaviException($"{spelling}() may not be used as a window function");
         }
+
+        if (call.Over != null && call.Filter != null && FunctionRegistry.IsBuiltInWindowFunction(name))
+            throw new SatsaviException("FILTER clause may only be used with aggregate window functions");
 
         if (call.Distinct && call.Over != null)
             throw new SatsaviException("DISTINCT is not supported for window functions");

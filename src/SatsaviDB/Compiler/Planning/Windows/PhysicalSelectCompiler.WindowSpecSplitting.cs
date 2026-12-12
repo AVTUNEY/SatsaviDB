@@ -17,7 +17,6 @@ internal static partial class PhysicalSelectCompiler
             select.GroupBy is { Count: > 0 } || select.Having != null || select.WithTies)
             return;
 
-        ResolveSplitWindowNames(select);
         var groups = GroupWindowFunctionsBySpec(select);
         if (groups.Count == 0 || !NeedsWindowSplit(select, groups.Count) || !CanSplitWindowSpecs(select))
             return;
@@ -134,22 +133,6 @@ internal static partial class PhysicalSelectCompiler
         }
 
         return HasColumnOutsideWindow(expr.LeftExpr);
-    }
-
-    private static void ResolveSplitWindowNames(Select select)
-    {
-        if (select.WindowDefs is not { Count: > 0 })
-            return;
-        var named = new Dictionary<string, WindowSpec>(SqlIdentifier.Comparer);
-        foreach (var (name, spec) in select.WindowDefs)
-            named[name] = spec;
-        foreach (var column in select.Columns)
-            ResolveWindowNames(column.Expression, named);
-        if (select.OrderBy != null)
-        {
-            foreach (var item in select.OrderBy)
-                ResolveWindowNames(item.Expr, named);
-        }
     }
 
     private static List<List<Expr>> GroupWindowFunctionsBySpec(Select select)

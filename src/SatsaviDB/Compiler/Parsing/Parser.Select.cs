@@ -464,80 +464,115 @@ internal sealed partial class Parser
     private WindowSpec ParseWindowSpecBody()
     {
         var spec = new WindowSpec();
-
         if ((_tok.Check(TokenType.Id) || IsKeywordUsedAsId(_tok.Peek().Type)) &&
-            !_tok.Check(TokenType.Rows) && !_tok.Check(TokenType.Range) &&
-            !_tok.Check(TokenType.Groups) && !_tok.Check(TokenType.RParen))
+            !_tok.Check(TokenType.Partition) && !_tok.Check(TokenType.Order) && !AtFrameStart())
+            spec.WindowName = _tok.Next().Value;
+
+        if (_tok.TryConsume(TokenType.Partition))
         {
-            var pk = _tok.Peek();
-            bool isPartition = SqlIdentifier.Equals(pk.Value, "PARTITION");
-            bool isOrder = pk.Type == TokenType.Order;
-            bool isExclude = SqlIdentifier.Equals(pk.Value, "EXCLUDE");
-            if (!isPartition && !isOrder && !isExclude)
-                spec.WindowName = _tok.Next().Value;
-        }
-        if (_tok.Check(TokenType.Partition))
-        {
-            _tok.Next();
             _tok.Expect(TokenType.By);
             spec.PartitionBy = ParseExprList();
             CheckColumnCount(spec.PartitionBy.Count);
         }
+
         if (_tok.TryConsume(TokenType.Order))
         {
             _tok.Expect(TokenType.By);
             spec.OrderBy = ParseOrderByList();
             CheckColumnCount(spec.OrderBy.Count);
         }
-        if (_tok.Check(TokenType.Rows) || _tok.Check(TokenType.Range) || _tok.Check(TokenType.Groups))
-        {
-            var ftTok = _tok.Next();
-            spec.FrameType = ftTok.Type switch
-            {
-                TokenType.Rows => WindowFrameType.Rows,
-                TokenType.Groups => WindowFrameType.Groups,
-                _ => WindowFrameType.Range,
-            };
-            if (_tok.TryConsume(TokenType.Between))
-            {
-                (spec.FrameStart, spec.FrameStartOffset) = ParseFrameBound();
-                _tok.Expect(TokenType.And);
-                (spec.FrameEnd, spec.FrameEndOffset) = ParseFrameBound();
-            }
-            else
-            {
-                (spec.FrameStart, spec.FrameStartOffset) = ParseFrameBound();
-                spec.FrameEnd = WindowFrameBound.CurrentRow;
-            }
-        }
-        if (_tok.Check(TokenType.Exclude))
-        {
-            _tok.Next();
-            while (!_tok.Check(TokenType.RParen) && !_tok.Check(TokenType.Eof))
-                _tok.Next();
-        }
+
+        if (AtFrameStart())
+            ParseWindowFrame(spec);
         return spec;
     }
 
-    private (WindowFrameBound bound, Expr? offset) ParseFrameBound()
+    private bool AtFrameStart()
+        => _tok.Check(TokenType.Rows) || _tok.Check(TokenType.Range) || _tok.Check(TokenType.Groups);
+
+    private void ParseWindowFrame(WindowSpec spec)
     {
-        if (_tok.TryConsume(TokenType.Unbounded))
+        Token unit = _tok.Next();
+        spec.HasExplicitFrame = true;
+        spec.FrameType = unit.Type switch
         {
-            if (_tok.TryConsume(TokenType.Preceding)) return (WindowFrameBound.UnboundedPreceding, null);
-            _tok.TryConsume(TokenType.Following);
-            return (WindowFrameBound.UnboundedFollowing, null);
+            TokenType.Rows => WindowFrameType.Rows,
+            TokenType.Groups => WindowFrameType.Groups,
+            _ => WindowFrameType.Range,
+        };
+
+        if (_tok.TryConsume(TokenType.Between))
+        {
+            (spec.FrameStart, spec.FrameStartOffset) = ParseFrameBound(isEnd: false);
+            _tok.Expect(TokenType.And);
+            (spec.FrameEnd, spec.FrameEndOffset) = ParseFrameBound(isEnd: true);
         }
-        if (_tok.Check(TokenType.Current))
+        else
+        {
+            (spec.FrameStart, spec.FrameStartOffset) = ParseFrameBound(isEnd: false);
+            spec.FrameEnd = WindowFrameBound.CurrentRow;
+        }
+
+        if ((spec.FrameStart == WindowFrameBound.CurrentRow && spec.FrameEnd == WindowFrameBound.Preceding) ||
+            (spec.FrameStart == WindowFrameBound.Following &&
+             spec.FrameEnd is WindowFrameBound.Preceding or WindowFrameBound.CurrentRow))
+            throw new SatsaviParseException("unsupported frame specification", unit.Pos);
+
+        if (_tok.TryConsume(TokenType.Exclude))
+            spec.Exclusion = ParseFrameExclusion();
+    }
+
+    private WindowFrameExclusion ParseFrameExclusion()
+    {
+        Token kind = _tok.Next();
+        switch (kind.Type)
+        {
+            case TokenType.No:
+                _tok.Expect(TokenType.Others);
+                return WindowFrameExclusion.NoOthers;
+            case TokenType.Current:
+                ExpectRowKeyword();
+                return WindowFrameExclusion.CurrentRow;
+            case TokenType.Group:
+                return WindowFrameExclusion.Group;
+            case TokenType.Ties:
+                return WindowFrameExclusion.Ties;
+            default:
+                throw new SatsaviParseException($"near \"{kind.Value}\": syntax error", kind.Pos);
+        }
+    }
+
+    private void ExpectRowKeyword()
+    {
+        Token row = _tok.Next();
+        if (row.Type != TokenType.Row2 && !SqlIdentifier.Equals(row.Value, "ROW"))
+            throw new SatsaviParseException($"near \"{row.Value}\": syntax error", row.Pos);
+    }
+
+    private (WindowFrameBound Bound, Expr? Offset) ParseFrameBound(bool isEnd)
+    {
+        if (_tok.Check(TokenType.Unbounded) &&
+            _tok.LookAhead(1)?.Type is TokenType.Preceding or TokenType.Following)
         {
             _tok.Next();
-            if (_tok.Check(TokenType.Row2) ||
-                (_tok.Check(TokenType.Id) && SqlIdentifier.Equals(_tok.Peek().Value, "ROW")))
-                _tok.Next();
+            Token side = _tok.Next();
+            if (isEnd != (side.Type == TokenType.Following))
+                throw new SatsaviParseException($"near \"{side.Value}\": syntax error", side.Pos);
+            return (isEnd ? WindowFrameBound.UnboundedFollowing : WindowFrameBound.UnboundedPreceding, null);
+        }
+
+        if (_tok.Check(TokenType.Current) &&
+            (_tok.LookAhead(1)?.Type == TokenType.Row2 || SqlIdentifier.Equals(_tok.LookAhead(1)?.Value, "ROW")))
+        {
+            _tok.Next();
+            _tok.Next();
             return (WindowFrameBound.CurrentRow, null);
         }
-        var offsetExpr = ParsePrimary();
-        if (_tok.TryConsume(TokenType.Preceding)) return (WindowFrameBound.Preceding, offsetExpr);
-        _tok.TryConsume(TokenType.Following);
-        return (WindowFrameBound.Following, offsetExpr);
+
+        Expr offset = ParseExpr();
+        if (_tok.TryConsume(TokenType.Preceding))
+            return (WindowFrameBound.Preceding, offset);
+        _tok.Expect(TokenType.Following);
+        return (WindowFrameBound.Following, offset);
     }
 }

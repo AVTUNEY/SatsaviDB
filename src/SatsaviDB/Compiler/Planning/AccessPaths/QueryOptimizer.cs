@@ -548,6 +548,8 @@ internal static class QueryOptimizer
             return select;
         if ((select.Limit != null || select.Offset != null) && AggregatesOrWindows(sub) && sub.GroupBy == null)
             return select;
+        if (sub.From.Count > 1 && select.Columns.Exists(static column => PhysicalSelectCompiler.HasWindowFunc(column.Expression)))
+            return select;
         if (SubqueryComputesWindows(sub) && (select.OrderBy != null || !ProjectsPlainColumns(select.Columns)))
             return select;
 
@@ -766,7 +768,8 @@ internal static class QueryOptimizer
         if (sub == null)
             return false;
 
-        if (sub.CompoundOp != CompoundOp.None || sub.Prior != null || sub.Distinct || sub.Limit != null || sub.Offset != null)
+        if (sub.CompoundOp != CompoundOp.None || sub.Prior != null || sub.Distinct || sub.Limit != null || sub.Offset != null ||
+            SubqueryComputesWindows(sub))
             return false;
 
         var alias = from.Alias;
@@ -785,6 +788,8 @@ internal static class QueryOptimizer
         targetHaving = sub.GroupBy != null && sub.GroupBy.Count > 0;
         if (!targetHaving && SqlCompilerUtilities.ContainsAggCall(substituted))
             targetHaving = true;
+        if (!targetHaving && AggregatesOrWindows(sub))
+            return false;
 
         pushedExpr = substituted;
         return true;

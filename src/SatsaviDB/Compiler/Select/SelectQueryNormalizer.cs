@@ -11,6 +11,7 @@ internal static class SelectNormalizer
         bool caseSensitiveLike)
     {
         ResolveOrdinalsOverStar(select, schema);
+        WindowSourceIsolation.Apply(select, schema);
         PhysicalSelectCompiler.SplitWindowSpecs(select, schema);
         select = QueryOptimizer.Optimize(select, caseSensitiveLike, schema);
         PhysicalJoinReorderRules.Apply(select, schema);

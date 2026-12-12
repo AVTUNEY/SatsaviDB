@@ -145,6 +145,7 @@ internal enum FunctionCallCheck
     NoSuchFunction,
     WrongArgumentCount,
     WindowFunctionWithoutOver,
+    NotAWindowFunction,
 }
 
 internal static class FunctionRegistry
@@ -275,12 +276,19 @@ internal static class FunctionRegistry
     public static FunctionCallCheck CheckCall(string name, int argCount, bool isWindowCall)
     {
         bool known = false;
+        bool isScalar = false;
         foreach (FuncDef def in Overloads(name))
         {
             known = true;
-            if (def.AcceptsArgCount(argCount) && (def.Scalar != null || def.IsAggregate))
+            if (!def.AcceptsArgCount(argCount) || (def.Scalar == null && !def.IsAggregate))
+                continue;
+            if (!isWindowCall || def.IsAggregate)
                 return FunctionCallCheck.Ok;
+            isScalar = true;
         }
+
+        if (isScalar)
+            return FunctionCallCheck.NotAWindowFunction;
 
         if (s_windowFunctions.TryGetValue(name, out var window))
         {
@@ -293,6 +301,8 @@ internal static class FunctionRegistry
 
         return known ? FunctionCallCheck.WrongArgumentCount : FunctionCallCheck.NoSuchFunction;
     }
+
+    public static bool IsBuiltInWindowFunction(string name) => s_windowFunctions.ContainsKey(name);
 
     public static string? ScalarOverloadOfAggregate(string name, int argCount)
     {

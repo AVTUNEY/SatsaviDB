@@ -358,7 +358,7 @@ internal sealed partial class Parser
                     else
                     {
                         string wrefName = ExpectName();
-                        over = new WindowSpec { WindowName = wrefName };
+                        over = new WindowSpec { WindowName = wrefName, IsReference = true };
                     }
                 }
                 return new FunctionCallExpr { Kind = ExprKind.Function, Name = name.ToUpperInvariant(), Spelling = name, Args = args, Distinct = distinct, Over = over, Filter = filterExpr };

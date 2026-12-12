@@ -1053,6 +1053,26 @@ internal sealed partial class VdbeExecutor
                         break;
                     }
 
+                case Opcode.WindowRow:
+                    ExecuteWindowRow(in op, (WindowRowSpec)op.P4.P!, aMem);
+                    break;
+
+                case Opcode.WindowFrame:
+                    ExecuteWindowFrame(in op, (WindowFrameSpec)op.P4.P!, aMem);
+                    break;
+
+                case Opcode.WindowFrameOffset:
+                    ExecuteWindowFrameOffset(in op, aMem);
+                    break;
+
+                case Opcode.WindowAggregate:
+                    ExecuteWindowAggregate(in op, (WindowAggregateSpec)op.P4.P!, aMem);
+                    break;
+
+                case Opcode.WindowValue:
+                    ExecuteWindowValue(in op, (WindowValueSpec)op.P4.P!, aMem);
+                    break;
+
                 case Opcode.MovingSumRowsResult:
                     {
                         if (op.P4.P is MovingSumRowsSpec spec)

@@ -494,7 +494,11 @@ internal static class StatementSerializer
             sb.Append(')');
         }
 
-        if (e.Over != null)
+        if (e.Over is { IsReference: true, WindowName: { } windowName })
+        {
+            sb.Append(" OVER ").Append(QuoteIdentifier(windowName));
+        }
+        else if (e.Over != null)
         {
             sb.Append(" OVER (");
             AppendWindowSpec(sb, e.Over);
@@ -524,9 +528,7 @@ internal static class StatementSerializer
             AppendOrderByItems(sb, spec.OrderBy);
             needSpace = true;
         }
-        if (spec.FrameType != WindowFrameType.Range ||
-            spec.FrameStart != WindowFrameBound.UnboundedPreceding ||
-            spec.FrameEnd != WindowFrameBound.CurrentRow)
+        if (spec.HasExplicitFrame)
         {
             if (needSpace) sb.Append(' ');
             sb.Append(spec.FrameType switch
@@ -537,6 +539,14 @@ internal static class StatementSerializer
             });
             sb.Append(" BETWEEN ").Append(FrameBoundToSql(spec.FrameStart, spec.FrameStartOffset));
             sb.Append(" AND ").Append(FrameBoundToSql(spec.FrameEnd, spec.FrameEndOffset));
+            sb.Append(spec.Exclusion switch
+            {
+                WindowFrameExclusion.NoOthers => " EXCLUDE NO OTHERS",
+                WindowFrameExclusion.CurrentRow => " EXCLUDE CURRENT ROW",
+                WindowFrameExclusion.Group => " EXCLUDE GROUP",
+                WindowFrameExclusion.Ties => " EXCLUDE TIES",
+                _ => "",
+            });
         }
     }
 
