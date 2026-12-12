@@ -124,7 +124,7 @@ internal sealed partial class BTree
         }
 
         TripAllCursors((int)ResultCode.Abort, writeOnly: false);
-        bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+        ReleasePage1(bt);
         bt.Page1 = null;
         bt.Pager.ClearCache();
         _snapshotCacheRefreshRequired = false;
@@ -137,9 +137,15 @@ internal sealed partial class BTree
         bt.Pager!.PageCount(out int pageCount);
         bt.NPage = (uint)Math.Max(0, pageCount);
         TripAllCursors((int)ResultCode.Abort, writeOnly: false);
-        bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+        ReleasePage1(bt);
         bt.Page1 = null;
         bt.Pager.ClearCache();
+    }
+
+    private static void ReleasePage1(BtShared bt)
+    {
+        if (bt.Page1?.DbPage is { } page1)
+            bt.Pager!.Unref(page1);
     }
 
     internal void RequireSnapshotCacheRefresh()
@@ -167,14 +173,14 @@ internal sealed partial class BTree
         {
             if (pageOneChanged)
             {
-                bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+                ReleasePage1(bt);
                 bt.Page1 = null;
                 bt.Pager.InvalidateCachedPage(1);
             }
             return ResultCode.OK;
         }
 
-        bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+        ReleasePage1(bt);
         bt.Page1 = null;
         bt.Pager.ClearCache();
         return ResultCode.OK;
@@ -270,7 +276,7 @@ internal sealed partial class BTree
         TripAllCursors(tripCode, writeOnly != 0);
         if (bt.Pager?.IsMemdb == true)
         {
-            bt.Page1?.DbPage?.Let(bt.Pager.Unref);
+            ReleasePage1(bt);
             bt.Page1 = null;
             bt.Pager.PageCount(out int pageCount);
             bt.NPage = (uint)Math.Max(0, pageCount);
@@ -285,7 +291,7 @@ internal sealed partial class BTree
     private static void DiscardRolledBackWalPages(BtShared bt)
     {
         var pager = bt.Pager!;
-        bt.Page1?.DbPage?.Let(pager.Unref);
+        ReleasePage1(bt);
         bt.Page1 = null;
         pager.ClearCache();
         pager.PageCount(out int pageCount);

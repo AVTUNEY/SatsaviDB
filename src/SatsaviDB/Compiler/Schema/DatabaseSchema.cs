@@ -51,6 +51,15 @@ internal class DatabaseSchema
     public IEnumerable<TableInfo> AllTables() => _tables.Values;
     public bool HasTriggers => _triggers.Count != 0;
 
+    internal void MarkFtsTablesStale()
+    {
+        foreach (var table in _tables.Values)
+        {
+            if (table.IsFts5)
+                table.FtsIndexStale = true;
+        }
+    }
+
     internal void MarkStorageRebased()
     {
         foreach (var table in _tables.Values)
