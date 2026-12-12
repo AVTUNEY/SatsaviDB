@@ -186,19 +186,27 @@ internal sealed partial class BTree
     public ResultCode AcquireStatementSnapshot()
     {
         _statementSnapshotReady = false;
+        ReleaseIdleWalReader();
         var rc = RefreshReadSnapshot();
         if (rc == ResultCode.OK)
-            rc = AcquireRollbackReadLock();
+            rc = AcquireStatementReadLock();
         if (rc == ResultCode.OK)
             _statementSnapshotReady = true;
         return rc;
     }
 
-    private ResultCode AcquireRollbackReadLock()
+    private void ReleaseIdleWalReader()
+    {
+        var bt = Bt!;
+        if (bt.InTransaction == TransactionState.None && bt.Pager!.UsesWal)
+            bt.Pager.ReleaseIdleReadSnapshot();
+    }
+
+    private ResultCode AcquireStatementReadLock()
     {
         var bt = Bt!;
         var pager = bt.Pager!;
-        if (pager.IsMemdb || pager.UsesWal || bt.InTransaction != TransactionState.None)
+        if (pager.IsMemdb || bt.InTransaction != TransactionState.None)
             return ResultCode.OK;
         var rc = pager.SharedLock();
         if (rc != ResultCode.OK) return rc;

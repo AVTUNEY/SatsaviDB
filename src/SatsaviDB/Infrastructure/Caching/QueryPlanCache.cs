@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text;
 using SatsaviDB.Compiler;
 
@@ -70,9 +69,6 @@ internal sealed class QueryPlanCache : IDisposable
         }
     }
 
-    // SatsaviConnection rejects overlapping operations, so its exact-SQL hot
-    // cache can update the connection-owned LRU without taking the general
-    // cache lock used by diagnostic/direct cache access.
     internal bool TryRecordHitForActiveConnection(string normalizedSql)
     {
         if (!_cache.TryGetValue(normalizedSql, out var cached))
@@ -245,16 +241,6 @@ internal static class SqlNormalizer
 
         string result = sb.ToString().Trim();
         return result;
-    }
-
-    public static string ComputeSqlHash(string normalizedSql)
-    {
-        if (string.IsNullOrEmpty(normalizedSql))
-            return "";
-
-        using var sha = SHA256.Create();
-        byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(normalizedSql));
-        return BitConverter.ToString(hash, 0, 8).Replace("-", "");
     }
 
     private static bool IsVariableNameChar(char c) =>

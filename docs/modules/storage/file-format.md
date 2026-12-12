@@ -28,7 +28,7 @@ The `-shm` file is little-endian.
 | 32 | 4 | Freelist head page | 0 | See freelist |
 | 36 | 4 | Freelist page count | 0 | Meta index 0 |
 | 40 | 4 | Schema cookie | 0 | Meta index 1 (`BTree.GetMeta(idx)` reads `36 + idx*4`) |
-| 44 | 4 | Schema format | 4 | Must be 1..`FileFormatVersion.Current` (4); else `Corrupt` on open, `NotADb` in `Inspect` |
+| 44 | 4 | Schema format | 4 | Must be 1..`FileFormatVersion.Current` (5); else `Corrupt` on open, `NotADb` in `Inspect`. Meta index 2; raised to 5 by the first trigger or virtual-table row (see below) |
 | 48 | 4 | Default cache size | 0 | Meta index 3 |
 | 52 | 4 | Largest root page | 0 | Meta index 4; no writer found |
 | 56 | 4 | Text encoding | 1 (UTF-8) | Meta index 5 |
@@ -102,9 +102,17 @@ pops the head when the count is non-zero, validates the head and next
 pointers against `NPage` (else `Corrupt`), and otherwise appends a new page at
 `NPage + 1`. There is no automatic truncation of trailing free pages.
 
-## Schema format 4
+## Schema formats 4 and 5
 
-`FileFormatVersion.Current = 4` (also `LegacyMax` and `WithoutRowid`).
+`FileFormatVersion.Baseline = 4` is written by `InitDatabasePage`;
+`FileFormatVersion.Current = TriggersAndVirtualTables = 5`. Format 5 is format 4
+plus `trigger` rows and `CREATE VIRTUAL TABLE` rows in the catalog: no byte is
+reinterpreted. `CatalogWriter.InsertRow` raises the header to 5 (`ReadCookie`,
+`Ge`, `SetCookie` on meta index 2) in the same transaction that inserts such a
+row; it is never lowered. Builds whose `Current` is 4 refuse format-5 files
+instead of ignoring their triggers
+([ADR-0016](../../adr/0016-schema-format-5-for-trigger-and-virtual-table-rows.md);
+`SchemaFormatUpgradeTests`).
 Records inside cells use serial-type headers produced by `VdbeMem.SerialType`
 / `SerialPut` (owned by the execution layer; see the execution docs). Index
 records are described in [indexes.md](indexes.md).
@@ -174,7 +182,7 @@ readers use `CopyStableChecksummedBlock` (checksum read before and after).
 ## How to change it
 
 Follow `docs/file-format-policy.md`: no reinterpretation of existing bytes
-within schema format 4; new fields use reserved bytes or a new versioned
+within a schema format; new fields use reserved bytes or a new versioned
 structure; bump `FileFormatVersion.Current` and the header checks in
 `Pager.ReadDatabaseHeaderState` and `SatsaviFileFormat.Inspect` together; add
 an immutable fixture under `tests/SatsaviDB.Tests/Fixtures/<release>/`
@@ -183,12 +191,7 @@ an immutable fixture under `tests/SatsaviDB.Tests/Fixtures/<release>/`
 
 ## Known issues and risks
 
-- **v1.0 fixture database is not in git.** `git ls-files` shows only
-  `tests/SatsaviDB.Tests/Fixtures/v1.0/manifest.json`. `.gitignore` ignores
-  `*.satsavi` and re-includes `!SatsaviDB.Tests/Fixtures/**/*.satsavi`, which
-  does not match the real `tests/SatsaviDB.Tests/...` path
-  (`git check-ignore` confirms `basic.satsavi` is ignored).
-  `FileFormatCompatibilityTests.EveryReleasedFixture_OpensReadsAndPassesIntegrityCheck`
-  reads that file, so it fails on a clean checkout.
+- No fixture pins schema format 5 yet: the only fixture is `v1.0/basic.satsavi`
+  (format 4). The next release fixture must include a trigger and an FTS5 table.
 - The WAL header checksum is written but not verified by
   `Wal.RecoverFromExistingWal`.

@@ -1,6 +1,6 @@
 # SatsaviDB file-format policy
 
-SatsaviDB database files use the `SatsaviDB v1.0` header and schema format 4. The engine rejects unknown read/write versions and schema formats newer than `FileFormatVersion.Current`; it never silently opens a future format.
+SatsaviDB database files use the `SatsaviDB v1.0` header and schema formats 4 and 5 (`FileFormatVersion.Current` = 5). A file is written with the lowest schema format that can read every catalog row it holds: 4, raised to 5 in the transaction that writes the first trigger or virtual-table row ([ADR-0016](adr/0016-schema-format-5-for-trigger-and-virtual-table-rows.md)). The engine rejects unknown read/write versions and schema formats newer than `FileFormatVersion.Current`; it never silently opens a future format.
 
 ## Compatibility rules
 

@@ -50,6 +50,17 @@ Several handlers inspect the *following* ops and, when they match a fixed shape,
 - `SqlExec` runs `P4.Z` through `connection.CreateCommand().ExecuteNonQuery()` and swallows all exceptions.
 - `VCallStmt` runs trigger bodies via cached `SatsaviCommand`s (`ExecutionFrame.TriggerCommands`), passing NEW/OLD rows through `Schema.TriggerNewRow` / `TriggerOldRow`.
 
+### Schema opcodes (`Operations/VdbeExecutor.SchemaOps.cs`)
+
+- `CreateBtree` with a `schema.object` tag creates the b-tree in that attached
+  database and records the root page on the table of that schema
+  (`DatabaseSchema.FindTable(name, schema)`), never on a main table of the same
+  name (`AttachedSchemaNameResolutionTests`).
+- `IntegrityCk`: a table whose foreign-key probe throws is skipped, so the check
+  reports the remaining problems instead of failing.
+- `LoadAnalysis` and `ParseSchema` are markers: statistics are loaded by the
+  connection and compiler, and DDL execution updates the schema itself.
+
 ## Invariant validator
 `VdbeInvariantValidator.Validate(Vdbe)` runs from `VdbeBuilder.FinalizeProgram`. It throws `SatsaviException("VDBE invariant validation failure: ...")` when:
 - counts are negative or `NOp > AOp.Length`;

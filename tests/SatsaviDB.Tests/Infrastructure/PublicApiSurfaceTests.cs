@@ -81,7 +81,7 @@ public sealed class PublicApiSurfaceTests
     [Fact]
     public void PublicMemberSignaturesMatchBaseline()
     {
-        const string expectedFingerprint = "73178184615A75E8E0EBB148319C8A98B1AF1BA3933D3DE50EE3935C9A309966";
+        const string expectedFingerprint = "BBDAE9D7A8C80383543583C56D68A47E8E45D92AC4666E28CBD8FA5F7FBD2AA0";
         string[] signatures = BuildPublicApiSignatures();
         string actualFingerprint = Convert.ToHexString(
             SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', signatures))));

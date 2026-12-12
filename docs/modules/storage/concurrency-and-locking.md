@@ -40,7 +40,21 @@ Unix `CrossProcessFileLock` maps Shared to `flock(LOCK_SH)` on `<db>.lock`,
 Pending to `LOCK_EX` on `<db>.lock.pending`, Reserved to an exclusive open of
 `<db>.lock.writer` (`CrossProcessWriterTable`), and Exclusive to `LOCK_EX` on
 `<db>.lock` after dropping the shared lock. On Windows it uses byte-range
-locks: byte 0 Reserved, byte 1 Pending, 256 shared slots from byte 2.
+locks: byte 0 Reserved, byte 1 Pending, 256 shared slots from byte 2. Each
+handle starts probing the shared slots at a different index
+(`_nextSharedSlot`) and tries all of them, because `FileStream.Lock` treats
+overlapping ranges of separate handles as conflicting even for two readers.
+
+On Unix, .NET takes an implicit `flock(LOCK_SH | LOCK_NB)` when a
+`FileStream` is opened for writing with a sharing mode other than `None`, and
+throws when it cannot. `CrossProcessFileLock` therefore opens `<db>.lock` and
+`<db>.lock.pending` with `open(2)` (`OpenUnlockedDescriptor`; a missing file
+is created through `FileStream` first), as `WalIndexFile.PersistentByteLock`
+does for its lock files. With `FileStream` handles, two connections opened at
+the same time each kept a shared lock on `.pending` and failed the other's
+PENDING probe in `TryAcquireShared` until the busy timeout, and an open while
+another connection held PENDING or EXCLUSIVE failed in `DefaultVfs.Open` with
+`Busy` without any retry (`ConcurrentOpenTests`).
 
 | Actor | Rollback mode | WAL mode |
 |-------|---------------|----------|
@@ -139,7 +153,7 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
 
 | Mode | When refreshed | Mechanism |
 |------|----------------|-----------|
-| WAL reader | Each read transaction / statement (`BTree.BeginTrans`, `AcquireStatementSnapshot`) | `Wal.RefreshSnapshot` compares the published sequence; on change the B-tree trips cursors and clears the whole page cache; reader slot registered at `Pager.SharedLock`, then the snapshot is re-validated and re-taken if a commit or checkpoint moved it in between (wal.md W9) |
+| WAL reader | Each statement (`AcquireStatementSnapshot`, before compilation) or read transaction (`BTree.BeginTrans`) | `Wal.RefreshSnapshot` compares the published sequence; on change the B-tree trips cursors and clears the whole page cache; reader slot registered at `Pager.SharedLock`, then the snapshot is re-validated and re-taken if a commit or checkpoint moved it in between (wal.md W9, W10) |
 | WAL writer | Writer gate (`DatabaseEnvironment.Attach`) | Adopts staged state; invalidates only changed pages when none is pinned |
 | After group commit | `ObservePromotedBatch` | If the batch included later frames, `BTree.RequireSnapshotCacheRefresh` forces a full reload next time |
 | Rollback | Every `Pager.SharedLock` | `_fileReadEpoch++`; clean pages re-read on next access; header change detection below |
@@ -171,8 +185,9 @@ and sets the snapshot-moved flag that `BTree.BeginTrans` and
 the cache. Clean data pages are still re-read once per lock epoch, so a writer
 that does not bump the counter (an older build) still cannot serve stale rows.
 
-In rollback mode `BTree.AcquireStatementSnapshot` takes SHARED at statement
-start (`AcquireRollbackReadLock`) and the statement runs under that same lock.
+`BTree.AcquireStatementSnapshot` takes SHARED (and in WAL mode the reader
+slot) at statement start (`AcquireStatementReadLock`) and the statement runs
+under that same lock.
 `SatsaviConnection.SynchronizeWithRollbackSnapshot` compares
 `ExternalChangeCount` with `_observedExternalChangeCount`; on a change it
 reloads the schema when the cookie moved, otherwise rebases logical state.
@@ -196,9 +211,10 @@ Policy code in `src/SatsaviDB/Api/Connection/`, moved here from
 each command execution, except inside an explicit transaction or for
 `:memory:` (a private memory database cannot receive commits from another
 connection, and its own DDL updates its schema synchronously). It acquires a
-statement snapshot (in rollback modes this takes SHARED and the statement runs
-under it), then `SynchronizeWithStorageSnapshot`: WAL compares snapshot
-version/sequence, rollback modes compare `Pager.ExternalChangeCount` (see
+statement snapshot (SHARED and, in WAL mode, the reader slot; the statement
+runs under it), then `SynchronizeWithStorageSnapshot`: WAL compares snapshot
+version/sequence, rollback modes compare `Pager.ExternalChangeCount`; both loop
+until the re-acquired snapshot is unchanged (see
 rollback-mode change detection above). On a change it invalidates `QueryResultCache` and calls
 `ReloadSchemaIfCookieChanged`: when the cookie differs from
 `_observedSchemaCookie`, `Schema.ResetMainSchema`, `ClearQueryPlanCache`,
@@ -255,7 +271,10 @@ concurrently.
 `tools/SatsaviDB.MultiProcessProbe`), `TransactionIsolationAndLockingTests.cs`,
 `TransactionModelHardeningTests.cs`, `ExplicitTransactionTests.cs`,
 `TransactionTests.cs`, `RollbackModeChangeDetectionTests.cs`,
-`WriterRoleReleaseTests.cs`.
+`WriterRoleReleaseTests.cs`, `ConcurrentOpenTests.cs` (16 threads opening and
+writing a new or existing file), `WalSnapshotRetakeSchemaTests.cs` and
+`ScriptSnapshotRefreshTests.cs` (races forced through `SharedLockHookVfs`, a
+test VFS that runs an action before a chosen SHARED lock of the main file).
 
 ## How to change it
 
