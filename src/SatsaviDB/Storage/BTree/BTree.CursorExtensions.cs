@@ -761,7 +761,38 @@ internal static class BtCursorExt
         byte[] cellOwned = GC.AllocateUninitializedArray<byte>(cellLen);
         cellSpan.Slice(0, cellLen).CopyTo(cellOwned);
         if (rentedCell != null) ArrayPool<byte>.Shared.Return(rentedCell);
-        return owner.BalanceAndInsertPub(cur, cellOwned, cellLen, cur.Ix, payload.PKey);
+        rc = owner.BalanceAndInsertPub(cur, cellOwned, cellLen, cur.Ix, payload.PKey, out bool inserted);
+        if (rc == ResultCode.OK && !inserted)
+        {
+            rc = InsertAfterSplit(cur, payload.NKey, cellOwned, cellLen);
+        }
+
+        return rc == ResultCode.OK && cur.CurIntKey ? ReturnToInsertedRow(cur, payload.NKey) : rc;
+    }
+
+    private static ResultCode InsertAfterSplit(BtCursor cur, long rowid, byte[] cell, int cellLength)
+    {
+        cur.HasCachedCellInfo = false;
+        cur.EState = CursorState.Invalid;
+        var rc = cur.TableMoveto(rowid, 0, out int difference);
+        if (rc != ResultCode.OK) return rc;
+        if (difference == 0) return ResultCode.Corrupt;
+
+        var page = cur.PPage!;
+        rc = cur.Bt!.Pager!.Write(page.DbPage!);
+        if (rc != ResultCode.OK) return rc;
+        rc = InsertCellSpan(cur, page, cur.Ix, cell, cellLength, difference);
+        if (rc != ResultCode.Full) return rc;
+        rc = cur.Pbtree!.BalanceAndInsertPub(cur, cell, cellLength, cur.Ix, null, out bool inserted);
+        return rc == ResultCode.OK && !inserted ? ResultCode.Corrupt : rc;
+    }
+
+    private static ResultCode ReturnToInsertedRow(BtCursor cur, long rowid)
+    {
+        cur.HasCachedCellInfo = false;
+        cur.EState = CursorState.Invalid;
+        var rc = cur.TableMoveto(rowid, 0, out int difference);
+        return rc == ResultCode.OK && difference != 0 ? ResultCode.Corrupt : rc;
     }
 
     public static ResultCode Delete(this BtCursor cur, int flags)

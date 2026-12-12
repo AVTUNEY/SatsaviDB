@@ -109,6 +109,10 @@ in-place overwrite when sizes match and no overflow is involved; otherwise
 drops the old cell (freeing its overflow chain), builds the new cell
 (`BuildCellInto`, writing overflow pages first), and inserts. If the page is
 full (`ResultCode.Full`) it calls `BalanceAndInsert`.
+After a split a table cursor seeks back to the row it stored
+(`ReturnToInsertedRow`), because an `UPDATE` scan calls `Next` on the same cursor.
+Without it the scan ended at the first split and the other rows kept their old
+values (`LargeTableUpdateDifferentialTests`).
 
 **Balance** (`BTreeBalance.cs`). Not SQLite's three-sibling balance: a full
 page is split into two. If the full page is the root, `GrowRoot` first copies
@@ -119,7 +123,13 @@ right page; insert at index 0 is symmetric; otherwise split by encoded bytes),
 rewrites the left page in place, writes the right sibling to a newly
 allocated page, and inserts a divider into the parent. For leaves the divider
 key is the first key of the right page; for interior splits the last left
-cell is promoted. Parent overflow recurses through `SplitAndInsertInterior`.
+cell is promoted. Parent overflow recurses through `SplitAndInsertInterior`,
+which promotes the cell that balances the encoded bytes (`ChooseInteriorSplit`);
+a split by cell count overflowed one half when index keys differ in length.
+When a table row fits next to neither its left nor its right neighbours
+(`FitsAfterSplit`), the page is split at that position first and the built cell
+is inserted afterwards (`InsertAfterSplit`), so overflow pages are written once
+(`BTreeUnevenSplitTests`).
 The end rules exist because sequential rowid and index builds are append-heavy
 (a half split would leave every old page permanently half empty, in either
 direction); the byte rule exists because records vary in size, so count-based
