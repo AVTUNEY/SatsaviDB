@@ -5,7 +5,7 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Functions;
 
-internal static class AggregateFunctions
+internal static partial class AggregateFunctions
 {
     internal static void RegisterAll()
     {
@@ -34,6 +34,7 @@ internal static class AggregateFunctions
 
         RegisterCollatedVariants("NOCASE", "__nocase");
         RegisterCollatedVariants("RTRIM", "__rtrim");
+        RegisterDistinctWrappers();
     }
 
     private static void RegisterCollatedVariants(string collation, string suffix)

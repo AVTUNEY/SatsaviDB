@@ -544,6 +544,12 @@ internal sealed partial class NameResolver
                 throw new SatsaviException($"misuse of window function {name}()");
         }
 
+        if (call.Distinct && call.Over != null)
+            throw new SatsaviException("DISTINCT is not supported for window functions");
+
+        if (call.Distinct && call.Args?.Count != 1 && SqlCompilerUtilities.AggNames.Contains(name))
+            throw new SatsaviException("DISTINCT aggregates must have exactly one argument");
+
         if (name == "likelihood" && call.Args is { Count: 2 } && !IsProbabilityLiteral(call.Args[1]))
             throw new SatsaviException($"second argument to {name}() must be a constant between 0.0 and 1.0");
     }
