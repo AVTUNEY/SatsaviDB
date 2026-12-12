@@ -19,12 +19,16 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-comment_pattern='(^|[^:"])//|/\*|^\s*#\s*(region|endregion)\b'
-string_url_pattern='"[^"]*://[^"]*"'
+comment_pattern='//|/\*|^\s*#\s*(region|endregion)\b'
+
+strip_strings() {
+  perl -pe 's/\$?@?"(?:[^"\\]|\\.)*"/""/g; s/'"'"'(?:[^'"'"'\\]|\\.)'"'"'/'"''"'/g'
+}
 
 if [ "$mode" = "all" ]; then
-  matches=$(git ls-files -- '*.cs' | xargs grep -nE "$comment_pattern" 2>/dev/null \
-    | grep -vE "$string_url_pattern" || true)
+  matches=$(git ls-files -- '*.cs' | while read -r f; do
+      strip_strings < "$f" | grep -nE "$comment_pattern" | sed "s|^|$f:|"
+    done || true)
   if [ -n "$matches" ]; then
     echo "$matches"
     echo "Comments found: $(printf '%s\n' "$matches" | wc -l | tr -d ' ') lines."
@@ -37,7 +41,7 @@ fi
 merge_base=$(git merge-base HEAD "$base")
 added=$( { git diff -U0 "$merge_base" -- '*.cs'; git diff -U0 -- '*.cs'; } \
   | awk '/^\+\+\+ /{file=substr($0,7); next} /^@@/{next} /^\+/{print file": "substr($0,2)}' \
-  | grep -E "$comment_pattern" | grep -vE "$string_url_pattern" | sort -u || true)
+  | strip_strings | grep -E "$comment_pattern" | sort -u || true)
 
 if [ -n "$added" ]; then
   echo "$added"
