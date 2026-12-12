@@ -36,6 +36,10 @@ the public API.
   through `FunctionRegistry.CheckCall`: SQLite's "no such function: X",
   "wrong number of arguments to function X()" and "misuse of window function
   X()" (window-only functions are listed in `s_windowFunctions`).
+  `NameResolver.CheckFunctionCall` also rejects `likelihood(X, Y)` unless Y is
+  a REAL literal in [0.0, 1.0] (not an integer, a negative, a parameter or an
+  expression): "second argument to likelihood() must be a constant between 0.0
+  and 1.0", as SQLite's `exprProbability`.
 - `max`/`min` with two or more arguments and no OVER are renamed by
   `NameResolver` to `__scalar_max`/`__scalar_min`, so the planner, which
   classifies aggregates by name (`SqlCompilerUtilities.AggNames`), does not
@@ -220,7 +224,7 @@ Per-connection (not static): the last parsed `JsonDocument`
 - Functions that SQLite does not have (`first`, `last`, `char_length`,
   `soundex`, `charindex`, `lpad`, ...) are accepted as extensions.
 - **SQLite divergences found by `ScalarFunctionDifferentialTests` and not yet
-  fixed.** `likelihood` does not check its constant; `json_extract` accepts malformed
+  fixed.** `json_extract` accepts malformed
   paths; `json_array_length(number)` is NULL (SQLite 0); date functions reject
   Julian day numbers below 1,000,000 and years before 1; `sum`/`total`/`avg`
   over reals add naively (SQLite uses Kahan-Babuska-Neumaier summation).

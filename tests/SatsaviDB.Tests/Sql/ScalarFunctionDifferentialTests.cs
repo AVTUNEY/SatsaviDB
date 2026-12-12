@@ -180,6 +180,32 @@ public sealed class ScalarFunctionDifferentialTests : IDisposable
         AssertAllMatch(sql);
     }
 
+    [Fact]
+    public void LikelihoodRequiresAConstantProbability()
+    {
+        SqliteScriptDifferential.AssertSameTranscript(
+            "SELECT likelihood(1, 0.5), likelihood('x', 0.0), likelihood(2, 1.0), likelihood(NULL, 1e0), likelihood(3, .25)",
+            "SELECT likelihood(1, (0.5))",
+            "SELECT likelihood(1, 0)",
+            "SELECT likelihood(1, 1)",
+            "SELECT likelihood(1, 2.0)",
+            "SELECT likelihood(1, -0.1)",
+            "SELECT likelihood(1, -0.0)",
+            "SELECT likelihood(1, 'abc')",
+            "SELECT likelihood(1, NULL)",
+            "SELECT likelihood(1, ?1)",
+            "SELECT likelihood(1, 0.5 + 0.1)",
+            "SELECT LIKELIHOOD(1, 2.0)",
+            "CREATE TABLE t(a)",
+            "INSERT INTO t VALUES(likelihood(1, 5.0))",
+            "INSERT INTO t VALUES(1), (2)",
+            "UPDATE t SET a = likelihood(a, 2.0)",
+            "DELETE FROM t WHERE likelihood(a, 3.0)",
+            "SELECT a FROM t WHERE likelihood(a = 1, 0.9)",
+            "SELECT a FROM t WHERE likelihood(a = 1, a)",
+            "SELECT (SELECT likelihood(1, 7.0))");
+    }
+
     [Theory]
     [InlineData("SELECT abs(-9223372036854775808)", "integer overflow")]
     [InlineData("SELECT substr()", "wrong number of arguments to function substr()")]
