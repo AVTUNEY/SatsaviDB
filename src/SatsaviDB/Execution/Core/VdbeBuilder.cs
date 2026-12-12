@@ -220,6 +220,7 @@ internal sealed class VdbeBuilder
         Opcode.IndexRowidResult => true,
         Opcode.IndexCoveredResult => true,
         Opcode.EphSeekFrom => true,
+        Opcode.EphTakeNext => true,
         Opcode.IdxConflict => true,
         Opcode.SorterCheck => true,
         Opcode.SorterCheckColumnProduct => true,

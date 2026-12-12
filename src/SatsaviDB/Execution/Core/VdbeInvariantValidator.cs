@@ -145,6 +145,7 @@ internal static class VdbeInvariantValidator
             case Opcode.RowidJoinGroupRewind:
             case Opcode.RowidJoinGroupNext:
             case Opcode.RowidRangeResult:
+            case Opcode.EphTakeNext:
                 CheckTarget(op.P2, pc, "P2", nOp, programName);
                 break;
             case Opcode.Eq:
@@ -387,6 +388,7 @@ internal static class VdbeInvariantValidator
             case Opcode.NotExists:
             case Opcode.NotFound:
             case Opcode.Found:
+            case Opcode.EphTakeNext:
             case Opcode.EphSeekFrom:
             case Opcode.EphCount:
             case Opcode.EphClear:

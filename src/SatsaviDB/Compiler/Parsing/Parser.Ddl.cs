@@ -551,6 +551,7 @@ internal sealed partial class Parser
 
         if (_tok.Check(TokenType.Id) && !IsConstraintKeyword(_tok.Peek()))
         {
+            int typeStart = _tok.Peek().Pos;
             var typeParts = new System.Text.StringBuilder(ExpectName());
 
             while (_tok.Check(TokenType.Id) && !IsConstraintKeyword(_tok.Peek()))
@@ -562,7 +563,7 @@ internal sealed partial class Parser
                 col.TypeHasArguments = true;
                 while (!_tok.Check(TokenType.RParen) && !_tok.Check(TokenType.Eof))
                     _tok.Next();
-                _tok.Expect(TokenType.RParen);
+                col.TypeName = _sql[typeStart..(_tok.Expect(TokenType.RParen).Pos + 1)];
             }
         }
 

@@ -218,7 +218,6 @@ internal static partial class PhysicalSelectCompiler
     private sealed class NoGroupAggregateScanContext
     {
         public Expr? EarlyWhere;
-        public Expr? SplitLateWhere;
         public Expr? LateWhere;
         public QueryPlan? OuterRowidPlan;
         public int OuterRowidKeyReg = -1;
@@ -236,6 +235,8 @@ internal static partial class PhysicalSelectCompiler
         public int[] IdxProbeCursor = [];
         public int[] IdxProbeKeyReg = [];
         public int[] IdxProbeKeyCols = [];
+        public HashJoinPlan?[] HashJoins = [];
+        public int OuterAdvanceLabel;
     }
 
     private sealed class NoGroupAggregateExecutionContext
@@ -260,6 +261,7 @@ internal static partial class PhysicalSelectCompiler
         public int[] IdxProbeKeyCols = [];
         public TableInfo?[] InnerTableInfo = [];
         public IndexInfo?[] InnerIndexInfo = [];
+        public HashJoinPlan?[] HashJoins = [];
         public Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)> TvfJoinInfo = [];
         public int AggOutSorterCur;
         public int NAggOrderBy;
@@ -374,6 +376,7 @@ internal static partial class PhysicalSelectCompiler
                 IdxProbeKeyCols = joinState.IdxProbeKeyCols,
                 InnerTableInfo = joinState.InnerTableInfo,
                 InnerIndexInfo = joinState.InnerIndexInfo,
+                HashJoins = joinState.HashJoins,
                 TvfJoinInfo = tvfJoinInfo,
                 AggOutSorterCur = aggregateOutput.HasOrderBy ? aggregateOutput.SorterCursor : -1,
                 NAggOrderBy = aggregateOutput.OrderByCount,
@@ -396,12 +399,11 @@ internal static partial class PhysicalSelectCompiler
     {
         var scan = new NoGroupAggregateScanContext
         {
-            SplitLateWhere = sel.Where,
             LateWhere = sel.Where
         };
 
         if (sel.Where != null && cursorMap.Count > 1)
-            SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out scan.EarlyWhere, out scan.SplitLateWhere);
+            SplitWhereForCursor(sel.Where, cursorMap[0].cursor, ctx, out scan.EarlyWhere, out scan.LateWhere);
 
         for (int i = 0; i < ctx.Tables.Count; i++)
         {
@@ -418,8 +420,6 @@ internal static partial class PhysicalSelectCompiler
         {
             scan.OuterRowidPlan = plannedOuterRowidScan;
             scan.EarlyWhere = RemovePlannedAccessTerms(scan.EarlyWhere, scan.OuterRowidPlan);
-            scan.LateWhere = CombineFilters(
-                scan.EarlyWhere, RemovePlannedAccessTerms(scan.SplitLateWhere, scan.OuterRowidPlan));
             scan.OuterRowidKeyReg = ctx.AllocTemp();
             if (scan.OuterRowidPlan.Type == QueryPlan.PlanType.RowidRange && scan.OuterRowidPlan.UpperBound != null)
                 scan.OuterRowidUpperReg = ctx.AllocTemp();
@@ -427,9 +427,6 @@ internal static partial class PhysicalSelectCompiler
 
         return scan;
     }
-
-    private static Expr? CombineFilters(Expr? first, Expr? second)
-        => first == null ? second : second == null ? first : CombineAndConjuncts(new List<Expr> { first, second });
 
     private static bool TryEmitFastNoGroupRowidJoinAggregate(
         FastNoGroupRowidJoinAggregateContext fastPath,
@@ -445,6 +442,8 @@ internal static partial class PhysicalSelectCompiler
             !fastPath.MatchedRegs.All(r => r < 0) ||
             fastPath.RowidProbeExpr[1] == null ||
             fastPath.IndexProbe[1] != null ||
+            scan.EarlyWhere != null ||
+            HasRowidProbeResidual(fastPath.Sel.From.ConvertAll(BuildJoinCondExpr)) ||
             fastPath.HasAggregateOrderBy ||
             fastPath.HiddenWrappedAggregateCount != 0)
         {
@@ -597,7 +596,13 @@ internal static partial class PhysicalSelectCompiler
             setup.IdxProbeKeyReg[i] = ctx.AllocTemp(setup.IdxProbeKeyCols[i]);
         }
 
+        EmitHashJoinStart(setup.HashJoins, b);
         EmitNoGroupAggregateOuterScanStart(setup.Scan, cursorMap, ctx, b);
+        if (setup.Scan.EarlyWhere == null)
+            return;
+        int conditionReg = ctx.AllocTemp();
+        CompileWithOptionalCache(setup.Scan.EarlyWhere, conditionReg, ctx, setup.Scan.ColumnRegs);
+        b.AddOp2(Opcode.IfNot, conditionReg, setup.OuterAdvanceLabel);
     }
 
     private static InnerJoinLoopInputs EmitNoGroupAggregatePredicates(
@@ -621,6 +626,7 @@ internal static partial class PhysicalSelectCompiler
             IdxProbeKeyCols = execution.IdxProbeKeyCols,
             InnerIndexInfo = execution.InnerIndexInfo,
             InnerTableInfo = execution.InnerTableInfo,
+            HashJoins = execution.HashJoins,
             TvfJoinInfo = execution.TvfJoinInfo,
             RowidProbeExistsOnly = i => InnerCursorUnusedAfterPlanning(scan.LateWhere, sel.GroupBy, sel.Having, sel.OrderBy,
                 execution.ResultExprs, execution.AggInfoList, execution.NonAggInfoList, cursorMap[i].cursor, ctx) &&
@@ -649,6 +655,7 @@ internal static partial class PhysicalSelectCompiler
         VdbeBuilder b,
         ref int cursorCount)
     {
+        int outerAdvanceLabel = b.MakeLabel();
         PrepareNoGroupAggregateJoinInputs(
             new NoGroupAggregateJoinSetupContext
             {
@@ -658,6 +665,8 @@ internal static partial class PhysicalSelectCompiler
                 IdxProbeCursor = execution.IdxProbeCursor,
                 IdxProbeKeyReg = execution.IdxProbeKeyReg,
                 IdxProbeKeyCols = execution.IdxProbeKeyCols,
+                HashJoins = execution.HashJoins,
+                OuterAdvanceLabel = outerAdvanceLabel,
             },
             ctx,
             b,
@@ -686,7 +695,7 @@ internal static partial class PhysicalSelectCompiler
             LoopTops = execution.Scan.LoopTops,
             InnerInputs = loopInputs,
             InnerFrame = loopFrame,
-            OuterAdvanceLabel = b.MakeLabel(),
+            OuterAdvanceLabel = outerAdvanceLabel,
             OuterIndexCursor = -1,
             OuterInValueCursor = -1,
         });

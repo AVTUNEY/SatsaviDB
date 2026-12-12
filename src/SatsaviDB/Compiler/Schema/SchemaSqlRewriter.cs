@@ -286,43 +286,87 @@ internal static class SchemaSqlRewriter
         return Replace(sql, edits);
     }
 
-    internal static string RenameColumnReferences(
-        string sql, string tableName, string oldColumn, string newColumn, bool triggerOnTable)
+    internal static string RenameColumnUses(
+        string sql, string tableName, string oldColumn, string newColumn, bool triggerOnTable, HashSet<int> positions)
     {
         var tokens = Tokenize(sql);
+        AddWriteTargets(tokens, tableName, triggerOnTable, positions);
         var edits = new List<(int, int, string)>();
-        bool[] tableReferences = FindTableReferences(tokens, tableName);
-        bool referencesTable = triggerOnTable;
-        for (int i = 0; i < tableReferences.Length && !referencesTable; i++)
-            referencesTable = tableReferences[i];
-
-        var aliases = FindTableAliases(tokens, tableReferences);
-        int headerOn = triggerOnTable || IsTrigger(tokens) ? FindHeaderOn(tokens) : -1;
-        for (int i = 0; i < tokens.Count; i++)
+        foreach (SqlToken token in tokens)
         {
-            if (!IsName(tokens[i], oldColumn) || tableReferences[i])
-                continue;
-            bool qualified = i > 0 && tokens[i - 1].Type == TokenType.Dot;
-            if (qualified)
-            {
-                if (i < 2)
-                    continue;
-                var qualifier = tokens[i - 2];
-                if (IsName(qualifier, tableName) || aliases.Contains(qualifier.Value) ||
-                    (triggerOnTable && (IsName(qualifier, "new") || IsName(qualifier, "old"))))
-                    edits.Add((tokens[i].Start, tokens[i].End, ColumnText(sql, tokens[i], newColumn)));
-                continue;
-            }
-
-            if (!referencesTable)
-                continue;
-            if (headerOn >= 0 && i < headerOn && !triggerOnTable)
-                continue;
-            if (IsColumnReference(tokens, i, tableName) && !IsAliasPosition(tokens, i))
-                edits.Add((tokens[i].Start, tokens[i].End, ColumnText(sql, tokens[i], newColumn)));
+            if (positions.Contains(token.Start) && IsName(token, oldColumn))
+                edits.Add((token.Start, token.End, ColumnText(sql, token, newColumn)));
         }
 
         return Replace(sql, edits);
+    }
+
+    private static void AddWriteTargets(
+        List<SqlToken> tokens, string tableName, bool triggerOnTable, HashSet<int> positions)
+    {
+        int headerOn = IsTrigger(tokens) ? FindHeaderOn(tokens) : -1;
+        for (int i = 0; triggerOnTable && i < headerOn; i++)
+        {
+            if (i > 0 && tokens[i - 1].Type is TokenType.Of or TokenType.Comma)
+                positions.Add(tokens[i].Start);
+        }
+
+        bool[] tables = FindTableReferences(tokens, tableName);
+        for (int i = headerOn + 1; i < tokens.Count; i++)
+        {
+            if (!tables[i] || !IsWrittenTable(tokens, i))
+                continue;
+            int next = i + 1;
+            if (next < tokens.Count && tokens[next].Type == TokenType.As)
+                next += 2;
+            if (next < tokens.Count && tokens[next].Type == TokenType.LParen)
+                AddListedNames(tokens, next, positions);
+            AddAssignedNames(tokens, next, positions);
+        }
+    }
+
+    private static bool IsWrittenTable(List<SqlToken> tokens, int index)
+    {
+        int before = index - 1;
+        if (before >= 1 && tokens[before].Type == TokenType.Dot)
+            before -= 2;
+        return before >= 0 && (tokens[before].Type is TokenType.Into or TokenType.Update ||
+                               before >= 2 && tokens[before - 1].Type == TokenType.Or &&
+                               tokens[before - 2].Type == TokenType.Update);
+    }
+
+    private static void AddListedNames(List<SqlToken> tokens, int open, HashSet<int> positions)
+    {
+        for (int i = open + 1; i < tokens.Count && tokens[i].Type != TokenType.RParen; i++)
+            positions.Add(tokens[i].Start);
+    }
+
+    private static void AddAssignedNames(List<SqlToken> tokens, int start, HashSet<int> positions)
+    {
+        int depth = 0;
+        bool assigning = false;
+        for (int i = start; i < tokens.Count && tokens[i].Type != TokenType.Semi; i++)
+        {
+            TokenType type = tokens[i].Type;
+            if (type == TokenType.LParen)
+                depth++;
+            else if (type == TokenType.RParen)
+                depth--;
+            if (depth != 0 && type != TokenType.LParen)
+                continue;
+            if (type is TokenType.From or TokenType.Where or TokenType.Returning or TokenType.Order or TokenType.Limit)
+                assigning = false;
+            else if (type == TokenType.Set)
+                assigning = true;
+            if (type == TokenType.LParen && (tokens[i - 1].Type == TokenType.Conflict || IsName(tokens[i - 1], "conflict")))
+                AddListedNames(tokens, i, positions);
+            if (!assigning || !(type == TokenType.Set || type == TokenType.Comma) || i + 1 >= tokens.Count)
+                continue;
+            if (tokens[i + 1].Type == TokenType.LParen)
+                AddListedNames(tokens, i + 1, positions);
+            else
+                positions.Add(tokens[i + 1].Start);
+        }
     }
 
     internal static string AppendDefinition(string createSql, string definition)
@@ -446,21 +490,6 @@ internal static class SchemaSqlRewriter
             return -1;
         });
 
-    private static HashSet<string> FindTableAliases(List<SqlToken> tokens, bool[] tableReferences)
-    {
-        var aliases = new HashSet<string>(SqlIdentifier.Comparer);
-        for (int i = 0; i + 1 < tokens.Count; i++)
-        {
-            if (!tableReferences[i] || tokens[i + 1].Type == TokenType.Dot)
-                continue;
-            int aliasIndex = tokens[i + 1].Type == TokenType.As ? i + 2 : i + 1;
-            if (aliasIndex < tokens.Count && tokens[aliasIndex].Type == TokenType.Id)
-                aliases.Add(tokens[aliasIndex].Value);
-        }
-
-        return aliases;
-    }
-
     private static bool IsTrigger(List<SqlToken> tokens)
     {
         for (int i = 0; i < tokens.Count && i < 4; i++)
@@ -470,17 +499,6 @@ internal static class SchemaSqlRewriter
         }
 
         return false;
-    }
-
-    private static bool IsAliasPosition(List<SqlToken> tokens, int index)
-    {
-        if (index == 0)
-            return false;
-        var previous = tokens[index - 1];
-        if (previous.Type == TokenType.As)
-            return true;
-        return previous.Type == TokenType.Id && IsTableReferencePosition(tokens, index - 1) &&
-               (index < 2 || tokens[index - 2].Type != TokenType.Dot);
     }
 
     private static bool IsColumnReference(List<SqlToken> tokens, int index, string? tableName)

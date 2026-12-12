@@ -72,7 +72,7 @@ internal static partial class PhysicalSelectCompiler
                 outerAccess.RowidPlan,
                 outerAccess.RowidKeyReg,
                 outerAccess.RowidUpperReg,
-                joinState.MatchedRegs.All(r => r < 0),
+                joinState.MatchedRegs.All(r => r < 0) && !HasRowidProbeResidual(joinState.JoinOnConds),
                 joinState.RowidProbeExpr,
                 joinState.IndexProbe,
                 aggregateOutput.HasOrderBy,
@@ -130,8 +130,7 @@ internal static partial class PhysicalSelectCompiler
                     IdxProbeCursor = joinState.IdxProbeCursor,
                     IdxProbeKeyReg = joinState.IdxProbeKeyReg,
                     IdxProbeKeyCols = joinState.IdxProbeKeyCols,
-                    HashJoinKey = joinState.HashJoinKey,
-                    HashJoinHtId = joinState.HashJoinHtId
+                    HashJoins = joinState.HashJoins
                 },
                 ref cursorCount);
         }
@@ -156,9 +155,7 @@ internal static partial class PhysicalSelectCompiler
                     InnerIndexInfo = joinState.InnerIndexInfo,
                     InnerTableInfo = joinState.InnerTableInfo,
                     InnerIndexCoversJoinBody = joinState.InnerIndexCoversJoinBody,
-                    HashJoinKey = joinState.HashJoinKey,
-                    HashJoinHtId = joinState.HashJoinHtId,
-                    HashJoinMatchReg = joinState.HashJoinMatchReg,
+                    HashJoins = joinState.HashJoins,
                     TvfJoinInfo = tvfJoinInfo,
                     AggInfoList = aggregateShape.AggInfoList,
                     NonAggInfoList = aggregateShape.NonAggInfoList,

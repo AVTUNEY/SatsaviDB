@@ -421,17 +421,24 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp4(Opcode.Int64, 0, targetReg, 0, new P4Union { I64 = value }, P4Type.Int64);
     }
 
-    internal static void SetupDmlCtes(List<CteDefinition> ctes, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema, int cteCursorBase = 200)
+    internal static void SetupDmlCtes(List<CteDefinition> ctes, List<FromItem> readers, CompileContext ctx, VdbeBuilder b, DatabaseSchema schema, int cteCursorBase = 200)
     {
         var processedCtes = new List<CteDefinition>();
         for (int ci = 0; ci < ctes.Count; ci++)
         {
             var cte = ctes[ci];
+            var cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames, schema, ctes);
+            if (!ReadsTable(readers, cte.Name))
+            {
+                processedCtes.Add(cte);
+                ctx.CteDefs[cte.Name] = (NoCursor, cteTi);
+                continue;
+            }
+
             int cteCur = cteCursorBase + ci;
             b.AllocCursor(cteCur + 1);
             b.AddOp2(Opcode.OpenEphemeral, cteCur, 0);
-            var cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, cte.Body, cte.ColumnNames, schema, ctes);
-            bool isRecursive = cte.Body.Prior != null && HasSelfRef(cte.Body.From, cte.Name);
+            bool isRecursive = cte.Body.Prior != null && ReadsTable(cte.Body.From, cte.Name);
             string bodySql = SqlReading(cte.Body, processedCtes);
             processedCtes.Add(cte);
             b.AddOp4Str(Opcode.SubQueryEval, cteCur, 0, 0, isRecursive ? SqlReading(SelectAllFrom(cte.Name), processedCtes) : bodySql);
@@ -465,41 +472,6 @@ internal static partial class PhysicalSelectCompiler
         }
 
         return true;
-    }
-
-    private static void EmitRecursiveSeedQuery(
-        CteDefinition cte,
-        Select seed,
-        Expr? rowLimit,
-        int cteCursor,
-        int rowCountReg,
-        int distinctSetReg,
-        int columnCount,
-        CompileContext ctx,
-        VdbeBuilder b)
-    {
-        string seedSql = StatementSerializer.SelectToSql(seed);
-        if (distinctSetReg >= 0)
-            seedSql = $"SELECT DISTINCT * FROM ({seedSql})";
-        if (rowLimit != null)
-            seedSql = $"SELECT * FROM ({seedSql}) LIMIT {StatementSerializer.ExprToSql(rowLimit)}";
-
-        b.AddOp4Str(Opcode.SubQueryEval, cteCursor, 0, 0, WithEarlierCtes(seedSql, cte, ctx));
-        b.AddOp2(Opcode.EphCount, cteCursor, rowCountReg);
-        if (distinctSetReg < 0)
-            return;
-
-        int scanEnd = b.MakeLabel();
-        b.AddOp2(Opcode.Rewind, cteCursor, scanEnd);
-        int scanTop = b.Vdbe.NOp;
-        int rowBase = ctx.AllocTemp(columnCount);
-        for (int i = 0; i < columnCount; i++)
-            b.AddOp3(Opcode.Column, cteCursor, i, rowBase + i);
-        int known = b.MakeLabel();
-        EmitSkipKnownRow(distinctSetReg, rowBase, columnCount, known, ctx, b);
-        b.ResolveLabel(known);
-        b.AddOp2(Opcode.Next, cteCursor, scanTop);
-        b.ResolveLabel(scanEnd);
     }
 
     private static List<CteDefinition> EarlierCtes(CteDefinition cte, CompileContext ctx)
@@ -621,217 +593,5 @@ internal static partial class PhysicalSelectCompiler
         DistinctKeyEmission.EmitKeyRecord(b, rowBase, columnCount, keyReg, null);
         b.AddOp3(Opcode.EphHas, distinctSetReg, skipLabel, keyReg);
         b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, keyReg);
-    }
-
-    private static void CompileRecursiveCte(
-        CteDefinition cte,
-        long? rowsRead,
-        VdbeBuilder b,
-        DatabaseSchema schema,
-        CompileContext ctx,
-        ref int cursorCount,
-        List<(int cursor, int endLabel)> cursorMap)
-    {
-        var seedSel = cte.Body.Prior!;
-        var recSel = cte.Body;
-        int nCteCols = cte.ColumnNames?.Count ?? 0;
-
-        int cteCursor = cursorCount++;
-        b.AllocCursor(cteCursor + 1);
-        b.AddOp2(Opcode.OpenEphemeral, cteCursor, 0);
-
-        var cteTi = new TableInfo { Name = cte.Name, Schema = "main", IsTransient = true };
-        var seedCtx = new CompileContext { Builder = b, Schema = schema, VisibleCtes = EarlierCtes(cte, ctx) };
-        bool scansSeedDirectly = CanScanRecursiveSeedDirectly(seedSel, ctx, schema);
-
-        var seedOpens = new List<(int cursor, int rootPage, TableInfo table)>();
-        foreach (var fi in seedSel.From)
-        {
-            if (!scansSeedDirectly || fi.TableName == null) continue;
-            var srcTbl = schema.FindTable(fi.TableName, fi.SchemaName ?? "main");
-            int srcCur = cursorCount++;
-            b.AllocCursor(srcCur + 1);
-            int srcRoot = srcTbl?.RootPage > 0 ? srcTbl.RootPage : 1;
-            var srcTi = srcTbl ?? MetadataCompiler.MakeStubTable(fi.TableName);
-            seedCtx.Tables.Add((fi.Alias ?? fi.TableName, srcTi, srcCur));
-            seedOpens.Add((srcCur, srcRoot, srcTi));
-        }
-        foreach (var (c, rp, openTable) in seedOpens)
-            SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, c, rp, openTable);
-
-        var seedCols = scansSeedDirectly ? ExpandResultColumns(seedSel.Columns, seedCtx) : new List<ResultColumn>();
-        if (!scansSeedDirectly)
-        {
-            cteTi = MetadataCompiler.MakeSubSelectTableInfo(cte.Name, seedSel, cte.ColumnNames, schema, ctx.VisibleCtes);
-            nCteCols = cteTi.Columns.Count;
-        }
-
-        if (nCteCols == 0) nCteCols = seedCols.Count;
-        for (int i = cteTi.Columns.Count; i < nCteCols; i++)
-            cteTi.Columns.Add(new ColumnInfo
-            {
-                Name = (cte.ColumnNames != null && i < cte.ColumnNames.Count)
-                            ? cte.ColumnNames[i]
-                            : (seedCols.Count > i
-                                ? (seedCols[i].Alias ?? ExprToName(seedCols[i].Expression) ?? $"c{i}")
-                                : $"c{i}"),
-                Index = i
-            });
-
-        ctx.CteDefs[cte.Name] = (cteCursor, cteTi);
-
-        int cteRowidReg = ctx.AllocTemp();
-        b.AddOp2(Opcode.Integer, 0, cteRowidReg);
-        int rowWidth = Math.Max(nCteCols, 1);
-        int distinctSetReg = -1;
-        if (recSel.CompoundOp == CompoundOp.Union)
-        {
-            distinctSetReg = ctx.AllocTemp();
-            b.AddOp2(Opcode.Null, 0, distinctSetReg);
-        }
-
-        int rowLimitReg = -1;
-        Expr? rowLimit = recSel.Limit;
-        if (recSel.Limit is { Kind: ExprKind.Lit_Int, IntVal: >= 0 } ownLimit)
-            rowsRead = Math.Min(rowsRead ?? long.MaxValue, ownLimit.IntVal);
-        if (rowsRead is { } readableRows && (rowLimit is null or { Kind: ExprKind.Lit_Int, IntVal: >= 0 }))
-            rowLimit = new Expr { Kind = ExprKind.Lit_Int, IntVal = readableRows };
-        if (rowLimit is { Kind: ExprKind.Lit_Int, IntVal: >= 0 })
-        {
-            rowLimitReg = ctx.AllocTemp();
-            EmitRecursiveCounterInteger(b, rowLimitReg, rowLimit.IntVal);
-        }
-        int loopEnd = b.MakeLabel();
-        if (!scansSeedDirectly)
-            EmitRecursiveSeedQuery(cte, seedSel, rowLimit, cteCursor, cteRowidReg, distinctSetReg, rowWidth, ctx, b);
-
-        var seedEndLabels = new List<int>();
-        var seedLoopTops = new List<int>();
-        for (int i = 0; i < seedOpens.Count; i++)
-        {
-            int endL = b.MakeLabel();
-            b.AddOp2(Opcode.Rewind, seedOpens[i].cursor, endL);
-            seedEndLabels.Add(endL);
-            seedLoopTops.Add(b.Vdbe.NOp);
-        }
-
-        int seedSkipL = b.MakeLabel();
-        if (!scansSeedDirectly)
-            b.AddOp2(Opcode.Goto, 0, seedSkipL);
-        else if (seedSel.Where != null)
-        {
-            int wcReg = seedCtx.AllocTemp();
-            ExprCompiler.Compile(seedSel.Where, wcReg, seedCtx);
-            b.AddOp2(Opcode.IfNot, wcReg, seedSkipL);
-        }
-
-        int seedBase = seedCtx.AllocTemp(Math.Max(nCteCols, 1));
-        for (int i = 0; i < seedCols.Count && i < nCteCols; i++)
-            ExprCompiler.Compile(seedCols[i].Expression!, seedBase + i, seedCtx);
-
-        EmitSkipKnownRow(distinctSetReg, seedBase, rowWidth, seedSkipL, seedCtx, b);
-        int seedRecReg = seedCtx.AllocTemp();
-        if (rowLimitReg >= 0)
-            ExprCompiler.EmitRowidStop(b, Opcode.Ge, cteRowidReg, seedSkipL, rowLimitReg);
-        b.AddOp2(Opcode.AddImm, cteRowidReg, 1);
-        b.AddOp3(Opcode.MakeRecord, seedBase, Math.Max(nCteCols, 1), seedRecReg);
-        b.AddOp3(Opcode.Insert, cteCursor, seedRecReg, cteRowidReg);
-
-        b.ResolveLabel(seedSkipL);
-        for (int i = seedOpens.Count - 1; i >= 0; i--)
-        {
-            b.AddOp2(Opcode.Next, seedOpens[i].cursor, seedLoopTops[i]);
-            b.ResolveLabel(seedEndLabels[i]);
-        }
-
-        int scanStartReg = ctx.AllocTemp();
-        int frontierEndReg = ctx.AllocTemp();
-        b.AddOp2(Opcode.Integer, 0, scanStartReg);
-        b.AddOp2(Opcode.SCopy, cteRowidReg, frontierEndReg);
-
-        int loopTop = b.MakeLabel();
-        b.ResolveLabel(loopTop);
-        int loopTopPc = b.Vdbe.NOp;
-
-        b.AddOp3(Opcode.Ge, scanStartReg, loopEnd, frontierEndReg);
-
-        int innerEnd = b.MakeLabel();
-        int ephSeekAddr = b.AddOp3(Opcode.EphSeekFrom, cteCursor, scanStartReg, innerEnd);
-
-        b.Vdbe.AOp[ephSeekAddr].P5 = (ushort)frontierEndReg;
-        int innerTop = b.Vdbe.NOp;
-
-        var recCtx = new CompileContext(ctx) { VisibleCtes = EarlierCtes(cte, ctx) };
-
-        recCtx.Tables = new List<(string?, TableInfo, int)>(ctx.Tables);
-        bool replaced = false;
-        for (int i = 0; i < recCtx.Tables.Count; i++)
-        {
-            var (a, ti, _) = recCtx.Tables[i];
-            if (SqlIdentifier.Equals(a, cte.Name)
-                || SqlIdentifier.Equals(ti.Name, cte.Name))
-            { recCtx.Tables[i] = (a, cteTi, cteCursor); replaced = true; break; }
-        }
-        if (!replaced)
-            recCtx.Tables.Add((cte.Name, cteTi, cteCursor));
-
-        int recSkipL = b.MakeLabel();
-        var recursiveJoins = new List<RecursiveJoinLoop>();
-        foreach (FromItem item in recSel.From)
-        {
-            if (SqlIdentifier.Equals(item.TableName, cte.Name) || SqlIdentifier.Equals(item.Alias, cte.Name))
-            {
-                string? cteAlias = item.Alias ?? item.TableName;
-                if (!recCtx.Tables.Exists(known => SqlIdentifier.Equals(known.Item1, cteAlias)))
-                    recCtx.Tables.Add((cteAlias, cteTi, cteCursor));
-                EmitRecursiveJoinCondition(item.JoinOn, CurrentSkipLabel(), recCtx, b);
-                continue;
-            }
-
-            if ((item.Join & (JoinType.Right | JoinType.Full)) != 0)
-                throw new SatsaviException("RIGHT and FULL JOIN are not supported in the recursive part of a query");
-            int sourceCursor = cursorCount++;
-            b.AllocCursor(sourceCursor + 1);
-            TableInfo sourceTable = EmitOpenRecursiveTermSource(item, cte, sourceCursor, ctx, schema, b);
-            recCtx.Tables.Add((item.Alias ?? item.TableName, sourceTable, sourceCursor));
-            recursiveJoins.Add(EmitRecursiveJoinStart(item, sourceCursor, recCtx, b));
-        }
-
-        int CurrentSkipLabel() => recursiveJoins.Count == 0 ? recSkipL : recursiveJoins[^1].NextLabel;
-
-        int rowSkipL = CurrentSkipLabel();
-        if (recSel.Where != null)
-        {
-            int wReg = recCtx.AllocTemp();
-            ExprCompiler.Compile(recSel.Where, wReg, recCtx);
-            b.AddOp2(Opcode.IfNot, wReg, rowSkipL);
-        }
-
-        var recCols = ExpandResultColumns(recSel.Columns, recCtx);
-        int recBase = recCtx.AllocTemp(Math.Max(nCteCols, 1));
-        for (int i = 0; i < recCols.Count && i < nCteCols; i++)
-            ExprCompiler.Compile(recCols[i].Expression!, recBase + i, recCtx);
-
-        EmitSkipKnownRow(distinctSetReg, recBase, rowWidth, rowSkipL, recCtx, b);
-        int recRecReg = recCtx.AllocTemp();
-        if (rowLimitReg >= 0)
-            ExprCompiler.EmitRowidStop(b, Opcode.Ge, cteRowidReg, loopEnd, rowLimitReg);
-        b.AddOp2(Opcode.AddImm, cteRowidReg, 1);
-        b.AddOp3(Opcode.MakeRecord, recBase, Math.Max(nCteCols, 1), recRecReg);
-        b.AddOp3(Opcode.Insert, cteCursor, recRecReg, cteRowidReg);
-
-        for (int i = recursiveJoins.Count - 1; i >= 0; i--)
-            EmitRecursiveJoinEnd(recursiveJoins[i], b);
-
-        b.ResolveLabel(recSkipL);
-        b.AddOp2(Opcode.Next, cteCursor, innerTop);
-        b.ResolveLabel(innerEnd);
-
-        b.AddOp2(Opcode.SCopy, frontierEndReg, scanStartReg);
-        b.AddOp2(Opcode.SCopy, cteRowidReg, frontierEndReg);
-        b.AddOp2(Opcode.Goto, 0, loopTopPc);
-        b.ResolveLabel(loopEnd);
-
-        RewriteCteSourceCursors(cte.Name, cteTi, cteCursor, ctx, cursorMap, b);
     }
 }

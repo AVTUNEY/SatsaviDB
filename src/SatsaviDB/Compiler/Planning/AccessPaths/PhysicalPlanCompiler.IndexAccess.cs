@@ -51,8 +51,7 @@ internal static partial class PhysicalPlanCompiler
 
             EmitResidualPredicate(select.Where, accessPath, covering ? index : null, table, indexCursor, ctx, Builder, skipRowLabel);
 
-            EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
-            EmitOutputColumns(select, projectedColumns, tableCursor, sort, Builder, ctx, skipRowLabel);
+            EmitOutputColumns(select, projectedColumns, tableCursor, sort, limit, Builder, ctx, skipRowLabel);
             EmitLimitAfterRow(limit, sort, Builder, endLabel);
             Builder.ResolveLabel(skipRowLabel);
             Builder.AddOp2(reverseEqualityPrefixScan ? Opcode.Prev : Opcode.Next, indexCursor, loopTop);
@@ -93,8 +92,7 @@ internal static partial class PhysicalPlanCompiler
                 Builder.AddOp3(Opcode.NotExists, tableCursor, skipRowLabel, rowidReg);
             }
 
-            EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
-            EmitOutputColumns(select, projectedColumns, tableCursor, sort, Builder, ctx, skipRowLabel);
+            EmitOutputColumns(select, projectedColumns, tableCursor, sort, limit, Builder, ctx, skipRowLabel);
             EmitLimitAfterRow(limit, sort, Builder, endLabel);
             Builder.ResolveLabel(skipRowLabel);
             Builder.AddOp2(reverseScan ? Opcode.Prev : Opcode.Next, indexCursor, loopTop);
@@ -144,8 +142,7 @@ internal static partial class PhysicalPlanCompiler
 
                 EmitResidualPredicate(select.Where, accessPath, covering ? index : null, table, indexCursor, ctx, Builder, skipRowLabel);
 
-                EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
-                EmitOutputColumns(select, projectedColumns, tableCursor, sort, Builder, ctx, skipRowLabel);
+                EmitOutputColumns(select, projectedColumns, tableCursor, sort, limit, Builder, ctx, skipRowLabel);
                 EmitLimitAfterRow(limit, sort, Builder, endLabel);
                 Builder.ResolveLabel(skipRowLabel);
                 Builder.AddOp2(Opcode.Next, indexCursor, loopTop);
@@ -211,8 +208,7 @@ internal static partial class PhysicalPlanCompiler
                     Builder.AddOp2(Opcode.IfNot, condReg, skipRowLabel);
                 }
 
-                EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
-                EmitOutputColumns(select, projectedColumns, tableCursor, sort, Builder, ctx, skipRowLabel);
+                EmitOutputColumns(select, projectedColumns, tableCursor, sort, limit, Builder, ctx, skipRowLabel);
                 EmitLimitAfterRow(limit, sort, Builder, endLabel);
                 Builder.ResolveLabel(skipRowLabel);
                 Builder.AddOp2(Opcode.Next, indexCursor, loopTop);
@@ -265,8 +261,7 @@ internal static partial class PhysicalPlanCompiler
             if (!skipCoveredLikePredicate)
                 EmitResidualPredicate(select.Where, accessPath, covering ? index : null, table, indexCursor, ctx, Builder, skipRowLabel);
 
-            EmitLimitBeforeRow(limit, sort, Builder, skipRowLabel);
-            EmitOutputColumns(select, projectedColumns, tableCursor, sort, Builder, ctx, skipRowLabel);
+            EmitOutputColumns(select, projectedColumns, tableCursor, sort, limit, Builder, ctx, skipRowLabel);
             EmitLimitAfterRow(limit, sort, Builder, endLabel);
             Builder.ResolveLabel(skipRowLabel);
             Builder.AddOp2(reverseRangeScan ? Opcode.Prev : Opcode.Next, indexCursor, loopTop);

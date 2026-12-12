@@ -103,7 +103,7 @@ internal sealed partial class VdbeExecutor
                 break;
             }
 
-            if (cur.IsEphemeral && cur.EphRows != null)
+            if (cur.IsEphemeral && cur.HasEphemeralStore)
             {
                 var ephRow = cur.ARow;
                 if (ephRow == null)

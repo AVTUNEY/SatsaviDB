@@ -90,7 +90,7 @@ internal static partial class DmlCompiler
         CheckInsertValueCount(ins, targets, selectSql, schema);
         var ctx = new CompileContext { Builder = b, Schema = schema };
         if (selectSql == null && ins.Ctes is { Count: > 0 })
-            SetupDmlCtes(ins.Ctes, ctx, b, schema, 200);
+            SetupDmlCtes(ins.Ctes, [], ctx, b, schema, 200);
         int columnCount = view.Columns.Count;
         int rowBase = ctx.AllocTemp(columnCount);
 

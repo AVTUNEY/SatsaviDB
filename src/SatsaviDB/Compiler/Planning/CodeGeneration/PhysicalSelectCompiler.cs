@@ -38,6 +38,9 @@ internal static partial class PhysicalSelectCompiler
         if (TryCompileRecursiveCounterProjection(sel, b, ctx, initAddr))
             return;
 
+        if (TryCompileRecursionReader(sel, b, schema, ctx, initAddr))
+            return;
+
         int cursorCount = 0;
         var sourceSetup = PreparePhysicalSources(sel, b, schema, pool, ctx, ref cursorCount);
         var cursorMap = sourceSetup.CursorMap;
@@ -48,7 +51,7 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp3(Opcode.Transaction, 0, 0, 0);
 
         MaterializePhysicalCtes(sel, b, schema, ctx, ref cursorCount, cursorMap);
-        var materializedSources = MaterializePhysicalSources(sourceSetup, b, ctx, cursorMap);
+        var materializedSources = MaterializePhysicalSources(sel, sourceSetup, b, ctx, cursorMap);
         var rTreeCursors = materializedSources.RTreeCursors;
         var tvfJoinInfo = materializedSources.TvfJoinInfo;
 
@@ -275,9 +278,6 @@ internal static partial class PhysicalSelectCompiler
             var innerIndexInfo = joinAnalysis.InnerIndexInfo;
             var innerTableInfo = joinAnalysis.InnerTableInfo;
             var innerIndexCoversJoinBody = joinAnalysis.InnerIndexCoversJoinBody;
-            var hashJoinKey = joinAnalysis.HashJoinKey;
-            var hashJoinHtId = joinAnalysis.HashJoinHtId;
-            var hashJoinMatchReg = joinAnalysis.HashJoinMatchReg;
 
             int baseReg = hasOrderBy ? -1 : ctx.AllocTemp(Math.Max(nCols, 1));
 
@@ -375,9 +375,7 @@ internal static partial class PhysicalSelectCompiler
                 InnerIndexInfo = innerIndexInfo,
                 InnerTableInfo = innerTableInfo,
                 InnerIndexCoversJoinBody = innerIndexCoversJoinBody,
-                HashJoinKey = hashJoinKey,
-                HashJoinHtId = hashJoinHtId,
-                HashJoinMatchReg = hashJoinMatchReg,
+                HashJoins = joinAnalysis.HashJoins,
                 TvfJoinInfo = tvfJoinInfo,
                 RTreeCursors = rTreeCursors,
                 RTreeWhere = sel.Where,
@@ -387,7 +385,7 @@ internal static partial class PhysicalSelectCompiler
             if (cursorMap.Count > 0)
             {
                 OpenPhysicalJoinIndexProbes(joinAnalysis, cursorMap, ctx, b, ref cursorCount);
-                EmitPhysicalHashJoinBuilds(joinAnalysis, cursorMap, ctx, b);
+                EmitHashJoinStart(joinAnalysis.HashJoins, b);
 
                 EmitRTreeFilterIfNeeded(cursorMap[0].cursor, rTreeCursors, sel.Where, ctx, b);
                 if (ftsScanQuery != null && FindTableForCursor(ctx, cursorMap[0].cursor) is { } ftsTable)

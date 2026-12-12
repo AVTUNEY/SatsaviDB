@@ -348,14 +348,14 @@ internal static class QueryPlanningHelpers
             case ExprKind.Column:
                 {
                     var (cur, _) = ctx.ResolveColumn(e.TableName, e.Name ?? "");
-                    if (cur >= innerCursor) return false;
+                    if (!IsReadBefore(cur, innerCursor, ctx)) return false;
                     break;
                 }
             case ExprKind.Rowid:
                 {
                     if (e.TableName == null) return false;
                     var (cur, _) = ctx.ResolveColumn(e.TableName, "rowid");
-                    if (cur >= innerCursor) return false;
+                    if (!IsReadBefore(cur, innerCursor, ctx)) return false;
                     break;
                 }
             case ExprKind.Subquery:
@@ -368,6 +368,9 @@ internal static class QueryPlanningHelpers
                 if (!ExprRefsOnlyOuterCursors(a, innerCursor, ctx)) return false;
         return true;
     }
+
+    private static bool IsReadBefore(int cursor, int innerCursor, CompileContext ctx)
+        => ctx.Tables.FindIndex(source => source.Cursor == cursor) < ctx.Tables.FindIndex(source => source.Cursor == innerCursor);
 
     public static Expr? TryGetRowidJoinProbe(
         Expr? joinOn, int innerCursor, TableInfo? innerTable, CompileContext ctx)

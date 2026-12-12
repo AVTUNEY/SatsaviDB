@@ -293,6 +293,15 @@ internal sealed partial class VdbeExecutor
             var cacheKey = sqSql;
             bool correlated = op.P5 > 0;
 
+            if (mode == 0 && (op.P2 & SubqueryRowsOnDemand) != 0 && _v.Cursor(op.P1) is { HasEphemeralStore: true } reader)
+            {
+                SatsaviStatement source = GetOrPrepareStatement(sqConn, $"{sqSql}\0{op.P1}", sqSql);
+                BindSubqueryArguments(source, aMem, op.P3, op.P5);
+                source.Vdbe.NoAutoCommit = true;
+                reader.ReadEphemeralRowsOnDemand(source);
+                break;
+            }
+
             if (mode == 4)
             {
                 if (correlated)
@@ -785,6 +794,7 @@ internal sealed partial class VdbeExecutor
     }
 
     internal const int CompoundKeepsFirstPerBranch = 0x100;
+    internal const int SubqueryRowsOnDemand = 0x200;
 
     private void AddDistinctCompoundRow(
         VdbeCursor eph,

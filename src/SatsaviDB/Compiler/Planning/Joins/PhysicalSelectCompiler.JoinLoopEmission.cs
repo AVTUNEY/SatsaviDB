@@ -27,9 +27,7 @@ internal static partial class PhysicalSelectCompiler
         public IndexInfo?[] InnerIndexInfo = [];
         public TableInfo?[] InnerTableInfo = [];
         public bool[]? InnerIndexCoversJoinBody;
-        public (Expr InnerKey, Expr OuterKey)?[]? HashJoinKey;
-        public int[]? HashJoinHtId;
-        public int[]? HashJoinMatchReg;
+        public HashJoinPlan?[] HashJoins = [];
         public Dictionary<int, (string funcName, IReadOnlyList<Expr> args, int argReg)>? TvfJoinInfo;
         public Dictionary<int, (TableInfo ti, string? alias)>? RTreeCursors;
         public Expr? RTreeWhere;
@@ -119,10 +117,10 @@ internal static partial class PhysicalSelectCompiler
             ExprCompiler.ForgetConvertedColumn(inputs.RowidProbeExpr[i]!, rowidReg, Affinity.Integer, ctx, regs);
             b.AddOp2(Opcode.MustBeInt, rowidReg, endLabel);
             int notExistsOp = b.AddOp3(Opcode.NotExists, cursor, endLabel, rowidReg);
-            b.Vdbe.AOp[notExistsOp].P5 = !isOuter && inputs.RowidProbeExistsOnly != null && inputs.RowidProbeExistsOnly(i)
+            remainingOn = RowidProbeResidual(inputs.JoinOnConds[i], inputs.RowidProbeExpr[i]!);
+            b.Vdbe.AOp[notExistsOp].P5 = !isOuter && remainingOn == null && inputs.RowidProbeExistsOnly != null && inputs.RowidProbeExistsOnly(i)
                 ? NotExistsExistsOnly
                 : RowidPayloadCacheMode(inputs.InnerTableInfo[i]);
-            remainingOn = null;
         }
         else if (inputs.IndexProbe[i] != null)
         {
@@ -140,24 +138,22 @@ internal static partial class PhysicalSelectCompiler
             EmitInnerIndexProbeRow(inputs, i, cursor, idxCursor, isOuter, nextLabel, ctx, b, ref regs);
             remainingOn = probe.Residual;
         }
-        else if (inputs.HashJoinKey?[i] != null)
+        else if (inputs.HashJoins[i] is { } hashJoin)
         {
             frame.Kind[i] = InnerJoinLoopKind.HashProbe;
-            int matchReg = ctx.AllocTemp();
-            inputs.HashJoinMatchReg![i] = matchReg;
+            EmitHashJoinBuild(hashJoin, cursor, ctx, b);
             int probeKeyReg = ctx.AllocTemp();
-            CompileWithOptionalCache(inputs.HashJoinKey[i]!.Value.OuterKey, probeKeyReg, ctx, regs);
-            b.AddOp3(Opcode.ProbeHashTable, inputs.HashJoinHtId![i], probeKeyReg, matchReg);
-            b.AddOp2(Opcode.IsNull, matchReg, endLabel);
+            CompileWithOptionalCache(hashJoin.OuterKey, probeKeyReg, ctx, regs);
+            b.AddOp3(Opcode.ProbeHashTable, hashJoin.TableId, probeKeyReg, hashJoin.MatchReg);
+            b.AddOp2(Opcode.IsNull, hashJoin.MatchReg, endLabel);
             frame.TopAddr[i] = b.Vdbe.NOp;
-            int notExistsOp = b.AddOp3(Opcode.NotExists, cursor, nextLabel, matchReg);
+            int notExistsOp = b.AddOp3(Opcode.NotExists, cursor, nextLabel, hashJoin.MatchReg);
             b.Vdbe.AOp[notExistsOp].P5 = RowidPayloadCacheMode(inputs.InnerTableInfo[i]);
         }
         else
         {
             frame.Kind[i] = InnerJoinLoopKind.Scan;
-            b.AddOp2(Opcode.Rewind, cursor, endLabel);
-            frame.TopAddr[i] = b.Vdbe.NOp;
+            frame.TopAddr[i] = EmitInnerScanStart(remainingOn, cursor, endLabel, inputs.InnerTableInfo[i], ctx, b, regs);
         }
 
         if (remainingOn != null)
@@ -278,8 +274,8 @@ internal static partial class PhysicalSelectCompiler
                     b.AddOp2(Opcode.Next, inputs.IdxProbeCursor[i], frame.TopAddr[i]);
                     break;
                 case InnerJoinLoopKind.HashProbe:
-                    b.AddOp2(Opcode.NextHashMatch, inputs.HashJoinHtId![i], inputs.HashJoinMatchReg![i]);
-                    b.AddOp2(Opcode.NotNull, inputs.HashJoinMatchReg[i], frame.TopAddr[i]);
+                    b.AddOp2(Opcode.NextHashMatch, inputs.HashJoins[i]!.TableId, inputs.HashJoins[i]!.MatchReg);
+                    b.AddOp2(Opcode.NotNull, inputs.HashJoins[i]!.MatchReg, frame.TopAddr[i]);
                     break;
             }
 

@@ -46,6 +46,7 @@ internal class Expr
     public Expr? LeftExpr;
     public string? Alias;
     public bool DoubleQuoted;
+    internal int Position;
     public Execution.Affinity ComparisonAffinity;
     public Execution.Affinity OuterAffinity;
     public string? OuterCollation;

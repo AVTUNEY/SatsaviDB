@@ -19,9 +19,7 @@ Populated from the module docs' "Known issues and risks" sections; triage into `
 | ID | Behavior | Current state | Evidence |
 |---|---|---|---|
 | G19 | `VACUUM INTO` | Rejected with an explicit error | front-end review |
-| G21 | `INDEXED BY name` | Accepted; the index name is not checked | front-end review |
 | G23 | Outer joins whose columns cannot be traced (ambiguous names); window specs that cannot be split (`SplitWindowSpecs`) | Rejected with an explicit error | PLAN W1d.7, W1d.8 |
 | G24 | Large-number and collated index order in format 4–6 files | Old (double/BINARY) order until the file is upgraded to format 7 | ADR-0023 |
-| G25 | `INT PRIMARY KEY` | Treated as a rowid alias (SQLite: only `INTEGER PRIMARY KEY`) | PLAN W5.43 |
 | G26 | AUTOINCREMENT, virtual tables, ANALYZE on attached/temp databases | Rejected or unsupported | ADR-0019, PLAN W5.55 |
 | G28 | WAL, in-memory and journal-off attached files | Atomic per file only (as SQLite) | ADR-0020 |

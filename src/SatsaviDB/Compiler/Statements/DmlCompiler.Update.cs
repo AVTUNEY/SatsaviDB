@@ -64,7 +64,7 @@ internal static partial class DmlCompiler
         row.OpenIndexes();
 
         if (upd.Ctes != null && upd.Ctes.Count > 0)
-            SetupDmlCtes(upd.Ctes, ctx, b, schema, 200);
+            SetupDmlCtes(upd.Ctes, upd.From ?? [], ctx, b, schema, 200);
 
         List<int> fromActualCursors = OpenUpdateSources(upd, ctx, b, schema);
 

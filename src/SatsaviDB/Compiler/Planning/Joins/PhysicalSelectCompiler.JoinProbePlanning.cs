@@ -10,7 +10,10 @@ internal static partial class PhysicalSelectCompiler
 {
     private static bool IsLiteralOrParam(Expr e) => QueryPlanningHelpers.IsLiteralOrParam(e);
     private static bool ExprRefsOnlyOuterCursors(Expr? e, int innerCursor, CompileContext ctx) => QueryPlanningHelpers.ExprRefsOnlyOuterCursors(e, innerCursor, ctx);
-    private static Expr? TryGetRowidJoinProbe(Expr? joinOn, int innerCursor, TableInfo? innerTable, CompileContext ctx) => QueryPlanningHelpers.TryGetRowidJoinProbe(joinOn, innerCursor, innerTable, ctx);
+    private static Expr? TryGetRowidJoinProbe(Expr? joinOn, int innerCursor, TableInfo? innerTable, CompileContext ctx)
+        => ConjunctsOf(joinOn)
+            .ConvertAll(term => QueryPlanningHelpers.TryGetRowidJoinProbe(term, innerCursor, innerTable, ctx))
+            .Find(probe => probe != null);
 
     internal static WhereTerm? TryExtractOrAsInList(Expr? where)
     {

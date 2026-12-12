@@ -190,7 +190,8 @@ internal static partial class DdlCompiler
             if (trigger.Sql == null)
                 continue;
             bool onTable = SqlIdentifier.Equals(trigger.Table, tableName);
-            string sql = SchemaSqlRewriter.RenameColumnReferences(trigger.Sql, tableName, column.Name, newColumn, onTable);
+            string sql = SchemaSqlRewriter.RenameColumnUses(trigger.Sql, tableName, column.Name, newColumn, onTable,
+                NameResolver.FindColumnUses(ParseSchemaStatement(trigger.Sql, "trigger", trigger.Name), table, column.Name, schema));
             if (sql == trigger.Sql)
                 continue;
             triggers.Add((trigger, RebuildTrigger(trigger, sql)));
@@ -203,7 +204,8 @@ internal static partial class DdlCompiler
             if (ReferenceEquals(other, table) || other.Sql == null || other.IsFts5 || other.IsFts5Vocab || other.IsRTree)
                 continue;
             string sql = other.IsView
-                ? SchemaSqlRewriter.RenameColumnReferences(other.Sql, tableName, column.Name, newColumn, triggerOnTable: false)
+                ? SchemaSqlRewriter.RenameColumnUses(other.Sql, tableName, column.Name, newColumn, triggerOnTable: false,
+                    NameResolver.FindColumnUses(ParseSchemaStatement(other.Sql, "view", other.Name), table, column.Name, schema))
                 : SchemaSqlRewriter.RenameReferencedColumn(other.Sql, tableName, column.Name, newColumn);
             if (sql == other.Sql)
                 continue;
