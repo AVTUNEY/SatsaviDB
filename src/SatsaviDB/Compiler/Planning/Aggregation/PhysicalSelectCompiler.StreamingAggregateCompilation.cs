@@ -100,7 +100,12 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.IfNot, condReg, gbSkipRowLabel);
         }
 
-        if (isCoveringGroupBy)
+        if (isCoveringGroupBy && isRowidStreamingGroupBy)
+        {
+            for (int k = 0; k < nGroupBy; k++)
+                ExprCompiler.Compile(sel.GroupBy![k], curGbBase + k, ctx);
+        }
+        else if (isCoveringGroupBy)
         {
             for (int k = 0; k < nGroupBy; k++)
                 b.AddOp3(Opcode.Column, gbScanCsr, streamingGroupByKeyOffset + k, curGbBase + k);

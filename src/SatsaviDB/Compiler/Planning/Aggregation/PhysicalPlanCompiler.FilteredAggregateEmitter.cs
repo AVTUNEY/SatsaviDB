@@ -272,9 +272,6 @@ internal static partial class PhysicalPlanCompiler
 
         private static bool ColumnHoldsOnlyIntegers(TableInfo table, ColumnInfo column)
         {
-            if (QueryPlanningHelpers.IsIntegerPrimaryKey(column) && !table.WithoutRowid)
-                return true;
-
             return table.IsStrict &&
                    (string.Equals(column.TypeName, "INTEGER", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(column.TypeName, "INT", StringComparison.OrdinalIgnoreCase));
@@ -298,7 +295,8 @@ internal static partial class PhysicalPlanCompiler
 
             var term = terms[0];
             var column = table.FindColumn(term.ColName);
-            if (column == null || !ColumnHoldsOnlyIntegers(table, column) || ExprCompiler.HasMissingFieldDefault(column))
+            if (column == null || !ColumnHoldsOnlyIntegers(table, column) || ExprCompiler.HasMissingFieldDefault(column) ||
+                (QueryPlanningHelpers.IsIntegerPrimaryKey(column) && !table.WithoutRowid))
                 return false;
 
             string op = term.Reversed ? QueryPlanningHelpers.FlipOp(term.Op) : term.Op;

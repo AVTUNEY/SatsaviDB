@@ -330,7 +330,8 @@ internal static partial class PhysicalSelectCompiler
                 {
                     if (string.Equals(col.Name, colExpr.Name, StringComparison.OrdinalIgnoreCase))
                     {
-                        if (ExprCompiler.HasMissingFieldDefault(col))
+                        if (ExprCompiler.HasMissingFieldDefault(col) ||
+                            (QueryPlanningHelpers.IsIntegerPrimaryKey(col) && !table.WithoutRowid))
                             return false;
                         columnIndex = col.Index;
                         break;

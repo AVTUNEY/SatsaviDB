@@ -64,10 +64,14 @@ only, `SatsaviConnection.AppendRowidAliasIntegrityErrors`), so `VerifyIntegrityO
 repaired automatically; `UPDATE t SET <alias> = rowid` rewrites the affected records with the rowid. A column
 overwritten by the old `SET rowid` bug cannot be recovered.
 
+Fast paths that read raw record columns never take the alias column: the `Opcode.TableAgg` builders
+(`PhysicalSelectCompiler.FastPathCompilation`, `AggregatePlanner`, the filtered count in
+`FilteredAggregateEmitter`) decline an INTEGER PRIMARY KEY argument or filter, and the rowid-streaming GROUP BY
+(`EmitStreamingGroupByAggregate`) compiles the key through `ExprCompiler` (a `Rowid` read). They used to return
+the stale record value for legacy rows (`Sql/RowidAliasFastPathTests.cs`).
+
 ## Known issues and risks
 
-- Some planner fast paths read the alias column from the record (`Opcode.TableAgg` for `max(id)`/`total(id)`,
-  the single-table GROUP BY loop); for legacy records they return the stale value until the repair above.
 - REPLACE deletions do not fire DELETE triggers and do not run foreign-key actions for the deleted row (SQLite runs
   the FK actions, and the triggers when `recursive_triggers` is on).
 - With BEFORE triggers the unchanged columns of NEW are not reloaded after the trigger (SQLite reloads them).
