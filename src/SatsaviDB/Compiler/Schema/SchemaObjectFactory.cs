@@ -23,7 +23,8 @@ internal static class SchemaObjectFactory
         }
     }
 
-    internal static TableInfo CreateTable(CreateTableStmt ct, DatabaseSchema schema, string? sql)
+    internal static TableInfo CreateTable(CreateTableStmt ct, DatabaseSchema schema, string? sql,
+        RowidAliasRule rowidRule = RowidAliasRule.LegacyIntegerPrefix)
     {
         var table = new TableInfo
         {
@@ -33,6 +34,7 @@ internal static class SchemaObjectFactory
             IsStrict = ct.Strict,
             WithoutRowid = ct.WithoutRowId,
             Sql = sql,
+            RowidRule = rowidRule,
         };
 
         if (ct.IsView && ct.AsSelect != null)
@@ -72,6 +74,9 @@ internal static class SchemaObjectFactory
             ValidateStrictColumnTypes(ct);
 
         AssignPrimaryKey(table, ct);
+        int alias = RowidAliasColumn(ct, rowidRule);
+        if (alias >= 0 && alias < table.Columns.Count)
+            table.Columns[alias].IsRowidAlias = true;
         table.Autoincrement = table.Columns.Exists(column => column.Autoincrement);
         AddCheckConstraints(table, ct);
         AddForeignKeys(table, ct);
@@ -104,12 +109,74 @@ internal static class SchemaObjectFactory
     {
         for (int i = 0; i < table.Columns.Count; i++)
         {
-            if (table.Columns[i].PrimaryKey)
-                return QueryPlanningHelpers.IsIntegerPrimaryKey(table.Columns[i]) ? i : -1;
+            if (table.Columns[i].IsRowidAlias)
+                return i;
         }
 
         return -1;
     }
+
+    internal static RowidAliasRule RowidRuleForNewTable(CreateTableStmt ct)
+        => !ct.IsView && !ct.WithoutRowId &&
+           RowidAliasColumn(ct, RowidAliasRule.LegacyIntegerPrefix) != RowidAliasColumn(ct, RowidAliasRule.IntegerPrimaryKey)
+            ? RowidAliasRule.IntegerPrimaryKey
+            : RowidAliasRule.LegacyIntegerPrefix;
+
+    internal static void MarkLegacyRowidAlias(TableInfo table)
+    {
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            if (!table.Columns[i].PrimaryKey)
+                continue;
+            table.Columns[i].IsRowidAlias = HasLegacyIntegerType(table.Columns[i].TypeName);
+            return;
+        }
+    }
+
+    private static int RowidAliasColumn(CreateTableStmt ct, RowidAliasRule rule)
+    {
+        if (ct.IsView)
+            return -1;
+        if (rule == RowidAliasRule.LegacyIntegerPrefix || ct.WithoutRowId)
+            return LegacyRowidAliasColumn(ct);
+
+        for (int i = 0; i < ct.Columns.Count; i++)
+        {
+            if (ct.Columns[i].PrimaryKey)
+                return IsIntegerType(ct.Columns[i]) && !ct.Columns[i].PrimaryKeyDescending ? i : -1;
+        }
+
+        foreach (var constraint in ct.Constraints)
+        {
+            if (constraint.Type != TableConstraint.Kind.PrimaryKey)
+                continue;
+            if (constraint.Columns.Count != 1)
+                return -1;
+            int column = ct.Columns.FindIndex(definition =>
+                string.Equals(definition.Name, constraint.Columns[0], StringComparison.OrdinalIgnoreCase));
+            return column >= 0 && IsIntegerType(ct.Columns[column]) ? column : -1;
+        }
+
+        return -1;
+    }
+
+    private static int LegacyRowidAliasColumn(CreateTableStmt ct)
+    {
+        for (int i = 0; i < ct.Columns.Count; i++)
+        {
+            if (ct.Columns[i].PrimaryKey)
+                return HasLegacyIntegerType(ct.Columns[i].TypeName) ? i : -1;
+        }
+
+        return -1;
+    }
+
+    private static bool HasLegacyIntegerType(string? typeName)
+        => (typeName ?? "").StartsWith("INT", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsIntegerType(ColumnDef definition)
+        => !definition.TypeHasArguments &&
+           string.Equals(definition.TypeName?.Trim(), "INTEGER", StringComparison.OrdinalIgnoreCase);
 
     internal static bool NeedsPrimaryKeyIndex(TableInfo table)
         => (table.PkColumnIndex >= 0 || table.PrimaryKeyColumns.Count > 0) && RowidAliasColumn(table) < 0;
@@ -271,6 +338,7 @@ internal static class SchemaObjectFactory
                 Name = columnNames[i],
                 TypeName = i == 0 ? "INTEGER" : "REAL",
                 PrimaryKey = i == 0,
+                IsRowidAlias = i == 0,
                 Index = i,
             });
         }

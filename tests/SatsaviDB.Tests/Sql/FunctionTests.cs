@@ -439,7 +439,7 @@ public class NewGapFunctionTests : IDisposable
     [Fact] public void Jsonb_ErrorPosition_ValidJson() => Assert.Equal("0", DbHelper.Scalar(_conn, "SELECT jsonb_error_position('{\"a\":1}')"));
     [Fact] public void Jsonb_Pretty_Formats() { var r = DbHelper.Scalar(_conn, "SELECT jsonb_pretty('{\"a\":1}')"); Assert.NotNull(r); Assert.Contains("\n", r!); }
     [Fact] public void Json_Parse_ValidatesJson() => Assert.Equal("[1,2,3]", DbHelper.Scalar(_conn, "SELECT json_parse('[1,2,3]')"));
-    [Fact] public void Json_Parse_InvalidReturnsNull() => Assert.Null(DbHelper.Scalar(_conn, "SELECT json_parse('not-json')"));
+    [Fact] public void Json_Parse_InvalidFailsWithMalformedJson() => Assert.Equal("malformed JSON", Assert.Throws<SatsaviException>(() => DbHelper.Scalar(_conn, "SELECT json_parse('not-json')")).Message);
 
     [Fact] public void SqliteVersion_ReturnsString() { var r = DbHelper.Scalar(_conn, "SELECT sqlite_version()"); Assert.NotNull(r); }
     [Fact] public void SqliteSourceId_ReturnsString() { var r = DbHelper.Scalar(_conn, "SELECT sqlite_source_id()"); Assert.NotNull(r); }

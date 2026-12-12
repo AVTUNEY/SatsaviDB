@@ -23,12 +23,6 @@ public sealed class IndexKeyOrderUpgradeTests : IDisposable
 
     public void Dispose() => DbHelper.DeleteDirectoryRecursive(_tempDir);
 
-    [Fact]
-    public void CurrentSchemaFormat_IsCollatedIndexOrder()
-    {
-        Assert.Equal(CollatedIndexOrderFormat, SatsaviFileFormat.CurrentSchemaFormat);
-    }
-
     [Theory]
     [InlineData("REINDEX t")]
     [InlineData("REINDEX t_n")]

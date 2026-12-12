@@ -43,9 +43,26 @@ public sealed class JsonStreamingCursorTests
     [Theory]
     [InlineData("not-json")]
     [InlineData("[1] [2]")]
+    public void MalformedInput_FailsWithMalformedJson(string json)
+    {
+        using var connection = new SatsaviConnection(":memory:");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM json_each(?1)";
+        command.Parameters.AddWithValue("?1", json);
+
+        var error = Assert.Throws<SatsaviException>(() =>
+        {
+            using var reader = command.ExecuteReader();
+            reader.Read();
+        });
+        Assert.Equal("malformed JSON", error.Message);
+    }
+
+    [Theory]
     [InlineData("42")]
     [InlineData("null")]
-    public void InvalidOrScalarInput_ProducesNoRows(string json)
+    public void ScalarInput_ProducesNoRows(string json)
     {
         using var connection = new SatsaviConnection(":memory:");
         connection.Open();

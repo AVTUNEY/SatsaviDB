@@ -539,6 +539,7 @@ internal sealed partial class Parser
 
             if (_tok.TryConsume(TokenType.LParen))
             {
+                col.TypeHasArguments = true;
                 while (!_tok.Check(TokenType.RParen) && !_tok.Check(TokenType.Eof))
                     _tok.Next();
                 _tok.Expect(TokenType.RParen);
@@ -590,8 +591,8 @@ internal sealed partial class Parser
             _tok.Next();
             _tok.Expect(TokenType.Key);
             col.PrimaryKey = true;
-            if (_tok.TryConsume(TokenType.Asc)) { }
-            else _tok.TryConsume(TokenType.Desc);
+            if (!_tok.TryConsume(TokenType.Asc))
+                col.PrimaryKeyDescending = _tok.TryConsume(TokenType.Desc);
             col.PkConflict = TryConflictClause();
             if (_tok.TryConsume(TokenType.Autoincrement))
                 col.Autoincrement = true;

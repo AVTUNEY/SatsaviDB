@@ -43,15 +43,15 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0019](0019-autoincrement-sequence-table.md) | AUTOINCREMENT keeps its high-water mark in `satsavi_sequence` | accepted |
 | [0020](0020-attached-database-transactions-and-super-journal.md) | Attached databases join the transaction; super-journal for multi-file commits | accepted |
 | [0021](0021-schema-namespaces-name-search-order-and-temp.md) | Schema namespaces, name search order and the TEMP database | accepted |
-| [0022](0022-int-primary-key-rowid-alias.md) | `INT PRIMARY KEY` stays a rowid alias until a per-table marker exists | proposed (blocked) |
-| [0023](0023-collated-and-exact-index-key-order.md) | Collated and exact index key order (schema format 6) | proposed |
+| [0022](0022-int-primary-key-rowid-alias.md) | SQLite's rowid-alias rule for new tables, gated by schema format 7 | accepted |
+| [0023](0023-collated-and-exact-index-key-order.md) | Collated and exact index key order (schema format 7) | proposed |
 | [0025](0025-wal-writer-cache-refresh-at-gate.md) | Refresh the WAL writer cache once at the writer gate | accepted |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 
 | Topic | Current source |
 |---|---|
-| File format v1, immutable fixtures, copy-based migration (schema format 5: ADR-0016) | `docs/file-format-policy.md` |
+| File format v1, immutable fixtures, copy-based migration (schema formats 5 and 6: ADR-0016, ADR-0022) | `docs/file-format-policy.md` |
 | Supported production profile, release gates, power-loss evidence rule | `docs/production-hardening.md` |
 | Writer cache 8,000 pages for scale ingest, 2,000-page default, 500-page readers | `docs/perf/scale-optimization/` (OPT-03, OPT-05) |
 | Conservative full B-tree cache refresh on externally published WAL snapshots | `docs/perf/scale-optimization/` (execution summary) |
