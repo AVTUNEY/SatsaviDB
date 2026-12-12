@@ -200,6 +200,24 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.94 | Joins read the whole inner table for every outer row when the condition was in WHERE (`FROM a, b WHERE a.x = b.x`), only a range, or the query was an aggregate without GROUP BY (no hash table, first-table filter applied last) | W5.91 follow-up | done: `JoinPredicatePlacement`, `InnerAccessPlanning`, `JoinAccessDifferentialTests`; the worst case went from over 40 s to 0.7 s |
 | W5.95 | `DISTINCT` with OFFSET over a derived table, VALUES or table function skipped duplicates instead of rows (`EmitProjectedColumns`) | W1d.9 follow-up | done |
 | W5.96 | Result aliases were unknown in ON and in subqueries; `x IN table` did not parse; scalar and IN subqueries with several columns used the first | `compare.py` | done |
+
+### W6 — bug fixing plan (2026-12-13)
+Order: data safety, wrong results, missing syntax, missing errors, reporting, speed. Each item starts with a failing
+differential test; random comparisons and the full suite run at the end.
+
+| ID | Item | Status |
+|---|---|---|
+| W6.1 | `commit failed: Busy` seen once in `GroupCommitCoordinatorTests.ExistingWriterObservesEveryPublishedConcurrentCommit` | in progress |
+| W6.2 | `INSERT INTO t(a, a) VALUES (1, 2)` stores the last value (SQLite: the first) | not started |
+| W6.3 | `LIMIT`/`OFFSET` with text, a fraction or NULL is accepted (SQLite: datatype mismatch) | not started |
+| W6.4 | `UPDATE ... SET (a, b) = (...)`, also in upserts, does not parse | not started |
+| W6.5 | Accepted without an error: unknown columns in views, nested aggregates, ON reading a later table, MATCH over an outer join, misplaced outer aggregates | not started |
+| W6.6 | `json_each`/`json_tree`: `id` and `parent` numbering, whitespace kept in containers | not started |
+| W6.7 | `PRAGMA index_list` (order, origin, partial), `index_xinfo` columns, `pragma_index_list()` empty, column types and names of views | not started |
+| W6.8 | Correlated subqueries over joins are several times slower than in SQLite | not started |
+| W6.9 | `VACUUM INTO` | not started |
+| W6.10 | AUTOINCREMENT, FTS5/R-tree and ANALYZE in attached and temp databases (G26, W5.55) | not started |
+| W6.11 | Recheck of W5.13, W5.24, W5.59, G23 | not started |
 | W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | done (wave 2) |
 | W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | done (wave 2, ADR-0019: `satsavi_sequence`; main database only) |
 | W5.7 | A subquery that fails at run time returns partial results without an error | schema review | done (wave 2) |
