@@ -90,6 +90,7 @@ public sealed class RandomNameResolutionRegressionTests
         => Same(
             "SELECT count(*) FROM p JOIN (SELECT 'B' AS f FROM q) x ON x.f = p.n",
             "SELECT count(*) FROM p JOIN (SELECT 'B' AS f FROM q) x ON p.n = x.f",
+            "SELECT id FROM p WHERE EXISTS (SELECT 1 FROM (SELECT ifnull(t, 'x') AS f FROM c) g LEFT JOIN q ON q.k = g.f WHERE g.f = p.n) ORDER BY 1",
             "SELECT count(*) FROM (SELECT id FROM p UNION SELECT s FROM c)",
             "SELECT count(*) FROM (SELECT z FROM q UNION SELECT s FROM c)");
 
@@ -142,6 +143,30 @@ public sealed class RandomNameResolutionRegressionTests
             "SELECT j.id, y.a, y.b, y.s, y.r, y.s LIKE 'a%', y.s LIKE '2%' FROM j JOIN m y ON y.id = j.mid ORDER BY j.id",
             "SELECT sum(y.a * y.b), sum(y.a + y.b), max(y.s), avg(y.r) FROM j JOIN m y ON y.id = j.mid",
             "SELECT j.s, sum(y.b), sum(y.a * y.b), count(y.s) FROM j JOIN m y ON y.id = j.mid GROUP BY j.s ORDER BY 1");
+
+    [Fact]
+    public void AggregatesOfOuterColumns_BelongToTheOuterQuery()
+        => Same(
+            "SELECT (SELECT max(c.a) FROM q) FROM c", "SELECT a, (SELECT sum(id) FROM q) FROM c GROUP BY a ORDER BY a", "SELECT a, (SELECT sum(id + z) FROM q) FROM c GROUP BY a ORDER BY a",
+            "SELECT a FROM c GROUP BY a HAVING (SELECT max(id) FROM q) > 8 ORDER BY a", "SELECT a FROM c GROUP BY a ORDER BY (SELECT max(id) FROM q) DESC",
+            "SELECT (SELECT (SELECT max(c.a) FROM q) FROM q) FROM c", "SELECT (SELECT count(DISTINCT c.s) FROM q), (SELECT sum(c.a) FILTER (WHERE c.id > 8) FROM q) FROM c",
+            "SELECT a AS g, (SELECT z + sum(c.id) FROM q WHERE z = 5) AS w FROM c GROUP BY a HAVING w > 12 ORDER BY w DESC, g", "SELECT (SELECT count(*) FROM q) FROM c",
+            "SELECT 1 FROM c WHERE (SELECT max(c.a) FROM q) > 0", "SELECT a FROM c ORDER BY (SELECT max(c.a) FROM q)", "DELETE FROM c WHERE id > (SELECT max(c.a) FROM q)", "UPDATE c SET a = (SELECT max(c.a) FROM q)", "SELECT * FROM (SELECT a, (SELECT sum(id) FROM q) AS w FROM c GROUP BY a) WHERE w > 8 ORDER BY a");
+
+    [Fact]
+    public void IndexesWithoutTheRowid_DoNotAnswerRowidFilters()
+        => SqliteScriptDifferential.AssertSameTranscript(
+            "CREATE TABLE r(id INTEGER, a INTEGER, c, s TEXT)", "INSERT INTO r VALUES (4, NULL, 4, 'ab'), (5, 0, 3, 'b'), (6, 2, 5, 'Ac')", "CREATE INDEX ri ON r(a, id, c)",
+            "SELECT x.c FROM r x WHERE x.rowid <> '2' AND x.a >= 2", "SELECT min(x.a) FROM r x WHERE x.rowid > 1 AND x.a < 4", "SELECT x.a FROM r x WHERE x.rowid <= x.id AND x.a <= 1 UNION SELECT 5");
+
+    [Theory]
+    [InlineData("CREATE INDEX ri ON r(s DESC, c)")]
+    [InlineData("CREATE INDEX ri ON r(s, c DESC)")]
+    public void PrefixSearches_WorkOnDescendingIndexes(string index)
+        => SqliteScriptDifferential.AssertSameTranscript(
+            "CREATE TABLE r(id INTEGER PRIMARY KEY, c, s TEXT)", "INSERT INTO r VALUES (4, 4, 'ab'), (5, 3, 'b'), (6, 5, 'Ac'), (7, 5, 'aB')", index,
+            "SELECT id, ifnull(c, 2) FROM r x WHERE s LIKE 'a%' ORDER BY id", "SELECT count(*), max(c) FROM r WHERE s LIKE 'ab%'", "SELECT s FROM r WHERE s GLOB 'a*' ORDER BY s",
+            "PRAGMA case_sensitive_like = 1", "SELECT id, ifnull(c, 2) FROM r x WHERE s LIKE 'a%' ORDER BY id");
 
     [Fact]
     public void NamesThatCannotBeResolved_AreReported()

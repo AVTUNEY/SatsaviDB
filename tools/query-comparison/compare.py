@@ -17,7 +17,7 @@ COLS=[("a","INTEGER"),("b","INTEGER"),("c","REAL"),("s","TEXT"),("n","TEXT COLLA
 ROWS=int(os.environ.get("ROWS","12"))
 class G:
     def __init__(g,seed):
-        g.r=random.Random(seed); g.n=0
+        g.r=random.Random(seed); g.n=0; g.window=False
     def ch(g,*x): return g.r.choice(x)
     def p(g,x): return g.r.random()<x
     def lit(g,kind=None):
@@ -60,6 +60,8 @@ class G:
         if d>1 or k<.6: return g.col(sc) if g.p(.75) else g.lit()
         if k<.75: return f"({g.num(sc,d+1)} {g.ch('+','-','*')} {g.num(sc,d+1)})"
         if k<.85: return f"{g.ch('abs','typeof','length','lower','coalesce')}({g.num(sc,d+1)})".replace("coalesce(","ifnull(0+") if False else f"ifnull({g.num(sc,d+1)}, {g.lit()})"
+        if k<.89 and d==0 and g.p(.6):
+            f,s2=g.src(2); return f"(SELECT {g.ch('max','min','count','sum','total')}({g.col(sc if g.p(.4) and not g.window else s2)}) FROM {f}{g.where(s2+(sc if g.p(.3) else []),2)})"
         if k<.95: return f"CASE WHEN {g.pred(sc,d+1)} THEN {g.num(sc,d+1)} ELSE {g.num(sc,d+1)} END"
         return f"CAST({g.num(sc,d+1)} AS {g.ch('INTEGER','TEXT','REAL')})"
     def key(g,sc):
@@ -80,7 +82,7 @@ class G:
         if d<2 and k<.96:
             f,s2=g.src(d+1); return f"{g.ch('','NOT ')}EXISTS (SELECT 1 FROM {f} WHERE {g.col(s2)} = {g.col(sc)}{' AND '+g.pred(s2,d+1) if g.p(.5) else ''})"
         if d<2:
-            f,s2=g.src(d+1); return f"{g.num(sc,d+1)} {g.ch('=','<','>')} (SELECT {g.ch('max','min','count','sum')}({g.col(s2)}) FROM {f}{g.where(s2+(sc if g.p(.4) else []),d+1)})"
+            f,s2=g.src(d+1); return f"{g.num(sc,d+1)} {g.ch('=','<','>')} (SELECT {g.ch('max','min','count','sum')}({g.col(s2+(sc if g.p(.1) else []))}) FROM {f}{g.where(s2+(sc if g.p(.4) else []),d+1)})"
         return f"{g.col(sc)} = {g.lit()}"
     def where(g,sc,d=0,p=.75): return f" WHERE {g.pred(sc,d)}" if g.p(p) else ""
     def alias(g): g.n+=1; return f"x{g.n}"
@@ -126,7 +128,7 @@ class G:
             ks=[g.key(sc) for _ in range(g.ch(1,1,2))]
             h=f" HAVING {g.agg(sc)} {g.ch('>','<','=')} {g.lit('i')}" if g.p(.3) else ""
             return w+f"SELECT {', '.join(ks+[g.agg(sc) for _ in range(g.ch(1,2))])} FROM {f}{g.where(sc)} GROUP BY {', '.join(ks)}{h}"
-        cs=[g.num(sc) for _ in range(g.ch(1,2,3))]
+        count=g.ch(1,2,3); g.window=count>1 or (k>=.5 and k<.58); cs=[g.num(sc) for _ in range(count)]; g.window=False
         if k<.5:
             f2,s2=g.src(1); return w+f"SELECT {cs[0]} FROM {f}{g.where(sc)} {g.ch('UNION ALL','UNION','EXCEPT','INTERSECT')} SELECT {g.num(s2)} FROM {f2}{g.where(s2)}"
         if k<.58:

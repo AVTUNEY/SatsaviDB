@@ -81,7 +81,7 @@ internal static class DerivedTableMerge
             return;
 
         if (ExprCompiler.CollatedOperand(merged.Args[0]).Kind != ExprKind.Column &&
-            merged.Args.Exists(static operand => ExprCompiler.CollatedOperand(operand).Kind == ExprKind.Column))
+            merged.Args.Exists(static operand => ExprCompiler.CollatedOperand(operand).Kind is ExprKind.Column or ExprKind.Variable))
             merged.Args[0].Collation = "BINARY";
     }
 

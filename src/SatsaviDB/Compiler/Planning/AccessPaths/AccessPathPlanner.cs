@@ -251,7 +251,8 @@ internal static class AccessPathPlanner
             return true;
         }
 
-        if (likePrefixTerm != null && TryBuildAsciiCaseLikePrefixes(
+        bool isDescending = idx.Descending.Count > 0 && idx.Descending[0];
+        if (likePrefixTerm != null && !isDescending && TryBuildAsciiCaseLikePrefixes(
                 likePrefixTerm.Value.ValueExpr.StrVal ?? "",
                 out var likePrefixes))
         {

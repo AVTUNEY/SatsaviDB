@@ -131,7 +131,9 @@ internal static partial class PhysicalPlanCompiler
                 if (expr.Name == null)
                     return false;
                 var column = table.FindColumn(expr.Name);
-                return column == null || IsColumnCoveredByIndex(table, index, column);
+                if (column == null)
+                    return !SqlIdentifier.IsRowidName(expr.Name) || HasIntegerPrimaryKey(table);
+                return IsColumnCoveredByIndex(table, index, column);
             }
 
             if (expr.Kind == ExprKind.Rowid)

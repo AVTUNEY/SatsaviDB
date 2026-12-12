@@ -144,6 +144,8 @@ internal sealed partial class NameResolver
             AggregatePlacement.Check(select);
             CheckOrderByAggregates(select, resolveOrderBy);
         }
+        if (resolveOrderBy)
+            OuterAggregates.Separate(select, _schema);
     }
 
     private static void CheckOrderByAggregates(Select select, bool resolveOrderBy)
@@ -493,9 +495,11 @@ internal sealed partial class NameResolver
         {
             EnsureSetColumn(target, column);
             ResolveExpr(value, scope, allowAliases: false);
+            OuterAggregates.Reject(value, scope.Sources.Select(static source => source.Name));
         }
 
         ResolveExpr(update.Where, scope, allowAliases: false);
+        OuterAggregates.Reject(update.Where, scope.Sources.Select(static source => source.Name));
         if (update.OrderBy != null)
         {
             foreach (OrderByItem item in update.OrderBy)
@@ -510,6 +514,7 @@ internal sealed partial class NameResolver
         var scope = new Scope(parent);
         scope.Sources.Add(TargetSource(delete.Alias ?? delete.Table, _schema.FindTable(delete.Table, delete.Schema ?? "main")));
         ResolveExpr(delete.Where, scope, allowAliases: false);
+        OuterAggregates.Reject(delete.Where, scope.Sources.Select(static source => source.Name));
         if (delete.OrderBy != null)
         {
             foreach (OrderByItem item in delete.OrderBy)

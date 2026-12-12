@@ -1384,7 +1384,7 @@ internal static class LogicalPhysicalPlanBuilder
             return true;
         }
 
-        if (!TryBuildAsciiCaseLikePrefixes(prefix, out var prefixes))
+        if (IsDescendingFirstKey(index) || !TryBuildAsciiCaseLikePrefixes(prefix, out var prefixes))
             return false;
 
         plan = new QueryPlan
@@ -1415,6 +1415,8 @@ internal static class LogicalPhysicalPlanBuilder
 
         return null;
     }
+
+    private static bool IsDescendingFirstKey(IndexInfo index) => index.Descending.Count > 0 && index.Descending[0];
 
     private static bool TryBuildAsciiCaseLikePrefixes(string prefix, out List<string> prefixes)
     {
