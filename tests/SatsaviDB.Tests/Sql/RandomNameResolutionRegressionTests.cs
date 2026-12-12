@@ -12,6 +12,7 @@ public sealed class RandomNameResolutionRegressionTests
         "CREATE TABLE d(a INTEGER, j)",
         "CREATE TABLE w(x INTEGER, y TEXT, PRIMARY KEY (x, y))",
         "CREATE INDEX ca ON c(a, id)",
+        "CREATE INDEX da ON d(a)",
         "INSERT INTO p VALUES (1, '2', 'a', 'A'), (2, '2.0', 2, 'b'), (3, 'a', '2', 'c'), (4, 'A', x'61', 'd')",
         "INSERT INTO q VALUES (1, 5), (2, 6), (3, 7)",
         "INSERT INTO c VALUES (7, 1, 'a', 'a', 'a'), (8, 2, 'A', '2', '2'), (9, NULL, NULL, NULL, 2), (10, 3, 'ab', 'b', 2.0)",
@@ -122,6 +123,14 @@ public sealed class RandomNameResolutionRegressionTests
     public void AggregatesOnlyUsedInHaving_ReadTheirTable()
         => Same("SELECT c.s FROM d JOIN c ON c.a = d.a GROUP BY c.s HAVING count(c.a) = 1 ORDER BY 1",
             "SELECT d.j FROM d JOIN c ON c.a = d.a GROUP BY d.j HAVING max(c.id) > 8 ORDER BY 1");
+
+    [Fact]
+    public void RowidsOfJoinedTables_AreReadFromTheIndex()
+        => Same(
+            "SELECT x.s, max(y.id), count(y.id) FROM c x JOIN c y ON y.a = x.a GROUP BY x.s ORDER BY 1",
+            "SELECT x.s, max(y.rowid) FROM d z JOIN c x ON x.a = z.a JOIN d y ON y.a = x.a GROUP BY x.s ORDER BY 1",
+            "SELECT x.id, max(y.id) FROM c x JOIN c y ON y.a = x.a GROUP BY x.id ORDER BY 1",
+            "SELECT x.s, count(*) FROM c x JOIN c y ON y.a = x.a GROUP BY x.s ORDER BY 1");
 
     [Fact]
     public void NamesThatCannotBeResolved_AreReported()

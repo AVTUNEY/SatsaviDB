@@ -204,7 +204,18 @@ internal static partial class PhysicalSelectCompiler
         }
 
         if (!isOuter && inputs.IndexProbeRowidOnly != null && inputs.IndexProbeRowidOnly[i])
-            return;
+        {
+            if (inputs.RowidProbeExistsOnly?.Invoke(i) == true)
+                return;
+            int alias = tableInfo == null ? -1 : SchemaObjectFactory.RowidAliasColumn(tableInfo);
+            if (alias >= 0)
+            {
+                int keyRegister = ctx.AllocTemp();
+                b.AddOp2(Opcode.IdxRowid, idxCursor, keyRegister);
+                MergeColumnRegs(ref regs, new Dictionary<(int Cursor, int Column), int> { [(cursor, alias)] = keyRegister });
+                return;
+            }
+        }
 
         int rowidReg = ctx.AllocTemp();
         b.AddOp2(Opcode.IdxRowid, idxCursor, rowidReg);

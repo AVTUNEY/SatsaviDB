@@ -174,7 +174,7 @@ class Generator:
             picked = ", ".join("NULL" if column == "id" else self.expression(source) for column in columns)
             order = ", ".join(str(i + 1) for i in range(len(columns)))
             return f"INSERT{conflict} INTO {table.name}({', '.join(columns)}) SELECT {picked} FROM {source.name} WHERE {self.condition(source)} ORDER BY {order} LIMIT 5"
-        keeps_rows = self.chance(.9) or conflict in (" OR IGNORE", " OR FAIL", " OR REPLACE", " OR ROLLBACK")
+        keeps_rows = self.chance(.9) or (not conflict and bool(table.conflict_targets)) or conflict in (" OR IGNORE", " OR FAIL", " OR REPLACE", " OR ROLLBACK")
         entry = lambda column: str(self.random.randint(0, 9)) if column == "id" and keeps_rows else self.value()
         rows = ", ".join("(" + ", ".join(entry(column) for column in columns) + ")" for _ in range(self.pick(1, 1, 2, 4) if not plain else 5))
         text = f"INSERT{conflict} INTO {table.name}({', '.join(columns)}) VALUES {rows}"
