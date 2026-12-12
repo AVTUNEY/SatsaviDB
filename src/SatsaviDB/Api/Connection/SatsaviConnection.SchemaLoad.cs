@@ -316,11 +316,5 @@ public sealed partial class SatsaviConnection
     }
 
     internal void MarkFtsIndexesStale()
-    {
-        foreach (var table in Schema.AllTables())
-        {
-            if (table.IsFts5)
-                table.FtsIndexStale = true;
-        }
-    }
+        => Schema.MarkFtsTablesStale();
 }

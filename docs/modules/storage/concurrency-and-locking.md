@@ -100,15 +100,17 @@ another connection held PENDING or EXCLUSIVE failed in `DefaultVfs.Open` with
    staged frames); returns "logical rebase required" if the WAL advanced
    externally or a different connection wrote last; marks the begin cache-safe
    only when the same connection wrote last and it is the only reference.
+5. Autocommit WAL writer, begin not cache-safe, no open transaction: runs the full cache refresh that
+   `BTree.BeginTrans` would run before the schema cookie check and marks the begin cache-safe
+   (`BTree.RefreshWriterCacheBeforeBegin`), so page 1 is read once. The role is held until commit, so no
+   writer changes content in between; a snapshot move still clears the cache (`AcquireStatementSnapshot`).
+   The next `BeginTrans` (read or write) or the end of the lease (`EndWriterTurn`) clears the mark.
 The lease is retained for explicit transactions (`_writerOwnership`, released
 at COMMIT/ROLLBACK or when `BEGIN` fails) and released at the end of every
 autocommit statement otherwise, DDL included (`TransientWriterLease`;
 [ADR-0013](../../adr/0013-writer-role-release-and-journal-durability.md)).
-Retention for DDL dated from when a writer reopened the B-tree on every gate
-entry; today a re-entering writer rebases through `DatabaseEnvironment.Attach`
-and the schema check below, its own DDL is recorded
-(`ObserveOwnSchemaCookie`) before the lease is disposed, and group commit in
-WAL FULL already released the role mid-commit, so nothing depends on it.
+Nothing depends on DDL retention: a re-entering writer rebases through `Attach` and the schema check
+below, and its own DDL is recorded (`ObserveOwnSchemaCookie`) before the lease is disposed.
 
 ## Group commit
 
@@ -271,7 +273,7 @@ concurrently.
 `tools/SatsaviDB.MultiProcessProbe`), `TransactionIsolationAndLockingTests.cs`,
 `TransactionModelHardeningTests.cs`, `ExplicitTransactionTests.cs`,
 `TransactionTests.cs`, `RollbackModeChangeDetectionTests.cs`,
-`WriterRoleReleaseTests.cs`, `ConcurrentOpenTests.cs` (16 threads opening and
+`WriterRoleReleaseTests.cs`, `WalWriterCacheRefreshTests.cs`, `ConcurrentOpenTests.cs` (16 threads opening and
 writing a new or existing file), `WalSnapshotRetakeSchemaTests.cs` and
 `ScriptSnapshotRefreshTests.cs` (races forced through `SharedLockHookVfs`, a
 test VFS that runs an action before a chosen SHARED lock of the main file).
