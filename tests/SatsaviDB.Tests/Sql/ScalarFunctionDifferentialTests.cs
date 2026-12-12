@@ -96,6 +96,8 @@ public sealed class ScalarFunctionDifferentialTests : IDisposable
     [InlineData("concat_ws")]
     [InlineData("char")]
     [InlineData("unhex")]
+    [InlineData("like")]
+    [InlineData("glob")]
     public void BinaryFunction_MatchesSqlite(string function)
     {
         var sql = new List<string>();
@@ -149,6 +151,32 @@ public sealed class ScalarFunctionDifferentialTests : IDisposable
             sql.Add($"SELECT CAST({value} AS TEXT), quote({value}), ({value}) || '', length({value}), printf('%s', {value})");
         sql.Add("SELECT CAST(NULL AS TEXT), CAST(NULL AS INTEGER), CAST(NULL AS REAL)");
         sql.Add("SELECT unistr_quote('a' || char(10) || 'b\\c'''), unistr_quote('a\\b'), unistr_quote(char(127))");
+        AssertAllMatch(sql);
+    }
+
+    [Fact]
+    public void LikeAndGlobCalls_MatchTheOperators()
+    {
+        _db.ExecBoth(
+            "CREATE TABLE p(x)", "INSERT INTO p VALUES('apple'), ('banana'), (NULL), ('A%b')",
+            "CREATE TABLE bt(s TEXT)", "INSERT INTO bt VALUES(x'4142'), ('AB')");
+        var sql = new List<string>
+        {
+            "SELECT like('a%', 'abc'), like('A%', 'abc'), like('a\\%', 'a%', '\\'), glob('a*', 'abc'), glob('A*', 'abc')",
+            "SELECT like('a%', NULL), like(NULL, 'a'), glob(NULL, 'a'), like('a', 'a', NULL), like('a', 'a', 5)",
+            "SELECT LIKE('a%', 'ABC'), Glob('*', ''), like('_b_', 'abc'), glob('[a-c]*', 'b'), like('é%', 'éa', 'é')",
+            "SELECT x, like('%an%', x), x LIKE '%an%', glob('*p*', x), x GLOB '*p*', like('A^%%', x, '^') FROM p ORDER BY x",
+            "SELECT count(*) FROM p WHERE like('b%', x)",
+            "SELECT like('a', 'a', 'xy')",
+            "SELECT 'a' LIKE 'a' ESCAPE 'xy'",
+            "SELECT like(NULL, 'a', 'xy')",
+            "SELECT like('a', 'a', '')",
+            "SELECT like('a')",
+            "SELECT glob('a', 'b', 'c')",
+            "SELECT regexp('a', 'b')",
+            "SELECT like(x'41', 'A'), x'41' LIKE x'41', like(x'41', NULL), glob(x'2a', 'x'), NULL LIKE x'41'",
+            "SELECT typeof(s), s LIKE 'A%', s GLOB 'A*', s NOT LIKE 'A%' FROM bt ORDER BY typeof(s)",
+        };
         AssertAllMatch(sql);
     }
 

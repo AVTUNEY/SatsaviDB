@@ -84,8 +84,13 @@ the public API.
   19-digit integer, at most 16 significant digits, 26 with `!`). The format
   text ends at its first NUL byte; an empty result with nothing appended is NULL.
 
-- `like` and `glob` return NULL when the pattern, the subject or the ESCAPE
-  argument is NULL (`LikeFunc`, `GlobFunc`).
+- `like` and `glob` (operators and `like(Y, X[, Z])`/`glob(Y, X)` calls, which
+  `Parser.IsPatternFunctionCall` parses although LIKE/GLOB/REGEXP are keywords)
+  return 0 when the pattern or the subject is a BLOB (SQLite's
+  `SQLITE_LIKE_DOESNT_MATCH_BLOBS` build, as in the reference library), then fail
+  with "ESCAPE expression must be a single character" for an ESCAPE that is not
+  one UTF-8 character, then return NULL when the pattern, the subject or the
+  ESCAPE argument is NULL (`LikeFunc`, `GlobFunc`).
 - Most scalar functions return NULL when the first argument is NULL
   (`IsNull(args[0])` check at the top, for example `Abs`, `Sign`, `Math*`,
   `Length`, `Soundex`). Exceptions: `coalesce`, `ifnull`, `nullif`, `iif`,
@@ -212,13 +217,10 @@ Per-connection (not static): the last parsed `JsonDocument`
 
 - **Duplicate registration.** `sign` is registered twice with the same
   arity in `BuiltinFunctions.RegisterAll` (the second replaces the first).
-- **Function-call syntax for keyword operators.** `like(a, b)`, `glob(a, b)`
-  fail to parse (`LIKE`/`GLOB` are keyword tokens); SQLite accepts them.
 - Functions that SQLite does not have (`first`, `last`, `char_length`,
   `soundex`, `charindex`, `lpad`, ...) are accepted as extensions.
 - **SQLite divergences found by `ScalarFunctionDifferentialTests` and not yet
-  fixed.** `like(a, b)`/`glob(a, b)` call syntax does not parse;
-  `likelihood` does not check its constant; `json_extract` accepts malformed
+  fixed.** `likelihood` does not check its constant; `json_extract` accepts malformed
   paths; `json_array_length(number)` is NULL (SQLite 0); date functions reject
   Julian day numbers below 1,000,000 and years before 1; `sum`/`total`/`avg`
   over reals add naively (SQLite uses Kahan-Babuska-Neumaier summation).
