@@ -8,7 +8,7 @@ survives an abrupt cut. All variants share one protocol built on
 
 1. `powercut-workload <db> <journal> <seed>` opens the database with
    `PRAGMA journal_mode=<journal>`, `synchronous=FULL`, `wal_autocheckpoint=0`,
-   prints `READY`, then loops: `BEGIN IMMEDIATE`, one `powercut_commits` row and
+   prints `READY`, then loops (in WAL mode a PASSIVE, RESTART or TRUNCATE checkpoint runs every 3 to 8 commits): `BEGIN IMMEDIATE`, one `powercut_commits` row and
    eight 700-character `powercut_rows`, `COMMIT`, then prints
    `ACK|<commitId>|<token>|8`.
 2. The controller appends each `ACK|` line to a ledger and fsyncs it outside the
@@ -64,8 +64,8 @@ under the database with a device-mapper `error` target.
   the repo root.
 - `tools/powercut-docker/run-ext4-device-loss.sh <mode> <iterations> <seed> <fs> <preserve>`
   per iteration: sparse image (256M ext4, 512M xfs) on a loop device behind a
-  `linear` mapping; ext4 mounted `data=ordered,barrier=1`; workload until the
-  first ACK; seeded 0 to 11 ms delay; `dmsetup suspend --noflush`, swap to
+  `linear` mapping; ext4 mounted `data=ordered,barrier=1`; workload until a
+  seeded number of ACKs (1 to 60); seeded 0 to 11 ms delay; `dmsetup suspend --noflush`, swap to
   `error`, resume, `kill -KILL`; reattach; `e2fsck -pf` (exit > 1 fails) or XFS
   log replay plus `xfs_repair -n` (non-zero fails); `powercut-verify`.
 
@@ -77,7 +77,7 @@ under the database with a device-mapper `error` target.
   `filesystem`, `cut=device-mapper-error-target`, `engine_commit`, `probe_sha256`.
 - `case-NNNN/`: `acknowledged.log`, `workload.stdout.log`,
   `workload.stderr.log`, `filesystem-check.log`, `verify.log`, `result.txt`
-  (`PASS iteration=... delay_ms=... fsck_exit=...`), and `device.img` only when
+  (`PASS iteration=... acknowledged=... delay_ms=... fsck_exit=...`), and `device.img` only when
   preserved.
 
 Pass: the container exits 0 after all iterations. The script prints that this is

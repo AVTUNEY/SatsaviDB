@@ -41,6 +41,11 @@ internal sealed class SatsaviContext
         System.Text.Encoding.UTF8.GetBytes(s, 0, s.Length, bytes, 0);
         Result.SetString(bytes, byteLen);
     }
+    public void SetJson(string json)
+    {
+        SetText(json);
+        Result.MarkJson();
+    }
     public void SetTextSpan(ReadOnlySpan<byte> s) => Result.SetStringSpan(s);
     public void SetBlob(byte[] b) => Result.SetBlob(b, b.Length);
     public void SetBlobSpan(ReadOnlySpan<byte> b) => Result.SetBlobSpan(b);

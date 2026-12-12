@@ -98,24 +98,26 @@ for ((iteration = 0; iteration < iterations; iteration++)); do
     writer_pid=$!
 
     acknowledged=0
+    target_acknowledgements=$(( 1 + (seed + iteration * 37) % 60 ))
     while IFS= read -r line <&3; do
         printf '%s\n' "$line" >> "$stdout_log"
         if [[ "$line" == ACK\|* ]]; then
             printf '%s\n' "$line" >> "$ledger"
-            sync -f "$ledger"
-            acknowledged=1
-            break
+            acknowledged=$(( acknowledged + 1 ))
+            if [[ "$acknowledged" -ge "$target_acknowledgements" ]]; then
+                break
+            fi
         fi
         if ! kill -0 "$writer_pid" 2>/dev/null; then break; fi
     done
-    if [[ "$acknowledged" -ne 1 ]]; then
+    if [[ "$acknowledged" -lt "$target_acknowledgements" ]]; then
         wait "$writer_pid" || true
-        echo "Writer exited before an acknowledgement; see $stderr_log" >&2
+        echo "Writer exited before acknowledgement $target_acknowledgements; see $stderr_log" >&2
         exit 1
     fi
 
     # Seeded sub-commit delay lets later writes enter different VFS/filesystem
-    # boundaries. The acknowledged ledger is already fsynced elsewhere.
+    # boundaries. The ledger lives outside the device that is cut.
     delay_ms=$(( (seed + iteration * 17) % 12 ))
     sleep "0.$(printf '%03d' "$delay_ms")"
 
@@ -178,7 +180,7 @@ for ((iteration = 0; iteration < iterations; iteration++)); do
     losetup -d "$loop_device"
     loop_device=""
 
-    echo "PASS iteration=$iteration delay_ms=$delay_ms fsck_exit=$fsck_result" \
+    echo "PASS iteration=$iteration acknowledged=$acknowledged delay_ms=$delay_ms fsck_exit=$fsck_result" \
         | tee "$case_dir/result.txt"
     sync -f "$case_dir/result.txt"
     if [[ "$preserve_passing_images" == 0 ]]; then

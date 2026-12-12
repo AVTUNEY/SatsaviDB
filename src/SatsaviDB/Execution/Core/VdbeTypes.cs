@@ -60,6 +60,16 @@ internal struct Mem
         return null;
     }
 
+    private const byte JsonSubtype = (byte)'J';
+
+    internal readonly bool IsJson => (Flags & MemFlags.Subtype) != 0 && ESubtype == JsonSubtype && Z != null;
+
+    internal void MarkJson()
+    {
+        Flags |= MemFlags.Subtype;
+        ESubtype = JsonSubtype;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetNull()
     {

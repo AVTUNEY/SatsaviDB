@@ -186,6 +186,7 @@ try
                 int commitId = Convert.ToInt32(connection.ExecuteScalar(
                     "SELECT COALESCE(MAX(id), 0) + 1 FROM powercut_commits"));
                 var random = new Random(seed);
+                int checkpointInterval = 3 + random.Next(0, 6);
                 Console.WriteLine("READY");
                 Console.Out.Flush();
                 while (true)
@@ -205,6 +206,17 @@ try
                     connection.ExecuteNonQuery("COMMIT");
                     Console.WriteLine($"ACK|{commitId}|{token}|8");
                     Console.Out.Flush();
+                    if (journalMode == "WAL" && commitId % checkpointInterval == 0)
+                    {
+                        string checkpointMode = (commitId / checkpointInterval % 3) switch
+                        {
+                            0 => "PASSIVE",
+                            1 => "RESTART",
+                            _ => "TRUNCATE",
+                        };
+                        connection.ExecuteNonQuery($"PRAGMA wal_checkpoint({checkpointMode})");
+                    }
+
                     commitId++;
                     if ((commitId & 3) == 0)
                         Thread.Sleep(random.Next(0, 3));

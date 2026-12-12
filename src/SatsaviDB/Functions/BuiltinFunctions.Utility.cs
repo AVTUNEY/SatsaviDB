@@ -179,7 +179,7 @@ internal static partial class BuiltinFunctions
     }
 
     private static void Subtype(SatsaviContext ctx, Mem[] args)
-        => ctx.SetInt64(0);
+        => ctx.SetInt64((args[0].Flags & MemFlags.Subtype) != 0 ? args[0].ESubtype : 0);
 
     private static void SqliteOffset(SatsaviContext ctx, Mem[] args)
         => ctx.SetNull();
