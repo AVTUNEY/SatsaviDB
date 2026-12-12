@@ -35,7 +35,32 @@ internal static class DerivedTableColumns
             names.Add(column.Alias ?? (column.Expression?.Kind == ExprKind.Column ? column.Expression.Name : null)
                 ?? column.SourceName ?? $"col{names.Count}");
         }
-        return names;
+        return UniqueNames(names);
+    }
+
+    public static List<string> UniqueNames(IReadOnlyList<string> names)
+    {
+        var unique = new List<string>(names.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string original in names)
+        {
+            string name = original;
+            int count = 0;
+            while (!seen.Add(name))
+            {
+                int length = name.Length;
+                int j = length - 1;
+                while (j > 0 && char.IsAsciiDigit(name[j]))
+                    j--;
+                if (j > 0 && j < length - 1 && name[j] == ':')
+                    length = j;
+                name = name[..length] + ":" + (++count).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            unique.Add(name);
+        }
+
+        return unique;
     }
 
     public static List<string?>? OutputNameOverrides(Select select, DatabaseSchema schema)
@@ -220,7 +245,7 @@ internal static class DerivedTableColumns
             return null;
 
         if (item.SchemaName == null && FindCte(ctes, item.TableName) is { } cte)
-            return cte.ColumnNames is { Count: > 0 } ? cte.ColumnNames : OutputNames(cte.Body, schema, CtesBefore(ctes!, cte), depth + 1);
+            return cte.ColumnNames is { Count: > 0 } ? UniqueNames(cte.ColumnNames) : OutputNames(cte.Body, schema, CtesBefore(ctes!, cte), depth + 1);
 
         TableInfo? table = schema?.FindTable(item.TableName, item.SchemaName ?? "main");
         if (table == null)

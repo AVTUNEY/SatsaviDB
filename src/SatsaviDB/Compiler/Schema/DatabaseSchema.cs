@@ -17,6 +17,7 @@ internal class DatabaseSchema
 
     public int SchemaVersion { get; private set; }
     public bool ForeignKeysEnabled { get; set; }
+    public bool WritableSchema { get; set; }
     public int StatisticsVersion { get; private set; }
 
     public SatsaviDB.Execution.Mem[]? TriggerNewRow { get; set; }
@@ -131,8 +132,11 @@ internal class DatabaseSchema
 
     public string? SearchSchemaOf(string tableName)
     {
+        bool mainCatalog = string.Equals(tableName, SchemaTableNames.Master, StringComparison.OrdinalIgnoreCase);
         foreach (string schemaName in SearchOrder())
         {
+            if (mainCatalog && string.Equals(schemaName, TempSchemaName, StringComparison.OrdinalIgnoreCase))
+                continue;
             if (FindTable(tableName, schemaName) != null)
                 return schemaName;
         }

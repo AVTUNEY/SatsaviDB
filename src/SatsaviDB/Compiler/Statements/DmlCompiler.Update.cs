@@ -78,6 +78,8 @@ internal static partial class DmlCompiler
             throw new SatsaviException($"no such table: {QualifiedTableName(upd.Schema, upd.Table)}");
         if (table.IsView)
             throw new SatsaviException($"cannot modify {upd.Table} because it is a view");
+        EnsureTableMayBeModified(table, schema);
+        upd.Returning = ExpandReturning(upd.Returning, table);
         if (table.IsFts5 || table.IsRTree)
         {
             CompileVirtualTableUpdate(upd, table, b, schema);
@@ -395,9 +397,22 @@ internal static partial class DmlCompiler
                     b.AddOp2(Opcode.Integer, 0, joinRowSequence);
                 }
 
+                bool joinsFrom = fromActualCursors.Count > 0;
+                int matchedReg = 0;
+                int scratchValues = 0;
+                int heldValues = 0;
+                if (joinsFrom)
+                {
+                    matchedReg = ctx.AllocTemp();
+                    scratchValues = ctx.AllocTemp(Math.Max(row.SetValueCount, 1));
+                    heldValues = ctx.AllocTemp(Math.Max(row.SetValueCount, 1));
+                }
+
                 int endLabel = b.MakeLabel();
                 b.AddOp2(Opcode.Rewind, cursor, endLabel);
                 int loopTop = b.Vdbe.NOp;
+                if (joinsFrom)
+                    b.AddOp2(Opcode.Integer, 0, matchedReg);
 
                 var fromLoopTops = new List<int>();
                 var fromEndLabels = new List<int>();
@@ -410,6 +425,26 @@ internal static partial class DmlCompiler
                     fromLoopTops.Add(b.Vdbe.NOp);
                 }
 
+                void EmitUpdateOrCollect(int skipLabel, int presetValues)
+                {
+                    if (!collectJoinRows)
+                    {
+                        if (presetValues > 0)
+                            row.EmitRow(skipLabel, presetValues);
+                        else
+                            EmitUpdateBody(skipLabel);
+                        return;
+                    }
+
+                    b.AddOp2(Opcode.AddImm, joinRowSequence, 1);
+                    b.AddOp2(Opcode.Rowid, cursor, joinRowBase);
+                    if (presetValues > 0)
+                        b.AddOp3(Opcode.Copy, presetValues, joinRowBase + 1, Math.Max(row.SetValueCount, 1) - 1);
+                    else
+                        row.EmitSetValues(joinRowBase + 1);
+                    b.AddOp3(Opcode.SorterInsert, joinRowsSorter, joinRowSequence, 2 + row.SetValueCount);
+                }
+
                 int rowSkipLabel = b.MakeLabel();
                 if (upd.Where != null)
                 {
@@ -418,18 +453,14 @@ internal static partial class DmlCompiler
                     b.AddOp2(Opcode.IfNot, condReg, rowSkipLabel);
                 }
 
-                EmitLimitCheck(limit, rowSkipLabel, endLabel, b);
-
-                if (collectJoinRows)
+                if (joinsFrom)
                 {
-                    b.AddOp2(Opcode.AddImm, joinRowSequence, 1);
-                    b.AddOp2(Opcode.Rowid, cursor, joinRowBase);
-                    row.EmitSetValues(joinRowBase + 1);
-                    b.AddOp3(Opcode.SorterInsert, joinRowsSorter, joinRowSequence, 2 + row.SetValueCount);
+                    EmitHeldFromMatch(row, scratchValues, heldValues, matchedReg, b);
                 }
                 else
                 {
-                    EmitUpdateBody(rowSkipLabel);
+                    EmitLimitCheck(limit, rowSkipLabel, endLabel, b);
+                    EmitUpdateOrCollect(rowSkipLabel, 0);
                 }
 
                 b.ResolveLabel(rowSkipLabel);
@@ -438,6 +469,15 @@ internal static partial class DmlCompiler
                 {
                     b.AddOp2(Opcode.Next, fromActualCursors[fi], fromLoopTops[fi]);
                     b.ResolveLabel(fromEndLabels[fi]);
+                }
+
+                if (joinsFrom)
+                {
+                    int targetSkip = b.MakeLabel();
+                    b.AddOp2(Opcode.IfNot, matchedReg, targetSkip);
+                    EmitLimitCheck(limit, targetSkip, endLabel, b);
+                    EmitUpdateOrCollect(targetSkip, heldValues);
+                    b.ResolveLabel(targetSkip);
                 }
 
                 b.AddOp2(Opcode.Next, cursor, loopTop);
@@ -460,7 +500,15 @@ internal static partial class DmlCompiler
             }
         }
         b.AddOp0(Opcode.Halt);
-        b.SetNumCols(upd.Returning != null ? upd.Returning.Count : 0);
+        SetReturningColumnNames(b, upd.Returning, table);
+    }
+
+    private static void EmitHeldFromMatch(UpdateRowCompilation row, int scratchValues, int heldValues, int matchedReg,
+        VdbeBuilder b)
+    {
+        row.EmitSetValues(scratchValues);
+        b.AddOp3(Opcode.Copy, scratchValues, heldValues, Math.Max(row.SetValueCount, 1) - 1);
+        b.AddOp2(Opcode.Integer, 1, matchedReg);
     }
 
     private static void EmitRowidListDrain(int listReg, int cursor, DmlLimit limit, CompileContext ctx, VdbeBuilder b,

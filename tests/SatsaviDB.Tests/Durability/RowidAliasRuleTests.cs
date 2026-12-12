@@ -95,6 +95,7 @@ public sealed class RowidAliasRuleTests : IDisposable
         {
             DbHelper.Exec(connection, "CREATE TABLE legacy(a INTEGER PRIMARY KEY, b)");
             DbHelper.Exec(connection, "INSERT INTO legacy VALUES(7, 'x')");
+            DbHelper.Exec(connection, "PRAGMA writable_schema = ON");
             DbHelper.Exec(connection,
                 "UPDATE satsavi_master SET sql = 'CREATE TABLE legacy(a INT PRIMARY KEY, b)' WHERE name = 'legacy'");
         }

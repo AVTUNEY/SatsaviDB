@@ -7,6 +7,9 @@ internal static class VdbeOpFlags
     internal const ushort IdxConflictStoresRowid = 0x04;
     internal const ushort DistinctKeyRecord = 0x08;
     internal const ushort InsertSetsLastRowid = 0x10;
+    internal const ushort TriggerStatement = 0x20;
+    internal const ushort TriggerProgramStart = 0x40;
+    internal const ushort TriggerProgramEnd = 0x80;
     internal const int DistinctKeyBinary = 0;
     internal const int DistinctKeyNoCase = 1;
     internal const int DistinctKeyRtrim = 2;

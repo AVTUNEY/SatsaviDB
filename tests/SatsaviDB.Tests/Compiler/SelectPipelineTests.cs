@@ -360,7 +360,7 @@ public sealed class SelectPipelineTests : IDisposable
             "SELECT COUNT(*) FROM json_tree('{\"a\":[1,2],\"b\":3}')");
 
         Assert.Single(rows);
-        Assert.Equal(new[] { "4" }, rows[0]);
+        Assert.Equal(new[] { "5" }, rows[0]);
     }
 
     [Fact]

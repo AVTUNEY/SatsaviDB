@@ -209,6 +209,8 @@ internal static partial class DdlCompiler
             throw new SatsaviDB.SatsaviException($"no such table: {QualifiedObjectName(ci.Schema, ci.Table)}", ResultCode.Error);
         if (table.IsView)
             throw new SatsaviException("views may not be indexed", ResultCode.Error);
+        if (DmlCompiler.IsCatalogTable(table))
+            throw new SatsaviException($"table {DmlCompiler.CatalogTableName(table)} may not be indexed", ResultCode.Error);
         if (table.IsFts5 || table.IsFts5Vocab || table.IsRTree)
             throw new SatsaviException("virtual tables may not be indexed", ResultCode.Error);
 

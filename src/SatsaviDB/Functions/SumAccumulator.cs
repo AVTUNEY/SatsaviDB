@@ -76,8 +76,17 @@ internal struct SumAccumulator
     {
         if ((value.Flags & MemFlags.Null) != 0 || Count == 0)
             return;
+        if (IsInteger(in value, out long integer))
+            RemoveInteger(integer);
+        else
+            RemoveReal(SqlNumericText.ValueDouble(in value));
+    }
+
+    public void RemoveInteger(long integer)
+    {
+        if (Count == 0)
+            return;
         Count--;
-        bool isInteger = IsInteger(in value, out long integer);
         if (!Approximate)
         {
             long difference = unchecked(IntegerSum - integer);
@@ -93,11 +102,7 @@ internal struct SumAccumulator
             return;
         }
 
-        if (!isInteger)
-        {
-            Step(-SqlNumericText.ValueDouble(in value));
-        }
-        else if (integer != long.MinValue)
+        if (integer != long.MinValue)
         {
             StepInteger(-integer);
         }
@@ -106,6 +111,16 @@ internal struct SumAccumulator
             StepInteger(long.MaxValue);
             StepInteger(1);
         }
+    }
+
+    public void RemoveReal(double value)
+    {
+        if (Count == 0)
+            return;
+        Count--;
+        if (!Approximate)
+            StartApproximate();
+        Step(-value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

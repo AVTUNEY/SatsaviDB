@@ -377,7 +377,7 @@ public class JsonEachTests : IDisposable
     {
         var cnt = DbHelper.Column(_conn,
             "SELECT count(*) FROM json_tree('{\"a\":[1,2],\"b\":3}')", col: 0);
-        Assert.Equal("4", cnt[0]);
+        Assert.Equal("5", cnt[0]);
     }
 
     [Fact]
@@ -385,7 +385,7 @@ public class JsonEachTests : IDisposable
     {
         var types = DbHelper.Column(_conn,
             "SELECT type FROM json_tree('[1,\"x\"]')", col: 0);
-        Assert.Equal(new[] { "integer", "text" }, types);
+        Assert.Equal(new[] { "array", "integer", "text" }, types);
     }
 
     [Fact]

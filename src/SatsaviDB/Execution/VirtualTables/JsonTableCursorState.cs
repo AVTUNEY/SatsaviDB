@@ -44,8 +44,11 @@ internal sealed class JsonTableCursorState : IDisposable
     private int _streamRawLength;
     private string? _streamPathCache;
     private string? _streamPropertyNameCache;
+    private bool _rootPending;
+    private int _rootKeyStart;
 
     internal bool HasCurrent { get; private set; }
+    internal bool CurrentIsRoot { get; private set; }
     internal bool CurrentIsArrayIndex { get; private set; }
     internal int CurrentArrayIndex { get; private set; }
     internal JsonElement CurrentValue { get; private set; }
@@ -58,7 +61,9 @@ internal sealed class JsonTableCursorState : IDisposable
     internal string CurrentName => _currentName ??= _currentProperty.Name;
 
     internal string CurrentFullKey => _currentFullKey ??=
-        CurrentIsArrayIndex
+        CurrentIsRoot
+            ? _basePath
+            : CurrentIsArrayIndex
             ? $"{CurrentPath}[{CurrentArrayIndex}]"
             : $"{CurrentPath}.{CurrentName}";
 
@@ -173,6 +178,9 @@ internal sealed class JsonTableCursorState : IDisposable
             return MoveNextStreamingArray();
 
         HasCurrent = false;
+        CurrentIsRoot = false;
+        if (_rootPending)
+            return MoveToRoot();
         while (_depth > 0)
         {
             ref Frame frame = ref _frames[_depth - 1];
@@ -256,7 +264,9 @@ internal sealed class JsonTableCursorState : IDisposable
         }
         if (_document == null)
             return 0;
-        return CountChildren(_root, _isTree);
+        if (_root.ValueKind is not (JsonValueKind.Array or JsonValueKind.Object))
+            return 1;
+        return CountChildren(_root, _isTree) + (_isTree ? 1 : 0);
     }
 
     internal void CloseDocument()
@@ -301,6 +311,7 @@ internal sealed class JsonTableCursorState : IDisposable
         _root = start.Value;
         _basePath = basePath;
         _isTree = isTree;
+        _rootKeyStart = ComputeRootKeyStart(document.RootElement);
         ResetTraversal();
         return true;
     }
@@ -440,7 +451,7 @@ internal sealed class JsonTableCursorState : IDisposable
         CurrentIsArrayIndex = true;
         CurrentArrayIndex = _nextId;
         CurrentId = ++_nextId;
-        CurrentParentId = 0;
+        CurrentParentId = -1;
         CurrentPath = _basePath;
         _currentFullKey = null;
         HasCurrent = true;
@@ -452,9 +463,101 @@ internal sealed class JsonTableCursorState : IDisposable
         _depth = 0;
         _nextId = 0;
         HasCurrent = false;
-        if (_root.ValueKind is JsonValueKind.Array or JsonValueKind.Object)
-            Push(_root, 0, _basePath);
+        CurrentIsRoot = false;
+        bool container = _root.ValueKind is JsonValueKind.Array or JsonValueKind.Object;
+        _rootPending = _isTree || !container;
+        if (!_rootPending)
+            Push(_root, -1, _basePath);
     }
+
+    private bool MoveToRoot()
+    {
+        _rootPending = false;
+        CurrentValue = _root;
+        CurrentId = 0;
+        CurrentParentId = -1;
+        CurrentIsRoot = true;
+        _currentProperty = default;
+        _currentName = null;
+        _currentFullKey = null;
+        CurrentIsArrayIndex = false;
+        CurrentArrayIndex = 0;
+        CurrentPath = _isTree ? ParentPath(_basePath) : _basePath;
+        HasCurrent = true;
+        if (_isTree && _root.ValueKind is JsonValueKind.Array or JsonValueKind.Object)
+            Push(_root, 0, _basePath);
+        return true;
+    }
+
+    internal bool TryGetRootKey(out string? name, out long index)
+    {
+        name = null;
+        index = 0;
+        int j = _isTree ? _rootKeyStart : _basePath.Length;
+        int n = _basePath.Length - j;
+        if (n == 0)
+            return false;
+        if (_basePath[j] == '[')
+        {
+            int close = _basePath.IndexOf(']', j);
+            long.TryParse(_basePath.AsSpan(j + 1, (close < 0 ? _basePath.Length : close) - j - 1),
+                System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture,
+                out index);
+            return true;
+        }
+
+        name = j + 1 < _basePath.Length && _basePath[j + 1] == '"' && n >= 3
+            ? _basePath.Substring(j + 2, n - 3)
+            : _basePath[(j + 1)..];
+        return true;
+    }
+
+    private int ComputeRootKeyStart(JsonElement documentRoot)
+    {
+        if (_basePath.Length < 2)
+            return _basePath.Length;
+        int separator = LastPathSeparator(_basePath);
+        if (separator <= 0)
+            return 1;
+        JsonElement? parent = NavigateJsonPath(documentRoot, _basePath[..separator]);
+        if (!parent.HasValue)
+            return 1;
+        if (_basePath[separator] == '[')
+        {
+            bool first = parent.Value.ValueKind == JsonValueKind.Array &&
+                         _basePath.AsSpan(separator).SequenceEqual("[0]");
+            return first ? separator : 1;
+        }
+
+        if (parent.Value.ValueKind != JsonValueKind.Object)
+            return 1;
+        string key = UnquotePathKey(_basePath[(separator + 1)..]);
+        foreach (var property in parent.Value.EnumerateObject())
+            return property.NameEquals(key) ? separator : 1;
+        return 1;
+    }
+
+    private static int LastPathSeparator(string path)
+    {
+        bool quoted = false;
+        int last = -1;
+        for (int i = 1; i < path.Length; i++)
+        {
+            char c = path[i];
+            if (c == '"')
+                quoted = !quoted;
+            else if (!quoted && c is '.' or '[')
+                last = i;
+        }
+
+        return last;
+    }
+
+    private static string UnquotePathKey(string key)
+        => key.Length >= 2 && key[0] == '"' && key[^1] == '"' ? key[1..^1] : key;
+
+    private string ParentPath(string path) => path[.._rootKeyStart];
+
 
     private void Push(JsonElement container, int parentId, string path)
     {
@@ -511,7 +614,16 @@ internal sealed class JsonTableCursorState : IDisposable
         int i = path[0] == '$' ? 1 : 0;
         while (i < path.Length)
         {
-            if (path[i] == '.')
+            if (path[i] == '.' && i + 1 < path.Length && path[i + 1] == '"')
+            {
+                int start = i + 2;
+                int close = path.IndexOf('"', start);
+                if (close < 0 || current.ValueKind != JsonValueKind.Object ||
+                    !current.TryGetProperty(path.AsSpan(start, close - start), out current))
+                    return null;
+                i = close + 1;
+            }
+            else if (path[i] == '.')
             {
                 int start = ++i;
                 while (i < path.Length && path[i] != '.' && path[i] != '[') i++;

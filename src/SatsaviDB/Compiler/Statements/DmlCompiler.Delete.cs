@@ -61,6 +61,8 @@ internal static partial class DmlCompiler
             throw new SatsaviException($"no such table: {QualifiedTableName(del.Schema, del.Table)}");
         if (table.IsView)
             throw new SatsaviException($"cannot modify {del.Table} because it is a view");
+        EnsureTableMayBeModified(table, schema);
+        del.Returning = ExpandReturning(del.Returning, table);
         if (!table.IsFts5 && !table.IsRTree && table.RootPage <= 0)
             throw new SatsaviException($"table {del.Table} may not be modified");
 
@@ -103,6 +105,8 @@ internal static partial class DmlCompiler
                 b.AddOp2(Opcode.Rowid, rowCursor, ridReg3);
                 for (int ci2 = 0; ci2 < nFullCols2; ci2++)
                     ExprCompiler.EmitTableColumnRead(b, rowCursor, ci2, table, colsBase2 + ci2);
+                if (table != null)
+                    EmitGeneratedColumns(table, colsBase2, del.Table, ctx, virtualOnly: true);
                 EmitReturningFromRegs(del.Returning, colsBase2, nFullCols2, ridReg3, table, ctx, b);
             }
 
@@ -110,6 +114,8 @@ internal static partial class DmlCompiler
             int delOldBase = ctx.AllocTemp(nOldCols);
             for (int ci2 = 0; ci2 < nOldCols; ci2++)
                 ExprCompiler.EmitTableColumnRead(b, rowCursor, ci2, table, delOldBase + ci2);
+            if (table != null)
+                EmitGeneratedColumns(table, delOldBase, del.Table, ctx, virtualOnly: true);
             int rowidForFk2 = ctx.AllocTemp();
             b.AddOp2(Opcode.Rowid, rowCursor, rowidForFk2);
             TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.Before, schema, b,
@@ -391,7 +397,7 @@ internal static partial class DmlCompiler
         }
 
         b.AddOp0(Opcode.Halt);
-        b.SetNumCols(del.Returning != null ? del.Returning.Count : 0);
+        SetReturningColumnNames(b, del.Returning, table);
     }
 
     private static bool CanUseRowidDeleteFastPath(DeleteStmt del, TableInfo table, DatabaseSchema schema, IReadOnlyList<IndexInfo> indexes)

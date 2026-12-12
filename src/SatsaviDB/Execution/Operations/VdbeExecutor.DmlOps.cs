@@ -129,12 +129,20 @@ internal sealed partial class VdbeExecutor
         return true;
     }
 
+    private long _lastInsertRowidBeforeRow;
+    private bool _insertedRowSetLastRowid;
+
     private void NoteRowInserted(in VdbeOp op, long rowid)
     {
         if (op.P1 == 0 && _v.CountedRowChanges == RowChangeCounting.Inserts)
             _v.NChange++;
+        _insertedRowSetLastRowid = false;
         if ((op.P5 & VdbeOpFlags.InsertSetsLastRowid) != 0 && _v.Db is SatsaviConnection connection)
+        {
+            _lastInsertRowidBeforeRow = connection.LastInsertRowid;
+            _insertedRowSetLastRowid = true;
             connection.LastInsertRowid = rowid;
+        }
     }
 
     private void NoteRowDeleted(in VdbeOp op)
@@ -297,8 +305,13 @@ internal sealed partial class VdbeExecutor
         return true;
     }
 
-    internal static SatsaviException UniqueConstraintFailure(IndexInfo index)
-        => new(UniqueConstraintMessage(index), (int)ResultCode.Constraint, UniqueConstraintCode(index));
+    private SatsaviException UniqueConstraintFailure(IndexInfo index)
+    {
+        if (_insertedRowSetLastRowid && _v.Db is SatsaviConnection connection)
+            connection.LastInsertRowid = _lastInsertRowidBeforeRow;
+        _insertedRowSetLastRowid = false;
+        return new(UniqueConstraintMessage(index), (int)ResultCode.Constraint, UniqueConstraintCode(index));
+    }
 
     internal static int UniqueConstraintCode(IndexInfo index)
         => index.IsPrimaryKey ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintUnique;

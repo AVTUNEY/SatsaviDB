@@ -93,6 +93,7 @@ internal partial class CompileContext
     public string CtePrefix = "";
     public List<CteDefinition>? VisibleCtes;
     public int RowBaseReg = -1;
+    public int RowRowidReg = -1;
     public TableInfo? RowTable;
     public string? RowTableName;
     public bool RowRequiresQualifier;
@@ -108,6 +109,9 @@ internal partial class CompileContext
     public Dictionary<Expr, int>? WindowFirstLastNthSorterCols;
     public int WindowTotalRowsReg = -1;
     public int WindowPartStartReg = -1;
+    public int WindowRowReg = -1;
+    public int WindowPartLastReg = -1;
+    public Dictionary<Expr, (int Start, int End)>? WindowValueFrames;
     public int WindowCumeDistNumReg = -1;
 
     public Dictionary<Expr, int>? WindowAggRegs;
@@ -128,6 +132,7 @@ internal partial class CompileContext
         CtePrefix = parent.CtePrefix;
         VisibleCtes = parent.VisibleCtes;
         RowBaseReg = parent.RowBaseReg;
+        RowRowidReg = parent.RowRowidReg;
         RowTable = parent.RowTable;
         RowTableName = parent.RowTableName;
         RowRequiresQualifier = parent.RowRequiresQualifier;
@@ -143,6 +148,9 @@ internal partial class CompileContext
         WindowFirstLastNthSorterCols = parent.WindowFirstLastNthSorterCols;
         WindowTotalRowsReg = parent.WindowTotalRowsReg;
         WindowPartStartReg = parent.WindowPartStartReg;
+        WindowRowReg = parent.WindowRowReg;
+        WindowPartLastReg = parent.WindowPartLastReg;
+        WindowValueFrames = parent.WindowValueFrames;
         WindowCumeDistNumReg = parent.WindowCumeDistNumReg;
         WindowAggRegs = parent.WindowAggRegs;
         HavingResultMap = parent.HavingResultMap;
@@ -301,6 +309,11 @@ internal static partial class ExprCompiler
                                 b.AddOp2(Opcode.SCopy, ctx.RowBaseReg + colIdx2, targetReg);
                                 break;
                             }
+                            if (ctx.RowRowidReg >= 0 && CompileContext.IsRowidName(expr.Name))
+                            {
+                                b.AddOp2(Opcode.SCopy, ctx.RowRowidReg, targetReg);
+                                break;
+                            }
                         }
                     }
                     var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
@@ -329,6 +342,12 @@ internal static partial class ExprCompiler
 
             case ExprKind.Rowid:
                 {
+                    if (ctx.RowRowidReg >= 0 &&
+                        (expr.TableName == null || string.Equals(expr.TableName, ctx.RowTableName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        b.AddOp2(Opcode.SCopy, ctx.RowRowidReg, targetReg);
+                        break;
+                    }
                     ctx.TryResolveRowidCursor(expr.TableName, out int cursor);
                     b.AddOp2(Opcode.Rowid, cursor, targetReg);
                     break;
@@ -624,49 +643,8 @@ internal static partial class ExprCompiler
                         break;
                     }
 
-                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
-                        string.Equals(expr.Name, "LAG", StringComparison.OrdinalIgnoreCase) &&
-                        ctx.WindowLagLeadSorterCols?.TryGetValue(expr, out int lagColOff) == true)
-                    {
-                        int offset = 1;
-                        if (expr.Args?.Count >= 2 && expr.Args[1].Kind == ExprKind.Lit_Int)
-                            offset = (int)expr.Args[1].IntVal;
-                        int idxReg = ctx.AllocTemp();
-                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, idxReg);
-
-                        b.AddOp2(Opcode.AddImm, idxReg, -(offset + 1));
-                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, lagColOff);
-                        if (expr.Args?.Count >= 3)
-                        {
-                            int skipLag = b.MakeLabel();
-                            b.AddOp2(Opcode.NotNull, targetReg, skipLag);
-                            Compile(expr.Args[2], targetReg, ctx);
-                            b.ResolveLabel(skipLag);
-                        }
+                    if (expr.Over != null && TryCompileWindowValueFunction(expr, targetReg, ctx))
                         break;
-                    }
-
-                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
-                        string.Equals(expr.Name, "LEAD", StringComparison.OrdinalIgnoreCase) &&
-                        ctx.WindowLagLeadSorterCols?.TryGetValue(expr, out int leadColOff) == true)
-                    {
-                        int offset = 1;
-                        if (expr.Args?.Count >= 2 && expr.Args[1].Kind == ExprKind.Lit_Int)
-                            offset = (int)expr.Args[1].IntVal;
-                        int idxReg = ctx.AllocTemp();
-                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, idxReg);
-
-                        b.AddOp2(Opcode.AddImm, idxReg, offset - 1);
-                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, leadColOff);
-                        if (expr.Args?.Count >= 3)
-                        {
-                            int skipLead = b.MakeLabel();
-                            b.AddOp2(Opcode.NotNull, targetReg, skipLead);
-                            Compile(expr.Args[2], targetReg, ctx);
-                            b.ResolveLabel(skipLead);
-                        }
-                        break;
-                    }
 
                     if (expr.Over != null && ctx.WindowAggRegs != null &&
                         ctx.WindowAggRegs.TryGetValue(expr, out int aggReg))
@@ -690,52 +668,6 @@ internal static partial class ExprCompiler
                         {
                             b.AddOp2(Opcode.SCopy, aggReg, targetReg);
                         }
-                        break;
-                    }
-
-                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
-                        string.Equals(expr.Name, "FIRST_VALUE", StringComparison.OrdinalIgnoreCase) &&
-                        ctx.WindowFirstLastNthSorterCols?.TryGetValue(expr, out int fvColOff) == true)
-                    {
-                        int idxReg = ctx.AllocTemp();
-                        if (ctx.WindowPartStartReg >= 0)
-                            b.AddOp2(Opcode.SCopy, ctx.WindowPartStartReg, idxReg);
-                        else
-                            b.AddOp2(Opcode.Integer, 0, idxReg);
-                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, fvColOff);
-                        break;
-                    }
-
-                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
-                        string.Equals(expr.Name, "LAST_VALUE", StringComparison.OrdinalIgnoreCase) &&
-                        ctx.WindowFirstLastNthSorterCols?.TryGetValue(expr, out int lvColOff) == true)
-                    {
-                        int idxReg = ctx.AllocTemp();
-
-                        b.AddOp2(Opcode.SCopy, ctx.WindowCounterReg, idxReg);
-                        b.AddOp2(Opcode.AddImm, idxReg, -1);
-                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, lvColOff);
-                        break;
-                    }
-
-                    if (expr.Over != null && ctx.WindowSorterCur >= 0 &&
-                        string.Equals(expr.Name, "NTH_VALUE", StringComparison.OrdinalIgnoreCase) &&
-                        ctx.WindowFirstLastNthSorterCols?.TryGetValue(expr, out int nthColOff) == true)
-                    {
-                        int idxReg = ctx.AllocTemp();
-
-                        if (expr.Args?.Count >= 2 && expr.Args[1].Kind == ExprKind.Lit_Int)
-                        {
-                            var n = (int)Math.Max(1, expr.Args[1].IntVal);
-                            b.AddOp2(Opcode.Integer, n - 1, idxReg);
-                        }
-                        else
-                        {
-
-                            Compile(expr.Args![1], idxReg, ctx);
-                            b.AddOp2(Opcode.AddImm, idxReg, -1);
-                        }
-                        b.AddOp4Int(Opcode.SorterRow, ctx.WindowSorterCur, idxReg, targetReg, nthColOff);
                         break;
                     }
 

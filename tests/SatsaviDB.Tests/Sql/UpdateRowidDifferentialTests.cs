@@ -138,6 +138,28 @@ public sealed class UpdateRowidDifferentialTests
     }
 
     [Fact]
+    public void UpdateFrom_UpdatesEachTargetRowOnceWithTheLastMatchingRow()
+    {
+        SqliteScriptDifferential.AssertSameTranscript(
+            "CREATE TABLE t(id INTEGER PRIMARY KEY, v, n)",
+            "CREATE TABLE s(k, x)",
+            "CREATE TABLE log(id, v)",
+            "CREATE TRIGGER ta AFTER UPDATE ON t BEGIN INSERT INTO log VALUES(NEW.id, NEW.v); END",
+            "INSERT INTO t VALUES(1, 0, 0), (2, 0, 0), (3, 0, 0)",
+            "INSERT INTO s VALUES(1, 20), (1, 10), (1, 30), (2, 5)",
+            "UPDATE t SET v = v + s.x, n = n + 1 FROM s WHERE s.k = t.id",
+            "SELECT changes()",
+            "SELECT id, v, n FROM t ORDER BY id",
+            "SELECT * FROM log ORDER BY rowid",
+            "UPDATE t SET id = id + 100, v = s.x FROM s WHERE s.k = t.id",
+            "SELECT changes()",
+            "SELECT rowid, id, v, n FROM t ORDER BY id",
+            "UPDATE OR REPLACE t SET v = s.x FROM s WHERE s.k + 100 = t.id",
+            "SELECT changes()",
+            "SELECT rowid, id, v, n FROM t ORDER BY id");
+    }
+
+    [Fact]
     public void UpsertThatAssignsTheIntegerPrimaryKey_MovesTheRow()
     {
         SqliteScriptDifferential.AssertSameTranscript(
@@ -220,6 +242,7 @@ public sealed class UpdateRowidDifferentialTests
         {
             DbHelper.Exec(connection, "CREATE TABLE t(id INTEGER, v)");
             DbHelper.Exec(connection, "INSERT INTO t VALUES(10, 'a'), (2, 'b')");
+            DbHelper.Exec(connection, "PRAGMA writable_schema = ON");
             DbHelper.Exec(connection,
                 "UPDATE satsavi_master SET sql = 'CREATE TABLE t(id INTEGER PRIMARY KEY, v)' WHERE name = 't'");
             connection.Dispose();

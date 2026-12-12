@@ -540,6 +540,8 @@ internal static class QueryOptimizer
             return select;
         if (AggregatesOrWindows(select) && (ReshapesRows(sub) || sub.OrderBy != null))
             return select;
+        if (SubqueryComputesWindows(sub) && (select.OrderBy != null || !ProjectsPlainColumns(select.Columns)))
+            return select;
 
         var outputMap = BuildDerivedOutputMap(sub);
         if (outputMap.Count == 0)
@@ -576,6 +578,28 @@ internal static class QueryOptimizer
                 if (SqlCompilerUtilities.ContainsAggCall(item.Expr) || ContainsWindowCall(item.Expr))
                     return true;
         return false;
+    }
+
+    private static bool SubqueryComputesWindows(Select sub)
+    {
+        foreach (var column in sub.Columns)
+        {
+            if (column.Expression != null && ContainsWindowCall(column.Expression))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool ProjectsPlainColumns(List<ResultColumn> columns)
+    {
+        foreach (var column in columns)
+        {
+            if (column.Expression is not { Kind: ExprKind.Column })
+                return false;
+        }
+
+        return true;
     }
 
     private static bool ReshapesRows(Select sub)
@@ -1001,6 +1025,11 @@ internal static class QueryOptimizer
             return false;
         if (sub.Ctes != null || sub.WindowDefs != null)
             return false;
+        foreach (var column in sub.Columns)
+        {
+            if (column.Expression != null && ContainsWindowCall(column.Expression))
+                return false;
+        }
 
         outputMap = BuildDerivedOutputMap(sub);
         return outputMap.Count > 0;

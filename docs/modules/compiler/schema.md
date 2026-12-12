@@ -42,6 +42,8 @@ cross-connection refresh), `PersistentIndexStore` and the executor
   (`SchemaObjectFactory.CreateTrigger`). CTE names are left alone. The catalog text is not changed.
 - Unqualified names in a statement search temp, then main, then attached schemas in attach order
   (`DatabaseSchema.SearchOrder`, `SearchSchemaOf`, `SearchSchemaOfIndex`, `SearchSchemaOfTrigger`).
+  An unqualified `satsavi_master` skips temp (whose catalog is `satsavi_temp_master` or `temp.satsavi_master`),
+  as in SQLite; it used to resolve to the temp catalog whenever a temp schema existed.
   `SchemaQualifier.ResolveSearchOrder`, run by `SqlStatementCompiler.Compile` before `NameResolver`,
   writes the found schema into the AST (FROM items, DML targets, DROP/ALTER/REINDEX targets, table and
   index PRAGMAs) when it is not main, so every later `FindTable(name, SchemaName ?? "main")` call sees it.

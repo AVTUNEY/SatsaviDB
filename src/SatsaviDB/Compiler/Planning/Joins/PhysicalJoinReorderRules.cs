@@ -22,7 +22,13 @@ internal static class PhysicalJoinReorderRules
             var fi = sel.From[i];
             if ((fi.Join & JoinType.Right) == 0) continue;
             if (i != 1)
-                throw new SatsaviException("RIGHT JOIN is only supported between the first two FROM items");
+            {
+                ExpandStarsInFromOrder(sel, schema);
+                if (!TryMoveJoinedItemsIntoDerivedTable(sel, i, schema))
+                    throw new SatsaviException("RIGHT JOIN is only supported between the first two FROM items");
+                i = 1;
+                continue;
+            }
 
             ExpandStarsInFromOrder(sel, schema);
             var prev = sel.From[0];
@@ -54,6 +60,116 @@ internal static class PhysicalJoinReorderRules
                 Join = (fi.Join & ~JoinType.Right) | JoinType.Left,
             };
         }
+    }
+
+    private static bool TryMoveJoinedItemsIntoDerivedTable(Select sel, int rightIndex, DatabaseSchema schema)
+    {
+        if (HasStarProjection(sel.Columns))
+            return false;
+        for (int i = 0; i <= rightIndex; i++)
+        {
+            var item = sel.From[i];
+            if (item.JoinUsing != null || (item.Join & JoinType.Natural) != 0)
+                return false;
+        }
+
+        var lifted = new bool[sel.From.Count];
+        for (int i = 0; i < rightIndex; i++)
+            lifted[i] = true;
+        string derivedAlias = "__right_join" + rightIndex;
+        var lifter = new SourceColumnLifter(sel.From, schema, sel.Ctes, lifted, derivedAlias + "_c");
+        foreach (var column in sel.Columns)
+        {
+            if (!lifter.Collect(column.Expression, requireResolved: false))
+                return false;
+        }
+
+        var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var column in sel.Columns)
+        {
+            if (column.Alias != null)
+                aliases.Add(column.Alias);
+        }
+
+        if (!lifter.Collect(sel.Where, false) || !lifter.Collect(sel.Having, false, aliases))
+            return false;
+        foreach (var expr in sel.GroupBy ?? [])
+        {
+            if (!lifter.Collect(expr, false, aliases))
+                return false;
+        }
+
+        foreach (var item in sel.OrderBy ?? [])
+        {
+            if (!lifter.Collect(item.Expr, false, aliases))
+                return false;
+        }
+
+        for (int i = rightIndex; i < sel.From.Count; i++)
+        {
+            if (!lifter.Collect(sel.From[i].JoinOn, false))
+                return false;
+        }
+
+        var inner = new Select();
+        for (int i = 0; i < rightIndex; i++)
+            inner.From.Add(sel.From[i]);
+        for (int i = 0; i < lifter.Count; i++)
+            inner.Columns.Add(new ResultColumn { Expression = lifter.Source(i), Alias = lifter.SlotName(i) });
+        if (lifter.Count == 0)
+            inner.Columns.Add(new ResultColumn { Expression = new Expr { Kind = ExprKind.Lit_Int, IntVal = 1 }, Alias = derivedAlias + "_c0" });
+
+        var right = sel.From[rightIndex];
+        var from = new List<FromItem>(sel.From.Count - rightIndex + 1)
+        {
+            new()
+            {
+                TableName = right.TableName,
+                Alias = right.Alias,
+                SubSelect = right.SubSelect,
+                ValuesList = right.ValuesList,
+                ValuesColumns = right.ValuesColumns,
+                SchemaName = right.SchemaName,
+                FuncName = right.FuncName,
+                FuncArgs = right.FuncArgs,
+                Join = JoinType.None,
+            },
+            new()
+            {
+                SubSelect = inner,
+                Alias = derivedAlias,
+                JoinOn = lifter.RewriteOptional(right.JoinOn),
+                Join = (right.Join & ~JoinType.Right) | JoinType.Left,
+            },
+        };
+        for (int i = rightIndex + 1; i < sel.From.Count; i++)
+        {
+            var item = sel.From[i];
+            item.JoinOn = lifter.RewriteOptional(item.JoinOn);
+            from.Add(item);
+        }
+
+        foreach (var column in sel.Columns)
+        {
+            if (column.Expression == null)
+                continue;
+            if (column.Alias == null && column.Expression.Kind == ExprKind.Column)
+                column.Alias = column.Expression.Name;
+            column.Expression = lifter.Rewrite(column.Expression);
+        }
+
+        sel.From = from;
+        sel.Where = lifter.RewriteOptional(sel.Where);
+        sel.Having = lifter.RewriteOptional(sel.Having);
+        if (sel.GroupBy != null)
+        {
+            for (int i = 0; i < sel.GroupBy.Count; i++)
+                sel.GroupBy[i] = lifter.Rewrite(sel.GroupBy[i]);
+        }
+
+        foreach (var item in sel.OrderBy ?? [])
+            item.Expr = lifter.Rewrite(item.Expr);
+        return true;
     }
 
     private static void ExpandStarsInFromOrder(Select sel, DatabaseSchema schema)

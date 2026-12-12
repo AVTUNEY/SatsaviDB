@@ -41,11 +41,14 @@ internal sealed partial class VdbeExecutor
     {
         CompleteStatementScope();
         ReleaseExecutionState();
+        foreach (var statement in _frame.PreparedStatements.Values)
+            statement.ResetNestedExecution();
         _frame.ResetProgram();
     }
 
     private void ReleaseExecutionState()
     {
+        _insertedRowSetLastRowid = false;
         if (_aggSlots != null || _aggSlotIndex != null)
             ClearAggState();
         if (_frame.HashTables.Count != 0)

@@ -404,6 +404,13 @@ internal static class SchemaObjectFactory
                 table.Columns.Add(new ColumnInfo { Name = name, Index = table.Columns.Count });
             }
         }
+
+        var names = new List<string>(table.Columns.Count);
+        foreach (var column in table.Columns)
+            names.Add(column.Name);
+        names = DerivedTableColumns.UniqueNames(names);
+        for (int i = 0; i < names.Count; i++)
+            table.Columns[i].Name = names[i];
     }
 
     private static void ValidateStrictColumnTypes(CreateTableStmt ct)

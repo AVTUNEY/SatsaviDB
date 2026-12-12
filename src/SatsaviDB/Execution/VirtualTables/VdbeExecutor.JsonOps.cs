@@ -16,7 +16,16 @@ internal sealed partial class VdbeExecutor
         switch (column)
         {
             case 0:
-                if (state.CurrentIsArrayIndex)
+                if (state.CurrentIsRoot)
+                {
+                    if (!state.TryGetRootKey(out string? rootName, out long rootIndex))
+                        destination.SetNull();
+                    else if (rootName != null)
+                        SetUtf8String(ref destination, rootName);
+                    else
+                        destination.SetInt64(rootIndex);
+                }
+                else if (state.CurrentIsArrayIndex)
                     destination.SetInt64(state.CurrentArrayIndex);
                 else
                     SetUtf8String(ref destination, state.CurrentName);
@@ -34,7 +43,7 @@ internal sealed partial class VdbeExecutor
                 destination.SetInt64(state.CurrentId);
                 break;
             case 5:
-                if (state.CurrentParentId == 0) destination.SetNull();
+                if (state.CurrentParentId < 0) destination.SetNull();
                 else destination.SetInt64(state.CurrentParentId);
                 break;
             case 6:

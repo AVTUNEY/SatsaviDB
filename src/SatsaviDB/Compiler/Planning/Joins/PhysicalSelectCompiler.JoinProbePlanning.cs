@@ -219,7 +219,7 @@ internal static partial class PhysicalSelectCompiler
         foreach (var cj in conjuncts)
         {
             if (cj.Kind != ExprKind.Binary || cj.Name != "="
-                || cj.Args == null || cj.Args.Count != 2) continue;
+                || cj.Args == null || cj.Args.Count != 2 || IsFtsMatchTerm(cj, ctx)) continue;
             var L = cj.Args[0];
             var R = cj.Args[1];
             if (ExprCompiler.ComparisonCollation(L, R, ctx) != null) continue;
@@ -231,6 +231,17 @@ internal static partial class PhysicalSelectCompiler
                 return (innerExpr!, L);
         }
         return null;
+    }
+
+    private static bool IsFtsMatchTerm(Expr term, CompileContext ctx)
+    {
+        foreach (var (alias, table, _) in ctx.Tables)
+        {
+            if (table.IsFts5 && FtsMatchTarget.IsMatchTerm(term, alias, table, out _))
+                return true;
+        }
+
+        return false;
     }
 
     private static bool HashKeyNeedsNoConversion(Expr innerColumn, Expr outerKey, CompileContext ctx)

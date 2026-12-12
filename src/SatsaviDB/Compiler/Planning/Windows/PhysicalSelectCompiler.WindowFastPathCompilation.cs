@@ -541,11 +541,9 @@ internal static partial class PhysicalSelectCompiler
         else
         {
             int argReg = ctx.AllocTemp();
+            int accumulatorReg = ctx.AllocTemp();
             ExprCompiler.Compile(windowArg!, argReg, ctx);
-            int skipNull = b.MakeLabel();
-            b.AddOp2(Opcode.IsNull, argReg, skipNull);
-            b.AddOp3(Opcode.Add, runningReg, argReg, runningReg);
-            b.ResolveLabel(skipNull);
+            EmitSumAccumulatorStep(accumulatorReg, argReg, runningReg, windowFn, b);
         }
 
         for (int i = 0; i < resultExprs.Count; i++)

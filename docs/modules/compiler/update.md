@@ -18,8 +18,8 @@ tables, the scan loops and the two fast paths), `DmlCompiler.UpdateRow.cs` (`Upd
   (`'7'` and `8.0` are accepted), otherwise the statement halts with `datatype mismatch` (SQLITE_MISMATCH), NULL
   included, as SQLite does. The alias column of the new row is set to the new rowid.
 - Row body order (`UpdateRowCompilation.EmitRow`), following SQLite's `sqlite3Update`: read OLD (the alias
-  column is taken from the rowid, never from the record); evaluate SET; build NEW; new rowid; stored generated
-  columns; BEFORE triggers (then re-seek the old rowid and skip the row if a trigger deleted it); NOT NULL and
+  column is taken from the rowid, never from the record); evaluate SET; build NEW; new rowid; generated
+  columns (VIRTUAL ones are also computed for OLD and for REPLACE victims); BEFORE triggers (then re-seek the old rowid and skip the row if a trigger deleted it); NOT NULL and
   CHECK; STRICT type checks; rowid conflict; unique-index conflicts; foreign-key RESTRICT checks; re-seek; delete
   the old index entries; write the row; insert the new index entries; foreign-key child checks, actions and NO
   ACTION checks; AFTER triggers; RETURNING (with the new rowid).
@@ -36,9 +36,13 @@ tables, the scan loops and the two fast paths), `DmlCompiler.UpdateRow.cs` (`Upd
   other rows, first collects the target rowids (`RowidListAdd`; the WHERE is evaluated in that pass) and then
   updates each one after `SeekRowid`, skipping rowids that no longer exist. A moved row is therefore never visited
   twice, and the scan cursor is never stepped after a delete. `UPDATE ... FROM` collects `(rowid, SET values)` per
-  join row in sorter 201 instead, because the SET values depend on the FROM row. Index scans collect first also
+  target row in sorter 201 instead, because the SET values depend on the FROM row. Index scans collect first also
   when the scan index is maintained. As in SQLite, `UPDATE t SET id = id + 1` over consecutive keys fails on the
   first collision and the statement is rolled back.
+- `UPDATE ... FROM` changes each target row at most once, like SQLite. The target table is the outer loop; every
+  join row that passes WHERE evaluates the SET values and deep-copies them (`Opcode.Copy`) into held registers
+  (`EmitHeldFromMatch`), so the last matching join row wins. After the FROM loops the row is updated (or collected
+  for the two-pass drain) once, if any join row matched; LIMIT counts target rows.
 - Change counting: each updated row counts once. The `Delete` of a moved row's old image and of a row removed by
   REPLACE carries `VdbeOpFlags.DeleteWithoutChangeCount` (INSERT OR REPLACE uses it too, so it reports 1 change
   like SQLite instead of 2). UPDATE writes carry `VdbeOpFlags.InsertKeepsLastRowid`, so `last_insert_rowid()` is
@@ -60,14 +64,16 @@ only, `SatsaviConnection.AppendRowidAliasIntegrityErrors`), so `VerifyIntegrityO
 repaired automatically; `UPDATE t SET <alias> = rowid` rewrites the affected records with the rowid. A column
 overwritten by the old `SET rowid` bug cannot be recovered.
 
+Fast paths that read raw record columns never take the alias column: the `Opcode.TableAgg` builders
+(`PhysicalSelectCompiler.FastPathCompilation`, `AggregatePlanner`, the filtered count in
+`FilteredAggregateEmitter`) decline an INTEGER PRIMARY KEY argument or filter, and the rowid-streaming GROUP BY
+(`EmitStreamingGroupByAggregate`) compiles the key through `ExprCompiler` (a `Rowid` read). They used to return
+the stale record value for legacy rows (`Sql/RowidAliasFastPathTests.cs`).
+
 ## Known issues and risks
 
-- Some planner fast paths read the alias column from the record (`Opcode.TableAgg` for `max(id)`/`total(id)`,
-  the single-table GROUP BY loop); for legacy records they return the stale value until the repair above.
 - REPLACE deletions do not fire DELETE triggers and do not run foreign-key actions for the deleted row (SQLite runs
   the FK actions, and the triggers when `recursive_triggers` is on).
-- `UPDATE ... FROM` updates a target row once per matching FROM row (SQLite uses one of them).
-- Statements in triggers set `last_insert_rowid()` and it is not restored when the trigger ends (SQLite restores it).
 - With BEFORE triggers the unchanged columns of NEW are not reloaded after the trigger (SQLite reloads them).
 
 ## Tests

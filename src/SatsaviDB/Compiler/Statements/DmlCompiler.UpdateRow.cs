@@ -125,6 +125,7 @@ internal static partial class DmlCompiler
                 if (!IsIdentityColumnAssignment(_upd, _upd.Sets[i].Col, _upd.Sets[i].Val))
                     changed.Add(_upd.Sets[i].Col);
             }
+            AddDependentGeneratedColumns(_table, changed);
 
             bool openAll = MovesRows || Mode == ConflictClause.Replace;
             foreach (var index in _schema.IndexesForTable(_table))
@@ -195,6 +196,8 @@ internal static partial class DmlCompiler
                     ExprCompiler.EmitTableColumnRead(_b, UpdateTableCursor, ci, _table, _oldBase + ci);
             }
 
+            EmitGeneratedColumns(_table, _oldBase, _upd.Table, _ctx, virtualOnly: true);
+
             if (presetValues > 0)
             {
                 for (int i = 0; i < _upd.Sets.Count; i++)
@@ -214,7 +217,7 @@ internal static partial class DmlCompiler
             }
 
             EmitNewRowid();
-            EmitStoredGeneratedColumns();
+            EmitGeneratedColumns(_table, _newBase, _upd.Table, _ctx, virtualOnly: false);
             ExprCompiler.EmitStorageAffinity(_b, _table, _newBase, _columnCount);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.Before, _schema, _b,
                 newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns);
@@ -231,7 +234,7 @@ internal static partial class DmlCompiler
                 _b.AddOp3(Opcode.NotExists, UpdateTableCursor, skipLabel, _oldRowid);
 
             EmitIndexWrites(Opcode.IdxDelete, _oldBase, _oldRowid, maintainedOnly: true);
-            _b.AddOp3(Opcode.MakeRecord, _newBase, _columnCount, _record);
+            EmitStoredRecord(_table, _newBase, _columnCount, _record, _ctx);
             EmitTableWrite();
             EmitIndexWrites(Opcode.IdxInsert, _newBase, _newRowid, maintainedOnly: true);
 
@@ -266,19 +269,6 @@ internal static partial class DmlCompiler
             _b.ResolveLabel(isInteger);
             if (_rowidAlias >= 0)
                 _b.AddOp2(Opcode.SCopy, _newRowid, _newBase + _rowidAlias);
-        }
-
-        private void EmitStoredGeneratedColumns()
-        {
-            CompileContext? rowContext = null;
-            for (int i = 0; i < _columnCount; i++)
-            {
-                var column = _table.Columns[i];
-                if (!column.IsGenerated || !column.IsStored || column.GeneratedExpr == null)
-                    continue;
-                rowContext ??= CreateRowContext(_ctx, _newBase, _table, _upd.Table);
-                ExprCompiler.Compile(column.GeneratedExpr, _newBase + i, rowContext);
-            }
         }
 
         private void EmitNotNullAndCheckConstraints(int skipLabel)
@@ -396,6 +386,8 @@ internal static partial class DmlCompiler
                 else
                     ExprCompiler.EmitTableColumnRead(_b, UpdateTableCursor, ci, _table, victimBase + ci);
             }
+
+            EmitGeneratedColumns(_table, victimBase, _upd.Table, _ctx, virtualOnly: true);
 
             EmitIndexWrites(Opcode.IdxDelete, victimBase, victimRowid, maintainedOnly: false);
             int delete = _b.AddOp2(Opcode.Delete, UpdateTableCursor, 0);

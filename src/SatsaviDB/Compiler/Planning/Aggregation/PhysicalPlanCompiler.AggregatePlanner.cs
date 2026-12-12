@@ -293,7 +293,8 @@ internal static partial class PhysicalPlanCompiler
                     }
 
                     var column = table.FindColumn(colExpr.Name ?? "");
-                    if (column == null || ExprCompiler.HasMissingFieldDefault(column))
+                    if (column == null || ExprCompiler.HasMissingFieldDefault(column) ||
+                        (QueryPlanningHelpers.IsIntegerPrimaryKey(column) && !table.WithoutRowid))
                         return false;
 
                     columnIndex = column.Index;

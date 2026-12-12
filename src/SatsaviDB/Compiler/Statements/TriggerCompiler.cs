@@ -83,13 +83,24 @@ internal static class TriggerCompiler
         foreach (var trig in schema.TriggersForTable(table, evt, timing, updatedCols))
         {
             string whenSql = trig.When != null ? StatementSerializer.ExprToSql(trig.When) : "";
-            foreach (var bodyStmt in trig.Body)
+            string programKey = trig.Schema + "." + trig.Name + "\x03";
+            for (int i = 0; i < trig.Body.Count; i++)
             {
-                string sql = StatementSerializer.ToSql(bodyStmt);
-                string encoded = DatabaseSchema.KeyOf(table) + "\x01" + whenSql + "\x02" + sql;
-                b.AddOp4Str(Opcode.VCallStmt, newRowBase, nCols, oldRowBase, encoded);
+                string sql = StatementSerializer.ToSql(trig.Body[i]);
+                string encoded = programKey + DatabaseSchema.KeyOf(table) + "\x01" + whenSql + "\x02" + sql;
+                int addr = b.AddOp4Str(Opcode.VCallStmt, newRowBase, nCols, oldRowBase, encoded);
+                b.Vdbe.AOp[addr].P5 = TriggerStatementFlags(i, trig.Body.Count);
             }
         }
     }
-}
 
+    private static ushort TriggerStatementFlags(int index, int count)
+    {
+        ushort flags = VdbeOpFlags.TriggerStatement;
+        if (index == 0)
+            flags |= VdbeOpFlags.TriggerProgramStart;
+        if (index == count - 1)
+            flags |= VdbeOpFlags.TriggerProgramEnd;
+        return flags;
+    }
+}

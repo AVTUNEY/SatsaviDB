@@ -24,28 +24,42 @@ internal static class PragmaCompiler
                     var tbl = schema.FindTable(tblName, pr.Schema ?? "main");
                     if (tbl == null) { b.AddOp0(Opcode.Halt); b.SetNumCols(0); return; }
 
-                    b.SetNumCols(6);
+                    bool extended = name == "table_xinfo";
+                    int columnCount = extended ? 7 : 6;
+                    b.SetNumCols(columnCount);
                     b.SetColName(0, 0, "cid");
                     b.SetColName(1, 0, "name");
                     b.SetColName(2, 0, "type");
                     b.SetColName(3, 0, "notnull");
                     b.SetColName(4, 0, "dflt_value");
                     b.SetColName(5, 0, "pk");
+                    if (extended)
+                        b.SetColName(6, 0, "hidden");
 
+                    int hiddenCount = 0;
                     for (int ci = 0; ci < tbl.Columns.Count; ci++)
                     {
                         var col = tbl.Columns[ci];
-                        int r = b.AllocReg(6);
-                        b.AddOp2(Opcode.Integer, ci, r);
+                        int hidden = col.IsGenerated ? (col.IsStored ? 3 : 2) : 0;
+                        if (hidden != 0 && !extended)
+                        {
+                            hiddenCount++;
+                            continue;
+                        }
+
+                        int r = b.AllocReg(columnCount);
+                        b.AddOp2(Opcode.Integer, ci - hiddenCount, r);
                         b.AddOp4Str(Opcode.String8, 0, r + 1, 0, col.Name);
-                        b.AddOp4Str(Opcode.String8, 0, r + 2, 0, col.TypeName ?? "");
+                        b.AddOp4Str(Opcode.String8, 0, r + 2, 0, DisplayedColumnType(col.TypeName));
                         b.AddOp2(Opcode.Integer, col.NotNull ? 1 : 0, r + 3);
                         if (col.DefaultValue != null)
                             b.AddOp4Str(Opcode.String8, 0, r + 4, 0, col.DefaultValue);
                         else
                             b.AddOp2(Opcode.Null, 0, r + 4);
-                        b.AddOp2(Opcode.Integer, col.PrimaryKey ? 1 : 0, r + 5);
-                        b.AddOp2(Opcode.ResultRow, r, 6);
+                        b.AddOp2(Opcode.Integer, PrimaryKeyPosition(tbl, ci, col), r + 5);
+                        if (extended)
+                            b.AddOp2(Opcode.Integer, hidden, r + 6);
+                        b.AddOp2(Opcode.ResultRow, r, columnCount);
                     }
                     b.AddOp0(Opcode.Halt);
                     return;
@@ -694,13 +708,7 @@ internal static class PragmaCompiler
                     int r = b.AllocReg();
                     if (pr.Value != null)
                     {
-                        int vv = 0;
-                        if (pr.Value is Expr valE)
-                        {
-                            if (valE.Kind == ExprKind.Lit_Int) vv = (int)valE.IntVal;
-                            else if (valE.Kind == ExprKind.Lit_String && valE.StrVal != null)
-                                vv = valE.StrVal == "0" ? 0 : 1;
-                        }
+                        int vv = PragmaBooleanValue(pr.Value as Expr) ? 1 : 0;
                         b.AddOp2(Opcode.Integer, vv, r);
                         b.AddOp4Str(Opcode.SetDbFlag, vv, r, 0, pr.Name);
                         b.AddOp0(Opcode.Halt); b.SetNumCols(0);
@@ -895,6 +903,29 @@ internal static class PragmaCompiler
         _ => "NO ACTION",
     };
 
+    private static string DisplayedColumnType(string? typeName)
+    {
+        if (string.IsNullOrEmpty(typeName))
+            return "";
+        foreach (string standard in StandardColumnTypes)
+        {
+            if (string.Equals(typeName, standard, StringComparison.OrdinalIgnoreCase))
+                return standard;
+        }
+
+        return typeName;
+    }
+
+    private static readonly string[] StandardColumnTypes = ["ANY", "BLOB", "INT", "INTEGER", "REAL", "TEXT"];
+
+    private static int PrimaryKeyPosition(TableInfo table, int column, ColumnInfo info)
+    {
+        int position = table.PrimaryKeyColumns.IndexOf(column);
+        if (position >= 0)
+            return position + 1;
+        return info.PrimaryKey ? 1 : 0;
+    }
+
     private static bool PragmaBooleanValue(Expr? value)
     {
         if (value == null)
@@ -906,7 +937,9 @@ internal static class PragmaCompiler
             return number != 0;
         return text.Equals("on", StringComparison.OrdinalIgnoreCase) ||
                text.Equals("true", StringComparison.OrdinalIgnoreCase) ||
-               text.Equals("yes", StringComparison.OrdinalIgnoreCase);
+               text.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+               text.Equals("full", StringComparison.OrdinalIgnoreCase) ||
+               text.Equals("extra", StringComparison.OrdinalIgnoreCase);
     }
 
     private static void EmitDatabaseListRow(VdbeBuilder b, int register, int sequence, string name, string file)

@@ -48,7 +48,9 @@ rewrite references; code generation still resolves them its own way.
 - Sources with unknown column lists are "open" and accept any name: views,
   FTS5/R-tree/fts5vocab tables, table-valued functions, VALUES, missing
   tables (code generation reports those), and subqueries/CTEs whose output
-  names cannot be derived. `rowid`/`oid`/`_rowid_` are accepted on any source.
+  names cannot be derived. `rowid`/`oid`/`_rowid_` are accepted on any source. The parser turns an
+  unqualified `rowid` into `ExprKind.Rowid`; `NameResolver.ResolveExpr` changes it back to a column reference
+  when a source in scope has a real column named `rowid` (`HasRealRowidColumn`), as SQLite prefers real columns.
 - `new`/`old` (when `DatabaseSchema.TriggerTableInfo` is set) and `excluded`
   (upsert) are qualified-only sources.
 - `USING (cols)` and `NATURAL` joins are rewritten in place

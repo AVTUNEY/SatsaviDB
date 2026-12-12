@@ -153,13 +153,14 @@ internal static partial class DmlCompiler
             if (_table.IsStrict)
                 EmitStrictTypeChecks(_table, _baseReg, _b);
             EmitRowid();
+            EmitGeneratedColumns(_table, _baseReg, _ins.Table, Context, virtualOnly: false);
             EmitNotNullAndCheckConstraints(rowDone);
             EmitPrimaryKeyConflict(rowDone, upsertLabel);
             EmitUniqueConflicts(rowDone, upsertLabel);
 
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.Before, _schema, _b,
                 newRowBase: _baseReg, nCols: _columnCount);
-            _b.AddOp3(Opcode.MakeRecord, _baseReg, _columnCount, _recordReg);
+            EmitStoredRecord(_table, _baseReg, _columnCount, _recordReg, Context);
             int insertAddr = _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
             _b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertSetsLastRowid;
             EmitSequenceAdvance();
@@ -188,13 +189,6 @@ internal static partial class DmlCompiler
                 var column = _table.Columns[i];
                 if (column.DefaultExpr != null && !column.IsGenerated && !supplied[i])
                     ExprCompiler.Compile(column.DefaultExpr, _baseReg + i, rowCtx);
-            }
-
-            for (int i = 0; i < _table.Columns.Count; i++)
-            {
-                var column = _table.Columns[i];
-                if (column.IsGenerated && column.IsStored && column.GeneratedExpr != null)
-                    ExprCompiler.Compile(column.GeneratedExpr, _baseReg + i, rowCtx);
             }
         }
 
@@ -406,6 +400,8 @@ internal static partial class DmlCompiler
                 else
                     ExprCompiler.EmitTableColumnRead(_b, InsertTableCursor, i, _table, baseReg + i);
             }
+
+            EmitGeneratedColumns(_table, baseReg, _ins.Table, Context, virtualOnly: true);
         }
 
         private void EmitIndexWrites(Opcode opcode, int baseReg, int rowidReg)
@@ -462,7 +458,8 @@ internal static partial class DmlCompiler
 
             if (_rowidAlias >= 0)
                 _b.AddOp2(Opcode.SCopy, updatedRowid, updateBase + _rowidAlias);
-            _b.AddOp3(Opcode.MakeRecord, updateBase, _columnCount, updateRecord);
+            EmitGeneratedColumns(_table, updateBase, _ins.Table, Context, virtualOnly: false);
+            EmitStoredRecord(_table, updateBase, _columnCount, updateRecord, Context);
             if (rowidSet >= 0)
                 EmitUpsertMove(updatedRowid, updateRecord);
             else
