@@ -17,6 +17,21 @@ internal static class DerivedTableMerge
     internal static bool HasRightOrFullJoin(Select select)
         => select.From.Exists(static source => (source.Join & NullExtendingJoins) != 0);
 
+    internal static bool IsJoinedByEquality(Select select, string? alias)
+        => ComparesWithOtherTable(select.Where, alias) ||
+           select.From.Exists(item => ComparesWithOtherTable(item.JoinOn, alias));
+
+    private static bool ComparesWithOtherTable(Expr? condition, string? alias)
+    {
+        if (condition is not { Kind: ExprKind.Binary, Args: { Count: 2 } sides })
+            return false;
+        if (SqlIdentifier.Equals(condition.Name, "AND"))
+            return ComparesWithOtherTable(sides[0], alias) || ComparesWithOtherTable(sides[1], alias);
+        if (condition.Name is not ("=" or "==") || sides[0].Kind != ExprKind.Column || sides[1].Kind != ExprKind.Column)
+            return false;
+        return SqlIdentifier.Equals(sides[0].TableName, alias) != SqlIdentifier.Equals(sides[1].TableName, alias);
+    }
+
     internal static bool TryQualify(
         Select select, int position, TableInfo? table, ref Dictionary<string, Expr> outputs, ref Expr? where)
     {

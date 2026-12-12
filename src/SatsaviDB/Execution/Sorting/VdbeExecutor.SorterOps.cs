@@ -195,22 +195,29 @@ internal sealed partial class VdbeExecutor
     {
         if (sorter.ProjectFirstKeyAsData && count > 0 && row.Length > 0)
         {
-            CopySorterValue(row[0], ref destination[destinationStart], shallow);
+            CopySorterValue(sorter, row[0], ref destination[destinationStart], shallow);
             for (int i = 1; i < count && dataStart + i - 1 < row.Length; i++)
-                CopySorterValue(row[dataStart + i - 1], ref destination[destinationStart + i], shallow);
+                CopySorterValue(sorter, row[dataStart + i - 1], ref destination[destinationStart + i], shallow);
             return;
         }
 
         for (int i = 0; i < count && dataStart + i < row.Length; i++)
-            CopySorterValue(row[dataStart + i], ref destination[destinationStart + i], shallow);
+            CopySorterValue(sorter, row[dataStart + i], ref destination[destinationStart + i], shallow);
     }
 
-    private static void CopySorterValue(in Mem source, ref Mem destination, bool shallow)
+    private static void CopySorterValue(SorterState sorter, in Mem source, ref Mem destination, bool shallow)
     {
         if (shallow)
             ShallowCopy(source, ref destination);
         else
-            Copy(source, ref destination);
+            CopyFromSortedRow(sorter, source, ref destination);
+    }
+
+    private static void CopyFromSortedRow(SorterState sorter, in Mem source, ref Mem destination)
+    {
+        Copy(source, ref destination);
+        if (sorter.ReusesRowBuffer && source.Z != null && source.N > 0)
+            destination.Z = source.Z.AsSpan(0, source.N).ToArray();
     }
 
     private bool ExecuteSorterNext(in VdbeOp op)
@@ -236,7 +243,7 @@ internal sealed partial class VdbeExecutor
             : sorter.ReadIdx;
         var row = sorter.Row(physicalIndex);
         for (int i = 0; i < op.P3 && i < row.Length; i++)
-            Copy(row[i], ref registers[op.P2 + i]);
+            CopyFromSortedRow(sorter, row[i], ref registers[op.P2 + i]);
     }
 
     private void ExecuteSorterRow(in VdbeOp op, Mem[] registers)
@@ -256,7 +263,7 @@ internal sealed partial class VdbeExecutor
         var row = sorter.Row(physicalIndex);
         int position = op.P4.I >= 0 ? sorter.NOrderBy + op.P4.I : -(op.P4.I + 1);
         if (position >= 0 && position < row.Length)
-            Copy(row[position], ref registers[op.P3]);
+            CopyFromSortedRow(sorter, row[position], ref registers[op.P3]);
         else
             registers[op.P3].SetNull();
     }

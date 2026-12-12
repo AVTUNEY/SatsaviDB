@@ -561,6 +561,8 @@ internal static class QueryOptimizer
             bool expandStar = SelectsAllColumnsOf(select.Columns, from.Alias);
             if (!CanFlattenSimpleDerivedTable(from.SubSelect, out var outputMap))
                 continue;
+            if (from.SubSelect.Where != null && i > 0 && !DerivedTableMerge.IsJoinedByEquality(select, from.Alias))
+                continue;
             TableInfo? exposed = allowUnqualified ? null : ExposedTable(from.SubSelect.From[0], schema);
             if (ReadsUnmappedColumns(select, outputMap, exposed) ||
                 DerivedTableMerge.TurnsKeysIntoOrdinals(select, from.Alias, outputMap))
