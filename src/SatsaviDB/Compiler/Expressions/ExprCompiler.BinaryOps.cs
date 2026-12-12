@@ -688,7 +688,7 @@ internal static partial class ExprCompiler
             return false;
 
         var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
-        if (colInfo?.IsGenerated == true && !colInfo.IsStored)
+        if (colInfo == null || (colInfo.IsGenerated && !colInfo.IsStored))
             return false;
         if (!columnRegs.TryGetValue((cursor, col), out int sourceReg))
             return false;

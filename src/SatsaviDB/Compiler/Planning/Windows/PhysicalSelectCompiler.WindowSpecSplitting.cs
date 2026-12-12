@@ -25,18 +25,27 @@ internal static partial class PhysicalSelectCompiler
         if (columns == null)
             return;
 
-        var refs = new WindowSplitColumnRefs(select, schema);
+        var lifted = new bool[select.From.Count];
+        Array.Fill(lifted, true);
+        var refs = new SourceColumnLifter(select.From, schema, select.Ctes, lifted, SplitColumnPrefix);
         foreach (var column in columns)
         {
-            if (!refs.CollectFrom(column.Expression, allowResultAliases: false, columns))
+            if (!refs.Collect(column.Expression, requireResolved: true))
                 return;
         }
 
         if (select.OrderBy != null)
         {
+            var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var column in columns)
+            {
+                if (column.Alias != null)
+                    aliases.Add(column.Alias);
+            }
+
             foreach (var item in select.OrderBy)
             {
-                if (!refs.CollectFrom(item.Expr, allowResultAliases: true, columns))
+                if (!refs.Collect(item.Expr, requireResolved: true, aliases))
                     return;
             }
         }
@@ -46,7 +55,6 @@ internal static partial class PhysicalSelectCompiler
         for (int g = 1; g < groups.Count; g++)
             inner = BuildNextWindowLevel(inner, g, refs, groups[g], windowNames);
 
-        var rewriter = new WindowSplitRewriter(refs, windowNames);
         var finalColumns = new List<ResultColumn>(columns.Count);
         foreach (var column in columns)
         {
@@ -55,7 +63,7 @@ internal static partial class PhysicalSelectCompiler
                 alias = plain.Name;
             finalColumns.Add(new ResultColumn
             {
-                Expression = rewriter.Rewrite(column.Expression!),
+                Expression = refs.Rewrite(column.Expression!, windowNames),
                 Alias = alias,
                 SourceName = column.SourceName,
             });
@@ -64,7 +72,7 @@ internal static partial class PhysicalSelectCompiler
         if (select.OrderBy != null)
         {
             foreach (var item in select.OrderBy)
-                item.Expr = rewriter.Rewrite(item.Expr);
+                item.Expr = refs.Rewrite(item.Expr, windowNames);
         }
 
         select.Columns = finalColumns;
@@ -296,7 +304,7 @@ internal static partial class PhysicalSelectCompiler
         return columns;
     }
 
-    private static Select BuildFirstWindowLevel(Select select, WindowSplitColumnRefs refs, List<Expr> group,
+    private static Select BuildFirstWindowLevel(Select select, SourceColumnLifter refs, List<Expr> group,
         Dictionary<Expr, string> windowNames)
     {
         var level = new Select
@@ -306,13 +314,13 @@ internal static partial class PhysicalSelectCompiler
             Ctes = select.Ctes,
         };
         for (int i = 0; i < refs.Count; i++)
-            level.Columns.Add(new ResultColumn { Expression = refs.Source(i), Alias = SplitColumnPrefix + i });
+            level.Columns.Add(new ResultColumn { Expression = refs.Source(i), Alias = refs.SlotName(i) });
         foreach (var function in group)
             AddWindowColumn(level, function, function, windowNames);
         return level;
     }
 
-    private static Select BuildNextWindowLevel(Select inner, int levelIndex, WindowSplitColumnRefs refs,
+    private static Select BuildNextWindowLevel(Select inner, int levelIndex, SourceColumnLifter refs,
         List<Expr> group, Dictionary<Expr, string> windowNames)
     {
         var level = new Select
@@ -320,13 +328,12 @@ internal static partial class PhysicalSelectCompiler
             From = [new FromItem { SubSelect = inner, Alias = SplitSourcePrefix + levelIndex }],
         };
         for (int i = 0; i < refs.Count; i++)
-            level.Columns.Add(SplitColumnRef(SplitColumnPrefix + i));
+            level.Columns.Add(SplitColumnRef(refs.SlotName(i)));
         foreach (var name in windowNames.Values)
             level.Columns.Add(SplitColumnRef(name));
 
-        var rewriter = new WindowSplitRewriter(refs, windowNames);
         foreach (var function in group)
-            AddWindowColumn(level, function, rewriter.Rewrite(function), windowNames);
+            AddWindowColumn(level, function, refs.Rewrite(function, windowNames), windowNames);
         return level;
     }
 
@@ -338,231 +345,5 @@ internal static partial class PhysicalSelectCompiler
         string name = SplitWindowPrefix + windowNames.Count;
         level.Columns.Add(new ResultColumn { Expression = computed, Alias = name });
         windowNames[original] = name;
-    }
-
-    private sealed class WindowSplitColumnRefs
-    {
-        private readonly Select _select;
-        private readonly DatabaseSchema _schema;
-        private readonly List<List<string>?> _sourceColumns = new();
-        private readonly Dictionary<string, int> _slots = new(StringComparer.OrdinalIgnoreCase);
-        private readonly List<Expr> _sources = new();
-
-        internal WindowSplitColumnRefs(Select select, DatabaseSchema schema)
-        {
-            _select = select;
-            _schema = schema;
-            foreach (var item in select.From)
-                _sourceColumns.Add(DerivedTableColumns.SourceColumns(item, schema, select.Ctes));
-        }
-
-        internal int Count => _sources.Count;
-
-        internal Expr Source(int slot) => _sources[slot];
-
-        internal bool TryGetSlot(Expr expr, out int slot)
-        {
-            slot = -1;
-            return TryKey(expr, out string key) && _slots.TryGetValue(key, out slot);
-        }
-
-        internal bool CollectFrom(Expr? expr, bool allowResultAliases, List<ResultColumn> columns)
-        {
-            if (expr == null)
-                return true;
-            if (expr.Kind is ExprKind.Column or ExprKind.Rowid)
-            {
-                if (allowResultAliases && expr.Kind == ExprKind.Column && expr.TableName == null &&
-                    IsResultAlias(expr.Name, columns))
-                    return true;
-                if (!TryKey(expr, out string key))
-                    return false;
-                if (!_slots.ContainsKey(key))
-                {
-                    _slots[key] = _sources.Count;
-                    _sources.Add(expr);
-                }
-                return true;
-            }
-
-            if (expr.Args != null)
-            {
-                foreach (var arg in expr.Args)
-                {
-                    if (!CollectFrom(arg, false, columns))
-                        return false;
-                }
-            }
-
-            if (!CollectFrom(expr.LeftExpr, false, columns) || !CollectFrom(expr.Filter, false, columns))
-                return false;
-            var over = expr.Over;
-            if (over == null)
-                return true;
-            if (over.PartitionBy != null)
-            {
-                foreach (var part in over.PartitionBy)
-                {
-                    if (!CollectFrom(part, false, columns))
-                        return false;
-                }
-            }
-
-            if (over.OrderBy != null)
-            {
-                foreach (var item in over.OrderBy)
-                {
-                    if (!CollectFrom(item.Expr, false, columns))
-                        return false;
-                }
-            }
-
-            return CollectFrom(over.FrameStartOffset, false, columns) && CollectFrom(over.FrameEndOffset, false, columns);
-        }
-
-        private static bool IsResultAlias(string? name, List<ResultColumn> columns)
-        {
-            foreach (var column in columns)
-            {
-                if (column.Alias != null && string.Equals(column.Alias, name, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-
-            return false;
-        }
-
-        private bool TryKey(Expr expr, out string key)
-        {
-            key = "";
-            string name = expr.Kind == ExprKind.Rowid ? "rowid" : expr.Name ?? "";
-            int found = -1;
-            for (int i = 0; i < _select.From.Count; i++)
-            {
-                var item = _select.From[i];
-                if (expr.TableName != null &&
-                    !string.Equals(expr.TableName, item.Alias ?? item.TableName ?? item.FuncName,
-                        StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if (!SourceHasColumn(i, name))
-                    continue;
-                if (found >= 0)
-                    return false;
-                found = i;
-            }
-
-            if (found < 0)
-                return false;
-            key = found + "." + name;
-            return true;
-        }
-
-        private bool SourceHasColumn(int index, string name)
-        {
-            var columns = _sourceColumns[index];
-            if (columns != null)
-            {
-                foreach (var column in columns)
-                {
-                    if (string.Equals(column, name, StringComparison.OrdinalIgnoreCase))
-                        return true;
-                }
-            }
-
-            var item = _select.From[index];
-            bool isRowidName = name.Equals("rowid", StringComparison.OrdinalIgnoreCase) ||
-                               name.Equals("oid", StringComparison.OrdinalIgnoreCase) ||
-                               name.Equals("_rowid_", StringComparison.OrdinalIgnoreCase);
-            return isRowidName && item.TableName != null && item.SubSelect == null &&
-                   _schema.FindTable(item.TableName, item.SchemaName ?? "main") is { IsView: false, WithoutRowid: false };
-        }
-    }
-
-    private sealed class WindowSplitRewriter
-    {
-        private readonly WindowSplitColumnRefs _refs;
-        private readonly Dictionary<Expr, string> _windowNames;
-
-        internal WindowSplitRewriter(WindowSplitColumnRefs refs, Dictionary<Expr, string> windowNames)
-        {
-            _refs = refs;
-            _windowNames = windowNames;
-        }
-
-        internal Expr Rewrite(Expr expr)
-        {
-            if (_windowNames.TryGetValue(expr, out string? windowName))
-                return new Expr { Kind = ExprKind.Column, Name = windowName };
-            if (expr.Kind is ExprKind.Column or ExprKind.Rowid && _refs.TryGetSlot(expr, out int slot))
-                return new Expr { Kind = ExprKind.Column, Name = SplitColumnPrefix + slot, Collation = expr.Collation };
-
-            var copy = (Expr)CloneShallow(expr);
-            if (expr.Args != null)
-            {
-                copy.Args = new List<Expr>(expr.Args.Count);
-                foreach (var arg in expr.Args)
-                    copy.Args.Add(Rewrite(arg));
-            }
-
-            if (expr.LeftExpr != null)
-                copy.LeftExpr = Rewrite(expr.LeftExpr);
-            if (expr.Filter != null)
-                copy.Filter = Rewrite(expr.Filter);
-            if (expr.Over != null)
-                copy.Over = RewriteSpec(expr.Over);
-            return copy;
-        }
-
-        private WindowSpec RewriteSpec(WindowSpec spec)
-        {
-            var copy = new WindowSpec
-            {
-                FrameType = spec.FrameType,
-                FrameStart = spec.FrameStart,
-                FrameEnd = spec.FrameEnd,
-                FrameStartOffset = spec.FrameStartOffset == null ? null : Rewrite(spec.FrameStartOffset),
-                FrameEndOffset = spec.FrameEndOffset == null ? null : Rewrite(spec.FrameEndOffset),
-            };
-            if (spec.PartitionBy != null)
-            {
-                copy.PartitionBy = new List<Expr>(spec.PartitionBy.Count);
-                foreach (var part in spec.PartitionBy)
-                    copy.PartitionBy.Add(Rewrite(part));
-            }
-
-            if (spec.OrderBy != null)
-            {
-                copy.OrderBy = new List<OrderByItem>(spec.OrderBy.Count);
-                foreach (var item in spec.OrderBy)
-                    copy.OrderBy.Add(new OrderByItem { Expr = Rewrite(item.Expr), Desc = item.Desc, NullsLast = item.NullsLast });
-            }
-
-            return copy;
-        }
-
-        private static Expr CloneShallow(Expr expr) => new()
-        {
-            Kind = expr.Kind,
-            Name = expr.Name,
-            TableName = expr.TableName,
-            SchemaName = expr.SchemaName,
-            IntVal = expr.IntVal,
-            FloatVal = expr.FloatVal,
-            StrVal = expr.StrVal,
-            Args = expr.Args,
-            SubSelect = expr.SubSelect,
-            CastType = expr.CastType,
-            Negated = expr.Negated,
-            Distinct = expr.Distinct,
-            Collation = expr.Collation,
-            VarNumber = expr.VarNumber,
-            VarName = expr.VarName,
-            Over = expr.Over,
-            Filter = expr.Filter,
-            RaiseHow = expr.RaiseHow,
-            LeftExpr = expr.LeftExpr,
-            Alias = expr.Alias,
-            DoubleQuoted = expr.DoubleQuoted,
-            ComparisonAffinity = expr.ComparisonAffinity,
-        };
     }
 }
