@@ -242,6 +242,10 @@ All "observed" items were reproduced with the built library.
   autoindexes (no root page) are skipped; `REINDEX collation-name` is a
   no-op. `Clear` counts the removed entries as changes only when its P3 is
   not 0 (SQLite's rule), and REINDEX emits P3 = 0.
+- Generated columns (observed against SQLite): NOT NULL, CHECK and UNIQUE on a generated column are
+  not enforced (`DmlCompiler.Constraints` skips generated columns), a STORED column keeps its old value
+  after UPDATE of the columns it depends on, and `PRAGMA table_info` lists generated columns (SQLite
+  hides them; `table_xinfo` reports `hidden` 2/3).
 - `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).

@@ -545,26 +545,29 @@ internal sealed partial class Parser
             }
         }
 
-        while (IsConstraintKeyword(_tok.Peek()))
+        while (IsConstraintKeyword(_tok.Peek()) || IsGeneratedColumnStart(_tok.Peek()))
         {
             ParseInlineConstraint(col);
         }
 
-        if (_tok.TryConsume(TokenType.Generated))
-        {
-            _tok.TryConsume(TokenType.Always);
-            _tok.Expect(TokenType.As);
-            _tok.Expect(TokenType.LParen);
-            col.GeneratedExpr = ParseExpr();
-            _tok.Expect(TokenType.RParen);
-            col.IsGenerated = true;
-            if (_tok.TryConsume(TokenType.Stored))
-                col.IsStored = true;
-            else
-                _tok.TryConsume(TokenType.Virtual2);
-        }
-
         return col;
+    }
+
+    private static bool IsGeneratedColumnStart(Token t) => t.Type is TokenType.Generated or TokenType.As;
+
+    private void ParseGeneratedColumn(ColumnDef col)
+    {
+        if (_tok.TryConsume(TokenType.Generated))
+            _tok.TryConsume(TokenType.Always);
+        _tok.Expect(TokenType.As);
+        _tok.Expect(TokenType.LParen);
+        col.GeneratedExpr = ParseExpr();
+        _tok.Expect(TokenType.RParen);
+        col.IsGenerated = true;
+        if (_tok.TryConsume(TokenType.Stored))
+            col.IsStored = true;
+        else
+            _tok.TryConsume(TokenType.Virtual2);
     }
 
     private bool IsConstraintKeyword(Token t) =>
@@ -665,6 +668,10 @@ internal sealed partial class Parser
                 if (_tok.Check(TokenType.Deferrable))
                 { _tok.Next(); col.FkDeferrable = false; }
             }
+        }
+        else if (IsGeneratedColumnStart(pk))
+        {
+            ParseGeneratedColumn(col);
         }
         else if (pk.Type == TokenType.Autoincrement)
         {

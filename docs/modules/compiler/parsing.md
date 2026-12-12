@@ -76,6 +76,9 @@ SQL normalization for the plan cache (`QueryPlanCache.Normalize`) lives in
   of the tokens), which `SchemaObjectFactory.CreateTable` re-reads from the
   catalog text so `PRAGMA table_info`/`pragma_table_info` report
   `dflt_value` with the original case (`ColumnInfo.DefaultValue`).
+- A generated column is one more column constraint (`ParseInlineConstraint` -> `ParseGeneratedColumn`):
+  `[GENERATED [ALWAYS]] AS (expr) [VIRTUAL|STORED]`, in any order with the other constraints and
+  after `CONSTRAINT name` (`Sql/GeneratedColumnParseDifferentialTests.cs`).
 - `CREATE TEMP TRIGGER` sets `CreateTriggerStmt.Temp`; `CREATE VIEW temp.v`
   sets `Temp` (other view qualifiers are still dropped). `CREATE TEMP INDEX`
   and `CREATE TEMP VIRTUAL TABLE` are syntax errors, as in SQLite.
@@ -179,8 +182,7 @@ Items marked "observed" were reproduced against the built library.
 - Unsupported grammar (parse error, observed or by code): row values
   `(a,b) = (1,2)`; `VALUES` as a parenthesized expression subquery
   (`ParsePrimary` and `ParseIn` accept `SELECT` and `WITH`); multi-word CAST types
-  (`DOUBLE PRECISION`); `CREATE VIEW v(cols)`; column constraints after
-  `GENERATED ... AS (...)`; the `AS (expr)` generated-column short form;
+  (`DOUBLE PRECISION`); `CREATE VIEW v(cols)`;
   parenthesized joins; multiple upsert clauses;
   aliases on `DELETE`.
 - Top-level `VALUES (1),(2)` returns only the first row
