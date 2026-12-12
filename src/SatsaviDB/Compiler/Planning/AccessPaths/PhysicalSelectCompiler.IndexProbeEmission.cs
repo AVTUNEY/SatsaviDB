@@ -108,8 +108,10 @@ internal static partial class PhysicalSelectCompiler
                 ExprCompiler.CompileWithColumnCache(keyExprs[i], targetReg + i, ctx, columnRegs);
             else
                 ExprCompiler.Compile(keyExprs[i], targetReg + i, ctx);
-            if (probe.KeyAffinities != null && i < probe.KeyAffinities.Count)
-                ExprCompiler.EmitValueAffinity(ctx.Builder, targetReg + i, probe.KeyAffinities[i]);
+            if (probe.KeyAffinities == null || i >= probe.KeyAffinities.Count || !ExprCompiler.ConvertsOperands(probe.KeyAffinities[i]))
+                continue;
+            ExprCompiler.ForgetConvertedColumn(keyExprs[i], targetReg + i, probe.KeyAffinities[i], ctx, columnRegs);
+            ExprCompiler.EmitValueAffinity(ctx.Builder, targetReg + i, probe.KeyAffinities[i]);
         }
     }
 }

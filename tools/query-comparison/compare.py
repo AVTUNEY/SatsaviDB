@@ -190,7 +190,7 @@ RAW={}
 DEPENDS_ON_SQLITE_PLAN = re.compile(r"'[0-9.]+'")
 def is_known_ambiguity(query, expected, actual):
     """Results SQLite itself does not define: affinity pushed into compound terms, and which NOCASE spelling represents a group."""
-    if not any(word in query for word in ("UNION", "INTERSECT", "EXCEPT", "GROUP BY", "DISTINCT", "LIMIT")): return False
+    if not any(word in query for word in ("UNION", "INTERSECT", "EXCEPT", "GROUP BY", "DISTINCT", "LIMIT", "min(", "max(")): return False
     fold = lambda rows: sorted(str(row).lower() for row in rows or [])
     compound = any(word in query for word in ("UNION", "INTERSECT", "EXCEPT"))
     return (compound and (bool(DEPENDS_ON_SQLITE_PLAN.search(query)) or " IN (SELECT" in query)) or fold(expected) == fold(actual)

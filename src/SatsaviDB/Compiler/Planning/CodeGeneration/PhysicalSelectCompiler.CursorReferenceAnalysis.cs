@@ -12,7 +12,8 @@ internal static partial class PhysicalSelectCompiler
         int innerCursor,
         CompileContext ctx)
     {
-        if (ExprRefsCursor(sel.Where, innerCursor, ctx))
+        if (ExprRefsCursor(sel.Where, innerCursor, ctx) || !ExprRefsCursorOnlyAsRowid(sel.Having, innerCursor, ctx) ||
+            sel.OrderBy?.Exists(item => !ExprRefsCursorOnlyAsRowid(item.Expr, innerCursor, ctx)) == true)
             return false;
         if (sel.GroupBy != null)
             foreach (var groupExpr in sel.GroupBy)

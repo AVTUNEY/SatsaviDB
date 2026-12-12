@@ -112,6 +112,18 @@ public sealed class RandomNameResolutionRegressionTests
             "SELECT sum(g) FROM (SELECT f.a AS g FROM (SELECT DISTINCT id, ifnull(a, 1) AS a FROM c) f) h");
 
     [Fact]
+    public void KeyLookups_DoNotChangeTheValuesTheyRead()
+        => Same(
+            "SELECT f.t, typeof(f.t) FROM (SELECT * FROM c) f WHERE EXISTS (SELECT 1 FROM p WHERE p.id = f.t)",
+            "SELECT f.u, typeof(f.u) FROM (SELECT * FROM c) f WHERE EXISTS (SELECT 1 FROM p WHERE p.id = f.u) ORDER BY f.id",
+            "SELECT id FROM c WHERE t IN (SELECT f.t FROM (SELECT * FROM c) f WHERE EXISTS (SELECT 1 FROM p WHERE p.id = f.t))");
+
+    [Fact]
+    public void AggregatesOnlyUsedInHaving_ReadTheirTable()
+        => Same("SELECT c.s FROM d JOIN c ON c.a = d.a GROUP BY c.s HAVING count(c.a) = 1 ORDER BY 1",
+            "SELECT d.j FROM d JOIN c ON c.a = d.a GROUP BY d.j HAVING max(c.id) > 8 ORDER BY 1");
+
+    [Fact]
     public void NamesThatCannotBeResolved_AreReported()
         => Same(
             "SELECT x.* FROM c", "SELECT rowid FROM c, d", "SELECT x.a FROM c x, d x", "SELECT rowid FROM (SELECT a FROM d)",

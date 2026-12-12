@@ -116,6 +116,21 @@ internal static partial class ExprCompiler
         return comparison == Affinity.Text ? inner == Affinity.Text : IsNumericAffinity(inner);
     }
 
+    internal static void ForgetConvertedColumn(
+        Expr expr, int register, Affinity conversion, CompileContext ctx, Dictionary<(int Cursor, int Column), int>? columnRegs)
+    {
+        if (columnRegs == null || expr.Kind != ExprKind.Column)
+            return;
+        var (cursor, column, info) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
+        if (!columnRegs.TryGetValue((cursor, column), out int cached) || cached != register)
+            return;
+        bool keepsValue = info != null && (conversion == Affinity.Integer
+            ? info.IsRowidAlias || (info.ResultAffinity == null && DeclaredTypeAffinity(info.TypeName) == Affinity.Integer)
+            : ColumnComparisonAffinity(info) == conversion);
+        if (!keepsValue)
+            columnRegs.Remove((cursor, column));
+    }
+
     internal static void CompileProbeKey(Expr outerKey, int targetReg, CompileContext ctx, ColumnInfo innerColumn)
     {
         Compile(outerKey, targetReg, ctx);

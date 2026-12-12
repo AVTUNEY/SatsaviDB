@@ -116,6 +116,7 @@ internal static partial class PhysicalSelectCompiler
             frame.Kind[i] = InnerJoinLoopKind.RowidProbe;
             int rowidReg = ctx.AllocTemp();
             CompileWithOptionalCache(inputs.RowidProbeExpr[i]!, rowidReg, ctx, regs);
+            ExprCompiler.ForgetConvertedColumn(inputs.RowidProbeExpr[i]!, rowidReg, Affinity.Integer, ctx, regs);
             b.AddOp2(Opcode.MustBeInt, rowidReg, endLabel);
             int notExistsOp = b.AddOp3(Opcode.NotExists, cursor, endLabel, rowidReg);
             b.Vdbe.AOp[notExistsOp].P5 = !isOuter && inputs.RowidProbeExistsOnly != null && inputs.RowidProbeExistsOnly(i)
