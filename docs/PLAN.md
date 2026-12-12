@@ -9,7 +9,7 @@ done, deferred (needs approval).
 | Check | State |
 |---|---|
 | `dotnet build SatsaviDB.slnx -c Release` | 0 errors; test project warning-free after W2.4 |
-| Full test suite | 1,695 / 1,699 at `9b42b06`; 2,658 on `integration/plan-wave1` (all wave 1 + wave 2 storage and SQL surface; one load-sensitive test, W5.38) |
+| Full test suite | 1,695 / 1,699 at `9b42b06`; 2,684 / 2,684 on `integration/plan-wave1` (all wave 1 + wave 2 storage, SQL surface, coordination) |
 | CI (`production-gates`) | Disabled on GitHub (`disabled_manually`); last run 2026-07-18. PRs #10–#21 merged without CI |
 | CI (`powerloss-qualification`) | Active, manual dispatch |
 | License | None. Package publication blocked |
@@ -20,7 +20,7 @@ done, deferred (needs approval).
 | ID | Item | Status | Acceptance |
 |---|---|---|---|
 | W0.1 | Duplicate `CREATE TABLE`/`CREATE VIEW`/`CREATE INDEX` and cross-kind name collisions were accepted and wrote a second catalog row, making the database unopenable. Fixed: SQLite-equivalent name checks in `DdlCompiler`; commands now recompile after their own connection's DDL (`PlanGeneration`), so a re-executed CREATE cannot bypass the check | done (`fix/data-integrity`) | Second CREATE fails with SQLite's error; file reopens; regression + differential test |
-| W0.7 | `TEMP`/`TEMPORARY` is parsed but ignored: temp tables are written to the main file catalog and persist; a temp table shadowing a main table made the file unopenable (now rejected with "table t already exists" by W0.1; SQLite allows it) | partial: TEMP rejected explicitly, not implemented | Temp schema implemented or TEMP rejected explicitly; reopen + differential tests |
+| W0.7 | `TEMP`/`TEMPORARY` is parsed but ignored: temp tables are written to the main file catalog and persist; a temp table shadowing a main table made the file unopenable (now rejected with "table t already exists" by W0.1; SQLite allows it) | blocked: TEMP rejected; design and ATTACH blockers in ADR-0017 (W5.40) | Temp schema implemented or TEMP rejected explicitly; reopen + differential tests |
 | W0.8 | Failed DDL leaves schema changes behind: `CREATE TABLE s(a FOO) STRICT` throws after `AddTable`; later `SELECT * FROM s` returns `satsavi_master` rows (`docs/modules/compiler/statements.md`) | done (wave 1) | Failed DDL leaves schema and catalog unchanged; test |
 | W0.2 | Schema objects lost on reopen: triggers never persisted (`TriggerCompiler.Compile` emits only `Halt`); ALTER TABLE updates only in-memory schema; views saved but `LoadSchema` reads only `table`/`index` rows; FTS tables memory-only (`docs/modules/compiler/schema.md`) | done (wave 1, ADR-0005) | Reopen tests for every DDL kind; `integrity_check` ok |
 | W0.3 | Partial and expression indexes return wrong rows: index access paths ignore `WhereExpr` (`LogicalPhysicalPlanBuilder.TryBuildIndexAccessPath`, `TryBuildOrderingIndexScan`, `TryBuildGroupingOrderedAccessPath`); `CompileCreateIndex` stores column 0 for expression columns | done (wave 1) | Differential tests for partial/expression indexes under WHERE, ORDER BY, GROUP BY |
@@ -129,20 +129,23 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.23 | FTS column reads shifted by one (`SELECT title` returns body); `DEFAULT -3` does not parse in DDL | front-end review | done (wave 2; FTS hidden match column was exposed, not shifted) |
 | W5.24 | View SQL and run-time re-prepared subqueries are not name-checked at prepare | front-end review | not started |
 | W5.25 | DML (verified on `main` too): `INSERT INTO nosuch …` succeeds silently; NULL into an INTEGER PRIMARY KEY fails UNIQUE instead of allocating a rowid; `'abc'` accepted into an INTEGER PRIMARY KEY; `INSERT … SELECT` overwrites an existing key; constraint failures report `Error` not `Constraint`; parameters in a CTE of `INSERT … SELECT` bind NULL | public API review | in progress (wave 2 DML) |
-| W5.26 | Concurrent `Open` can fail "Cannot validate database: Busy" | public API review | not started |
-| W5.27 | Now unused: `BindLiteralValue`, `SqlNormalizer.ComputeSqlHash`, some `SatsaviLimits` constants | public API review | not started |
+| W5.26 | Concurrent `Open` can fail "Cannot validate database: Busy" | public API review | done (wave 2; .NET implicit Unix file lock, empty-file init deadlock, mid-load schema reload) |
+| W5.27 | Now unused: `BindLiteralValue`, `SqlNormalizer.ComputeSqlHash`, some `SatsaviLimits` constants | public API review | done (wave 2; 15 unused public `SatsaviLimits` constants kept — public API) |
 | W5.28 | Planner review: LEFT JOIN followed by another join returns wrong rows; DISTINCT/GROUP BY treat 12 and 12.0 as different; `count(*)` over a DISTINCT/grouped subquery ignores the inner DISTINCT/GROUP BY; `*` over an aliased subquery shows base-table columns; `EXISTS (SELECT 1 FROM t WHERE t.id > 5)` binds `t.id` to the outer table; `t.*` compiles to NULL outside RIGHT JOIN queries; subqueries cannot see outer CTEs | planner review | not started |
 | W5.29 | Arithmetic: integer `+` wraps on overflow instead of becoming REAL; window SUM over only NULLs returns 0 (SQLite: NULL) | planner review | not started |
 | W5.30 | Any REINDEX makes the next `PRAGMA integrity_check` fail ("Cannot materialize persistent index") | planner review | not started |
 | W5.31 | Collation: RTRIM, IN and DISTINCT ignore collation; a UNIQUE index on a NOCASE column enforces case-sensitive uniqueness | planner review | not started |
 | W5.32 | Performance check: parameterized ranges (`amount >= ?2 AND amount < ?3`) no longer use the `IndexCountRange` count path; re-run `ScaleQualification` | planner review | not started |
-| W5.33 | Multi-statement scripts (`TryExecuteScriptNonQuery`) skip the snapshot refresh, so a read-only script can use a stale schema | storage wave 2 | not started |
+| W5.33 | Multi-statement scripts (`TryExecuteScriptNonQuery`) skip the snapshot refresh, so a read-only script can use a stale schema | storage wave 2 | done (wave 2) |
 | W5.34 | Rollback mode re-reads every page on each read lock; keep the cache when the change counter is unchanged (measure first) | storage wave 2 | not started |
 | W5.35 | Data integrity: `UPDATE` on an FTS table opens root page 1 and overwrites a `satsavi_master` row; FTS INSERT ignores an explicit rowid; INSERT with the wrong number of values is accepted | SQL surface wave 2 | in progress (wave 2 DML) |
 | W5.36 | Arithmetic/CAST: text operands treated as 0 (`1 + '1'` = 1); `MIN / -1` throws; `CAST(2.5 AS INTEGER)` stays 2.5; `CAST(x AS NUMERIC)` gives REAL; `CAST('abc' AS INTEGER)` stays text; `sum(x) OVER ()` = 0; `typeof(sum(x))` NULL | SQL surface wave 2 | in progress (wave 2 planner) |
 | W5.37 | `like()`/`glob()` as functions do not parse; `likelihood` constant unchecked; `json_extract` accepts bad paths; `json_array_length(number)` NULL (SQLite 0); date functions reject Julian days below 1,000,000; sum/total/avg use naive (not compensated) summation | SQL surface wave 2 | not started |
 | W5.38 | Test robustness: `GroupCommitCoordinatorTests.FileBackedConcurrentCommitsUseFewerDurabilityBarriersThanCommits` fails under heavy host load (passes 8/8 alone); make the assertion independent of scheduler timing | coordinator | not started |
 | W5.39 | Test dependency drift: REAL formatting is pinned to SQLite 3.50.4 (Microsoft.Data.Sqlite); the `sqlite3` 3.54 CLI prints 17 digits. Tests will change if the package is upgraded | SQL surface wave 2 | note |
+| W5.40 | ATTACH is unsafe: data written to an attached database is never committed (lost on close; no cross-file atomic commit); attached databases lose indexes and triggers; index/trigger names are shared across schemas; `DROP TABLE aux.x` removes `main.x` from memory; unqualified names do not search attached databases; `ATTACH ':memory:'` creates `database.satsavi` in the working directory; `PRAGMA database_list` shows only main. Blocks TEMP (W0.7). Qualified `aux.x` no longer resolves to `main.x` (fixed) | coordination wave 2 | not started |
+| W5.41 | `sum(b)`/`count(b)` ignore an `ALTER TABLE ADD COLUMN … DEFAULT` value (W5.21 TableAgg item) | coordination wave 2 | in progress (wave 2 planner) |
+| W5.42 | Load-sensitive tests: `BackgroundWalCheckpoint_MultipleWritersShareSchedulerAndPreserveCommits` ("commit failed: Busy" twice under load, 20+ clean reruns), an allocation-limit test and a multi-process test (with W5.38) | coordination wave 2 | not started |
 | W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | in progress (wave 2 DML) |
 | W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | in progress (wave 2 DML) |
 | W5.7 | A subquery that fails at run time returns partial results without an error | schema review | in progress (wave 2 DML) |
@@ -150,12 +153,12 @@ touching sync, locking or visibility needs an ADR and approval (`CLAUDE.md`).
 | W5.9 | FK actions (CASCADE, SET NULL, SET DEFAULT, RESTRICT) not enforced; FKs default ON (SQLite: OFF); `PRAGMA foreign_key_list` reports `NOACTION` | schema, tooling | in progress (wave 2 DML) |
 | W5.10 | `quote(2.0)` returns `2`; `sum()` overflow returns REAL (SQLite: "integer overflow"); `abs(-9223372036854775808)` returns max (SQLite: error); `substr()` with no args throws `IndexOutOfRangeException` | tooling, execution | done (wave 2; sweep also fixed printf, math, string functions, CAST(NULL AS TEXT)) |
 | W5.11 | Stored schema SQL keeps a trailing `;` and `IF NOT EXISTS` (verify after W0.2) | tooling | done (wave 2) |
-| W5.12 | A reader whose WAL snapshot is re-taken (W1c.2) runs a statement compiled against the schema it saw before | storage review | not started |
+| W5.12 | A reader whose WAL snapshot is re-taken (W1c.2) runs a statement compiled against the schema it saw before | storage review | done (wave 2) |
 | W5.13 | `ExecuteOpenDuplicate` shares one B-tree cursor between two slots; cached scalar-subquery value aliases the nested result row; trigger writes do not invalidate cursor caches | execution review | not started |
 | W5.14 | RENAME COLUMN rewrites view/trigger SQL with token heuristics, not name resolution | schema review | not started |
 | W5.15 | Strict benchmark gate: 8 concurrent writers allocate 1,371 B/commit vs 1,350 limit (macOS arm64; noisy host) — confirm on a quiet machine before deciding | tooling | not started |
-| W5.16 | Cleanup: drop `InternalsVisibleTo("SatsaviDB.Desktop")`; `SatsaviConnection.DataChangeVersion` no longer read | tooling, execution | not started |
-| W5.17 | Owner decision: bump the schema format so older builds refuse files with trigger/FTS catalog rows (ADR-0005) | schema review | needs decision |
+| W5.16 | Cleanup: drop `InternalsVisibleTo("SatsaviDB.Desktop")`; `SatsaviConnection.DataChangeVersion` no longer read | tooling, execution | done (wave 2) |
+| W5.17 | Owner decision: bump the schema format so older builds refuse files with trigger/FTS catalog rows (ADR-0005) | schema review | done (wave 2, ADR-0016: schema format 5 when trigger/virtual-table rows exist) |
 
 Behavior changes to note in release notes: leaving WAL needs sole access (ADR-0003); TEMP is rejected;
 after an exception the next `Step` restarts the statement from the beginning (ADR-0009).
