@@ -18,7 +18,6 @@ internal static partial class PhysicalSelectCompiler
 
         ResolveOrderByAliases(sel.OrderBy, resultExprs);
         ResolveGroupByOrdinals(sel.GroupBy, resultExprs);
-        ResolveWindowNames(sel, resultExprs);
 
         bool isAgg = sel.GroupBy != null && sel.GroupBy.Count > 0;
         bool hasWindowFuncs = false;
@@ -40,20 +39,5 @@ internal static partial class PhysicalSelectCompiler
             IsAggregate = isAgg,
             HasWindowFunctions = hasWindowFuncs
         };
-    }
-
-    private static void ResolveWindowNames(Select sel, List<ResultColumn> resultExprs)
-    {
-        if (sel.WindowDefs == null || sel.WindowDefs.Count == 0)
-            return;
-
-        var namedWindows = WindowDictionaryPool.Rent();
-        foreach (var (wname, wspec) in sel.WindowDefs)
-            namedWindows[wname] = wspec;
-
-        foreach (var re in resultExprs)
-            ResolveWindowNames(re.Expression, namedWindows);
-
-        WindowDictionaryPool.Return(namedWindows);
     }
 }

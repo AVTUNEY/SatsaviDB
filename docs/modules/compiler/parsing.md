@@ -7,7 +7,7 @@ views, subqueries, compound branches, trigger bodies and expression keys.
 
 **Folder / namespace.** `src/SatsaviDB/Compiler/Parsing/` (`Tokenizer.cs`,
 `Token.cs`, `Parser.cs`, `Parser.Select.cs`, `Parser.Expressions.cs`,
-`Parser.Dml.cs`, `Parser.Ddl.cs`, `Parser.Meta.cs`) and
+`Parser.RowValues.cs`, `Parser.Dml.cs`, `Parser.Ddl.cs`, `Parser.Meta.cs`) and
 `src/SatsaviDB/Compiler/Ast/`. Namespace `SatsaviDB.Compiler`.
 The plan cache (`Infrastructure/Caching/QueryPlanCache.cs`) keys on the SQL as
 written; nothing rewrites the text before parsing.
@@ -31,9 +31,29 @@ written; nothing rewrites the text before parsing.
   `ExprKind.Unary` node named `+` (serialized `+x`), because `+x` has no
   affinity and is not a plain column (SQLite's way to turn off affinity and
   index use).
-- BETWEEN bounds follow SQLite precedence (`ParseBetween`): the low bound
-  takes anything tighter than AND; the high bound takes arithmetic, bit and
-  `<`/`<=`/`>`/`>=` operators but not `=`/`!=`/IS/IN/LIKE.
+- Precedence is SQLite's (see Flow). BETWEEN bounds (`ParseBetween`): the low
+  bound takes anything tighter than AND; the high bound takes arithmetic, bit
+  and `<`/`<=`/`>`/`>=` operators but not `=`/`!=`/IS/IN/LIKE.
+- The lexer never returns an invalid token: unterminated strings, quoted
+  identifiers and blob literals, `12abc`, `^`, `!`, a lone `@` and other unknown
+  characters throw `unrecognized token: "..."` (`Tokenizer.Unrecognized`).
+  Catalog text is read by the same lexer.
+- Row values exist only while parsing (`ExprKind.Row`, `Parser.RowValues.cs`).
+  Comparisons, BETWEEN, `CASE row WHEN row` and `IN` over rows are rewritten to
+  AND/OR of field comparisons; `row IN (SELECT ...)` and `row = (SELECT ...)`
+  read the subquery through a CTE named `__row`. Duplicated operands are deep
+  copies (`AstCloner`). Any other use is `row value misused` (`RequireScalar`).
+- `VALUES (..), (..)` becomes `SELECT * FROM (VALUES ...)`; a single row becomes
+  a SELECT with result names `column1..N` (`SelectFromValues`). As in SQLite a
+  VALUES term takes no ORDER BY or LIMIT. INSERT keeps its own row list unless a
+  compound operator follows.
+- `x NULLS LAST` (ascending) and `x DESC NULLS FIRST` in a plain SELECT, UPDATE
+  or DELETE are rewritten to an extra `x IS NULL` term (`NullsOrdering`,
+  select.md). Compound and window ORDER BY keep the flag on `OrderByItem`
+  (`ReversesNulls`); NULLS placements that match the default are dropped.
+- `WindowSpec.IsReference` separates `OVER w` from `OVER (w ...)`, and
+  `HasExplicitFrame` records a written frame; `WindowSpecResolver` (binding.md)
+  needs both.
 - `LIMIT a, b` means OFFSET a LIMIT b (`ParseLimitAndOffset`, SELECT, UPDATE,
   DELETE). `END [TRANSACTION]` is COMMIT.
 
@@ -106,10 +126,12 @@ written; nothing rewrites the text before parsing.
 ## Flow
 
 `Parser.ParseStatement` dispatches on the first token. Expressions use
-`ParseBinaryExpr(minPrec)` with the table in `GetBinaryOp` (OR 1, AND 2,
-NOT 3, IN/LIKE/GLOB/REGEXP/MATCH/BETWEEN/IS/ISNULL/NOTNULL 4, comparisons 5,
-`& | ^` 6, `<< >>` 7, `+ -` 8, `* / %` 9, `||` 10, `-> ->>` 11), then
-`ParseUnary`, `ParsePostfix` (ISNULL, NOTNULL, COLLATE), `ParsePrimary`.
+`ParseBinaryExpr(minPrec)` with SQLite's table in `GetBinaryOp` (OR 1, AND 2,
+NOT 3, `=`/`!=`/IS/IN/LIKE/GLOB/REGEXP/MATCH/BETWEEN/ISNULL/NOTNULL 4,
+`<`/`<=`/`>`/`>=` 5, `& | << >>` 6, `+ -` 7, `* / %` 8, `|| -> ->>` 9), then
+`ParseUnary`, `ParsePostfix` (COLLATE), `ParsePrimary`. Prefix `NOT` takes a whole
+level-3 expression (`NOT a = 1` is `NOT (a = 1)`); postfix `NOT` starts `NOT NULL`,
+`NOT IN`, `NOT BETWEEN`, `NOT LIKE/GLOB/REGEXP` (`ParseNegatedPredicate`).
 
 String interning: `Tokenizer.ReadIdentifierOrKeyword` calls
 `StringInterningPool.Intern` on identifiers and keywords only (not literals).
@@ -131,8 +153,8 @@ same tree (pinned by `tests/SatsaviDB.Tests/Compiler/StatementSerializerRoundTri
 which compares trees field by field over a corpus). It keeps CAST types,
 NOT on LIKE/GLOB/REGEXP/BETWEEN/IN/EXISTS, DISTINCT/FILTER/OVER on calls,
 COLLATE, ESCAPE, CTEs (`WITH` ahead of the statement or compound), WINDOW
-definitions, every join keyword, VALUES and table-function FROM items,
-NULLS LAST, LIMIT/OFFSET/WITH TIES, INSERT sources (VALUES, SELECT,
+definitions (frames with EXCLUDE, named windows), every join keyword, VALUES and table-function FROM items,
+NULLS FIRST/LAST, LIMIT/OFFSET/WITH TIES, INSERT sources (VALUES, SELECT,
 DEFAULT VALUES), upsert and RETURNING, UPDATE FROM/ORDER BY/LIMIT.
 Identifiers are quoted only when they are not plain identifiers or are
 keywords (`QuoteIdentifier`); reals always carry a `.` or exponent;
@@ -155,7 +177,8 @@ compound's CTEs to a single branch.
 `ParserRecordCodecTests.cs`, `CompilerPipelineBoundaryTests.cs`
 (parse-error translation), `CompilerConsistencyTests.cs`;
 `tests/SatsaviDB.Tests/Sql/ResourceLimitTests.cs` (limits),
-`FeatureProbeTests.cs`, `CoreGapProbeTests.cs`.
+`FeatureProbeTests.cs`, `CoreGapProbeTests.cs`, `LexicalAndOperatorDifferentialTests.cs`,
+`ValuesClauseDifferentialTests.cs`, `RowValueDifferentialTests.cs`.
 
 ## How to change it
 
@@ -176,39 +199,31 @@ compound's CTEs to a single branch.
 Items marked "observed" were reproduced against the built library.
 
 - `StatementSerializer` cannot express what the parser drops (see the
-  items below: window `EXCLUDE`, INSERT alias, CAST type arguments,
-  explicit `NULLS FIRST`).
-- `x NOT NULL` (two words): `ParseBinaryExpr` consumes NOT, then breaks
-  without restoring it; the result is `x` (observed `SELECT 1 NOT NULL`
-  returns 1).
+  items below: INSERT alias, CAST type arguments).
+- Files written before the precedence fix keep the entries of partial and
+  expression indexes whose text relied on the old reading (`WHERE NOT a = 1`,
+  `a & 1 << 2`, any `<<`/`>>`); `REINDEX` rebuilds them. `PRAGMA integrity_check`
+  does not detect the difference.
 - `VACUUM INTO 'f'` parses (`ParseVacuum`) but `SqlStatementCompiler`
   rejects it with "VACUUM INTO is not supported".
 - `INDEXED BY name` / `NOT INDEXED` after a FROM table are accepted and
   ignored (`SkipIndexHint`); the index name is not checked.
 - `MATCH name` after REFERENCES is not accepted.
 - `TryConflictClause` consumes `ON` even when no `CONFLICT` follows.
-- Unsupported grammar (parse error, observed or by code): row values
-  `(a,b) = (1,2)`; `VALUES` as a parenthesized expression subquery
-  (`ParsePrimary` and `ParseIn` accept `SELECT` and `WITH`); multi-word CAST types
+- Unsupported grammar (parse error, observed or by code): row values in
+  `UPDATE ... SET (a, b) = ...`; `x IN table`; multi-word CAST types
   (`DOUBLE PRECISION`); `CREATE VIEW v(cols)`;
   parenthesized joins; multiple upsert clauses;
   aliases on `DELETE`.
-- Top-level `VALUES (1),(2)` returns only the first row
-  (`ParseSimpleSelect` reads one row; observed).
+- `row IN (SELECT ...)` runs the subquery once per outer row (no set or index).
 - A compound's CTEs attach to the rightmost `Select` (`ParseSelect` and
   `ParseWithPrefixed`); consumers must read them from there.
-- Window `EXCLUDE ...` is skipped token by token and ignored
-  (`ParseWindowSpecBody`). The `WINDOW` clause is accepted after HAVING
-  (SQLite's position) and, for compatibility, after LIMIT.
+- The `WINDOW` clause is accepted after HAVING (SQLite's position) and, for
+  compatibility, after LIMIT.
 - Silently dropped: `INSERT INTO t AS alias` alias; schema qualifier in
   `CREATE VIEW`; `CREATE UNIQUE TABLE` accepts and ignores UNIQUE.
-- Lexer leniency: unterminated string literals and quoted identifiers are
-  accepted to end of input (observed `SELECT 'abc` returns `abc`);
-  `x'zz'` is accepted (decoded later as zero bytes); `^` is an operator
-  that evaluates to NULL (observed). The BOM check compares three `char`s
+- Lexer leniency: `x'zz'` and `x'123'` are accepted (decoded later, invalid
+  digits as zero; SQLite: unrecognized token). The BOM check compares three `char`s
   `\xEF\xBB\xBF`, which never matches a decoded `U+FEFF`; Unverified: a
   leading U+FEFF is then lexed as an identifier start (`IsIdStart` accepts
   any char > 0x7F).
-- Operator precedence differs from SQLite: `=` and `<` share level 5
-  (SQLite binds `<,<=,>,>=` tighter), `&`/`|` and `<<`/`>>` are on different
-  levels, and `IS`/`IN`/`LIKE` sit below comparisons.

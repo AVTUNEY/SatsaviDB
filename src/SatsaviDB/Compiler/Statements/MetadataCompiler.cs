@@ -205,6 +205,17 @@ internal static class MetadataCompiler
         {
             for (int i = 0; i < expanded.Count; i++)
                 ti.Columns.Add(new ColumnInfo { Name = expanded[i], Index = i, ResultAffinity = ResultColumnAffinity(subSel, i, schema) });
+            ApplyResultCollations(ti, subSel, schema!, visibleCtes);
+            return ti;
+        }
+
+        if (columnNames is { Count: > 0 } && HasStarColumn(branch))
+        {
+            List<string> declared = DerivedTableColumns.UniqueNames(columnNames);
+            for (int idx = 0; idx < declared.Count; idx++)
+                ti.Columns.Add(new ColumnInfo { Name = declared[idx], Index = idx });
+            if (schema != null)
+                ApplyResultCollations(ti, subSel, schema, visibleCtes);
             return ti;
         }
 
@@ -221,13 +232,27 @@ internal static class MetadataCompiler
         names = DerivedTableColumns.UniqueNames(names);
         for (int idx = 0; idx < names.Count; idx++)
             ti.Columns.Add(new ColumnInfo { Name = names[idx], Index = idx, ResultAffinity = ResultColumnAffinity(subSel, idx, schema) });
+        if (schema != null)
+            ApplyResultCollations(ti, subSel, schema, visibleCtes);
         return ti;
     }
 
-    internal static void ApplyResultAffinities(TableInfo table, Select body, DatabaseSchema schema)
+    private static bool HasStarColumn(Select select)
+        => select.Columns.Exists(static column => column.IsStar || column.Expression?.Kind == ExprKind.Star);
+
+    internal static void ApplyResultTypes(
+        TableInfo table, Select body, DatabaseSchema schema, IReadOnlyList<CteDefinition>? visibleCtes)
     {
         for (int i = 0; i < table.Columns.Count; i++)
             table.Columns[i].ResultAffinity = ResultColumnAffinity(body, i, schema);
+        ApplyResultCollations(table, body, schema, visibleCtes);
+    }
+
+    private static void ApplyResultCollations(
+        TableInfo table, Select body, DatabaseSchema schema, IReadOnlyList<CteDefinition>? visibleCtes)
+    {
+        for (int i = 0; i < table.Columns.Count; i++)
+            table.Columns[i].Collation = ResultCollations.ColumnCollation(body, i, schema, visibleCtes);
     }
 
     internal static Affinity ResultColumnAffinity(Select subSel, int column, DatabaseSchema? schema)

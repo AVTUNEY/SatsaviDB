@@ -32,7 +32,7 @@ internal sealed class SorterSpillState : IDisposable
     internal void AddRun(Mem[] rows, int[] sortedIndices, int rowCount)
     {
         ThrowIfDisposed();
-        var run = new SpillRun(CreateTemporaryStream(randomAccess: false), rowCount, _stride);
+        var run = new SpillRun(CreateTemporaryStream(randomAccess: false), rowCount, _stride, _runs.Count);
         try
         {
             for (int i = 0; i < rowCount; i++)
@@ -302,13 +302,15 @@ internal sealed class SorterSpillState : IDisposable
         private readonly Mem[] _currentRow;
         private int _remaining;
 
-        internal SpillRun(FileStream stream, int rowCount, int stride)
+        internal SpillRun(FileStream stream, int rowCount, int stride, int ordinal)
         {
+            Ordinal = ordinal;
             Stream = stream;
             _remaining = rowCount;
             _currentRow = new Mem[stride];
         }
 
+        internal int Ordinal { get; }
         internal FileStream Stream { get; }
         internal Span<Mem> CurrentRow => _currentRow;
 
@@ -340,7 +342,8 @@ internal sealed class SorterSpillState : IDisposable
             if (ReferenceEquals(left, right)) return 0;
             if (left == null) return -1;
             if (right == null) return 1;
-            return _owner.CompareRows(left.CurrentRow, right.CurrentRow);
+            int order = _owner.CompareRows(left.CurrentRow, right.CurrentRow);
+            return order != 0 ? order : left.Ordinal.CompareTo(right.Ordinal);
         }
     }
 }

@@ -245,23 +245,23 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.BitAnd:
-                    aMem[op.P3].SetInt64(IntVal(aMem[op.P1]) & IntVal(aMem[op.P2]));
+                    BitwiseOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], Opcode.BitAnd);
                     break;
 
                 case Opcode.BitOr:
-                    aMem[op.P3].SetInt64(IntVal(aMem[op.P1]) | IntVal(aMem[op.P2]));
+                    BitwiseOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], Opcode.BitOr);
                     break;
 
                 case Opcode.BitNot:
-                    aMem[op.P2].SetInt64(~IntVal(aMem[op.P1]));
+                    BitNotOp(aMem[op.P1], ref aMem[op.P2]);
                     break;
 
                 case Opcode.ShiftLeft:
-                    aMem[op.P3].SetInt64(IntVal(aMem[op.P2]) << (int)(IntVal(aMem[op.P1]) & 63));
+                    BitwiseOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], Opcode.ShiftLeft);
                     break;
 
                 case Opcode.ShiftRight:
-                    aMem[op.P3].SetInt64(IntVal(aMem[op.P2]) >> (int)(IntVal(aMem[op.P1]) & 63));
+                    BitwiseOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], Opcode.ShiftRight);
                     break;
 
                 case Opcode.And:
@@ -445,9 +445,8 @@ internal sealed partial class VdbeExecutor
                         {
                             var seekOp = aOp[nextPc];
                             var cur = _v.Cursor(seekOp.P1);
-                            if (cur?.PBtCursor != null)
+                            if (cur?.PBtCursor != null && TryRowidKey(in _v.AVar[varNo], out long rid))
                             {
-                                long rid = IntVal(_v.AVar[varNo]);
                                 var rc2 = cur.PBtCursor.TableMoveto(rid, 0, out int pRes);
                                 bool exists = rc2 == ResultCode.OK && pRes == 0;
                                 InvalidateCursorRowCache(cur);
@@ -1064,6 +1063,26 @@ internal sealed partial class VdbeExecutor
                         }
                         break;
                     }
+
+                case Opcode.WindowRow:
+                    ExecuteWindowRow(in op, (WindowRowSpec)op.P4.P!, aMem);
+                    break;
+
+                case Opcode.WindowFrame:
+                    ExecuteWindowFrame(in op, (WindowFrameSpec)op.P4.P!, aMem);
+                    break;
+
+                case Opcode.WindowFrameOffset:
+                    ExecuteWindowFrameOffset(in op, aMem);
+                    break;
+
+                case Opcode.WindowAggregate:
+                    ExecuteWindowAggregate(in op, (WindowAggregateSpec)op.P4.P!, aMem);
+                    break;
+
+                case Opcode.WindowValue:
+                    ExecuteWindowValue(in op, (WindowValueSpec)op.P4.P!, aMem);
+                    break;
 
                 case Opcode.MovingSumRowsResult:
                     {

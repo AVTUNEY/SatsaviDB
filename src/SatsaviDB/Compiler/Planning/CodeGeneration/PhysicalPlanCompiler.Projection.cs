@@ -194,6 +194,7 @@ internal static partial class PhysicalPlanCompiler
         {
             Expr = expression,
             Desc = item.Desc,
+            NullsFirst = item.NullsFirst,
             NullsLast = item.NullsLast,
         };
 

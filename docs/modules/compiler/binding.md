@@ -41,10 +41,17 @@ rewrite references; code generation still resolves them its own way.
   (column list, VALUES, SELECT source, upsert, RETURNING), UPDATE, DELETE,
   CREATE TABLE ... AS SELECT and EXPLAIN. CREATE VIEW is not checked
   (SQLite checks a view when it is used).
+- Window clauses are expanded per SELECT by `WindowSpecResolver`: `OVER w` copies
+  the definition, `OVER (w ...)` and `WINDOW b AS (a ...)` inherit PARTITION BY and
+  ORDER BY and may add ORDER BY and a frame. Unknown names, overridden clauses and
+  a RANGE offset without exactly one ORDER BY term fail with SQLite's messages.
+  `Select.WindowDefs` is `null` afterwards.
 - Scopes chain outward for correlated references. Unqualified names count
   matches over the sources of one scope; more than one is ambiguous. Result
   aliases are visible in WHERE, GROUP BY, HAVING and ORDER BY after columns;
-  a bare ORDER BY identifier equal to an alias is accepted first.
+  a bare ORDER BY identifier equal to an alias is accepted first. Any other
+  alias reference is replaced by a copy of the aliased expression
+  (`NameResolver.ReplaceAlias`), as SQLite does.
 - Sources with unknown column lists are "open" and accept any name: views,
   FTS5/R-tree/fts5vocab tables, table-valued functions, VALUES, missing
   tables (code generation reports those), and subqueries/CTEs whose output

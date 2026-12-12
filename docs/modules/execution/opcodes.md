@@ -10,7 +10,7 @@ Conventions follow SQLite loosely: `P2` is usually a jump target or destination 
 `If` never jumps on NULL. `IfNot` jumps on NULL unless `P3 != 0`: WHERE/ON/HAVING code passes `P3 = 0` so UNKNOWN rejects the row; CHECK, partial-index and DDL callers pass `P3 = 1` so NULL falls through.
 
 ## Catalog
-- `Opcode` is a plain `int` enum with numeric ranges per family. `OpcodeCatalog.Classify` maps value ranges to `OpcodeFamily`: `<20` ControlFlow, `<70` Register, `<90` Comparison, `<120` Cursor, `<170` RowAndIndex, `<200` TransactionAndSchema, `<230` SetAndProgram, `<280` AggregateAndFunction, `<340` Extension, else Analytical. Highest value is 379.
+- `Opcode` is a plain `int` enum with numeric ranges per family. `OpcodeCatalog.Classify` maps value ranges to `OpcodeFamily`: `<20` ControlFlow, `<70` Register, `<90` Comparison, `<120` Cursor, `<170` RowAndIndex, `<200` TransactionAndSchema, `<230` SetAndProgram, `<280` AggregateAndFunction, `<340` Extension, else Analytical. Highest value is 385.
 - Aliases exist: `Int = Integer = 20`, `NotUsed = Noop = 0`. `OpcodeCatalog.Build` uses `Enum.GetValues<Opcode>().Distinct()`.
 - `OpcodeTraits.DeclaresCursor`: `OpenRead`, `OpenWrite`, `OpenDup`, `OpenAutoindex`, `OpenEphemeral`, `OpenPseudo`, `ReopenIdx`, `SorterOpen`, `OpenIndex`.
 - `OpcodeTraits.Unsupported`: `FkCheck2`, `FtsInsert`, `FtsDelete`, `RTreeInsert`, `RTreeDelete`, `RTreeScan`. Programs containing them fail validation.

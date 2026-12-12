@@ -13,8 +13,12 @@ internal enum WindowFrameBound
     UnboundedFollowing,
 }
 
+internal enum WindowFrameExclusion { None, NoOthers, CurrentRow, Group, Ties }
+
 internal class WindowSpec
 {
+    public bool IsReference;
+    public bool HasExplicitFrame;
     public string? WindowName;
     public List<Expr>? PartitionBy;
     public List<OrderByItem>? OrderBy;
@@ -23,6 +27,9 @@ internal class WindowSpec
     public Expr? FrameStartOffset;
     public WindowFrameBound FrameEnd = WindowFrameBound.CurrentRow;
     public Expr? FrameEndOffset;
+    public WindowFrameExclusion Exclusion;
+
+    internal WindowSpec ShallowCopy() => (WindowSpec)MemberwiseClone();
 }
 
 internal class ResultColumn
@@ -32,6 +39,8 @@ internal class ResultColumn
     public bool IsStar;
     public string? TableStar;
     public string? SourceName;
+
+    internal ResultColumn ShallowCopy() => (ResultColumn)MemberwiseClone();
 }
 
 internal class FromItem
@@ -47,6 +56,8 @@ internal class FromItem
     public List<string>? JoinUsing;
     public string? FuncName;
     public List<Expr>? FuncArgs;
+
+    internal FromItem ShallowCopy() => (FromItem)MemberwiseClone();
 }
 
 [System.Flags]
@@ -66,7 +77,12 @@ internal class OrderByItem
 {
     public Expr Expr = null!;
     public bool Desc;
+    public bool NullsFirst;
     public bool NullsLast;
+
+    public bool ReversesNulls => Desc ? NullsFirst : NullsLast;
+
+    internal OrderByItem ShallowCopy() => (OrderByItem)MemberwiseClone();
 }
 
 internal class Select : Statement
@@ -87,6 +103,8 @@ internal class Select : Statement
     public Select? Prior;
     public List<CteDefinition>? Ctes;
     public List<(string Name, WindowSpec Spec)>? WindowDefs;
+
+    internal Select ShallowCopy() => (Select)MemberwiseClone();
 }
 
 internal enum CompoundOp { None, Union, UnionAll, Intersect, Except }
@@ -96,4 +114,6 @@ internal class CteDefinition
     public string Name = "";
     public List<string>? ColumnNames;
     public Select Body = null!;
+
+    internal CteDefinition ShallowCopy() => (CteDefinition)MemberwiseClone();
 }

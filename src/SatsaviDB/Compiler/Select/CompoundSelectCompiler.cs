@@ -20,7 +20,8 @@ internal static class CompoundSelectCompiler
         branches.Reverse();
 
         EnsureSameColumnCounts(branches, rightmost.Ctes, schema);
-        int nCols = branches[0].Sel.Columns.Count;
+        List<string> outputNames = OutputNames(branches[0].Sel, rightmost.Ctes, schema);
+        int nCols = outputNames.Count;
         var orderBy = rightmost.OrderBy;
         var limitExpr = rightmost.Limit;
         var offsetExpr = rightmost.Offset;
@@ -50,7 +51,7 @@ internal static class CompoundSelectCompiler
         if (canStreamUnion)
         {
             b.AllocCursor(1);
-            CompileStreamingUnion(branches, b, ctx, nCols, limitExpr, offsetExpr);
+            CompileStreamingUnion(branches, b, ctx, outputNames, limitExpr, offsetExpr);
             return;
         }
 
@@ -144,10 +145,9 @@ internal static class CompoundSelectCompiler
 
         if (hasOrderBy)
         {
-            int nOrderBy = orderBy!.Count;
-            var descFlags = new int[nOrderBy];
-            for (int k = 0; k < nOrderBy; k++)
-                descFlags[k] = orderBy[k].Desc ? 1 : 0;
+            CompoundOrdering ordering = CompoundOrdering.Create(rightmost, branches, outputNames, schema);
+            int nOrderBy = ordering.KeyCount;
+            int[] descFlags = ordering.Descending;
 
             if (SqlCompilerUtilities.TryGetTopKRowCount(
                     limitExpr, offsetExpr, rightmost.WithTies, out int compoundTopKRowCount))
@@ -165,7 +165,7 @@ internal static class CompoundSelectCompiler
             }
 
             b.AddOp4(Opcode.SorterOpen, sortCsr, nOrderBy, 0,
-                     new P4Union { Ai = descFlags }, P4Type.IntArray);
+                     new P4Union { Ai = descFlags, P = ordering.Collations }, P4Type.IntArray);
 
 
             int scanEnd = b.MakeLabel();
@@ -177,14 +177,7 @@ internal static class CompoundSelectCompiler
             for (int k = 0; k < nCols; k++)
                 b.AddOp3(Opcode.Column, outCsr, k, sortBase + nOrderBy + k);
 
-            for (int k = 0; k < nOrderBy; k++)
-            {
-                int colIdx = ResolveCompoundOrderByCol(orderBy[k].Expr, branches[0].Sel.Columns);
-                if (colIdx >= 0)
-                    b.AddOp2(Opcode.SCopy, sortBase + nOrderBy + colIdx, sortBase + k);
-                else
-                    b.AddOp3(Opcode.Column, outCsr, Math.Min(k, nCols - 1), sortBase + k);
-            }
+            ordering.EmitKeys(b, sortBase, sortBase + nOrderBy);
             b.AddOp3(Opcode.SorterInsert, sortCsr, sortBase, nOrderBy + nCols);
             b.AddOp2(Opcode.Next, outCsr, scanTop);
             b.ResolveLabel(scanEnd);
@@ -299,11 +292,19 @@ internal static class CompoundSelectCompiler
         b.SetNumCols(nCols);
 
         for (int i = 0; i < nCols; i++)
+            b.SetColName(i, 0, outputNames[i]);
+    }
+
+    private static List<string> OutputNames(Select first, List<CteDefinition>? ctes, DatabaseSchema schema)
+    {
+        if (PhysicalSelectCompiler.HasStarColumn(first.Columns))
         {
-            var rc = branches[0].Sel.Columns[i];
-            string colName = rc.Alias ?? StatementSerializer.ExprToSql(rc.Expression);
-            b.SetColName(i, 0, colName);
+            var single = new Select { Columns = first.Columns, From = first.From, Ctes = first.Ctes ?? ctes };
+            if (DerivedTableColumns.OutputNames(single, schema, ctes) is { } expanded)
+                return expanded;
         }
+
+        return first.Columns.ConvertAll(static column => column.Alias ?? StatementSerializer.ExprToSql(column.Expression));
     }
 
     private static void EnsureSameColumnCounts(List<(Select Sel, CompoundOp Op)> branches, List<CteDefinition>? ctes, DatabaseSchema schema)
@@ -342,10 +343,11 @@ internal static class CompoundSelectCompiler
         List<(Select Sel, CompoundOp Op)> branches,
         VdbeBuilder b,
         CompileContext ctx,
-        int nCols,
+        List<string> outputNames,
         Expr? limitExpr,
         Expr? offsetExpr)
     {
+        int nCols = outputNames.Count;
         int limitReg = -1, offsetReg = -1;
         if (limitExpr != null)
         {
@@ -418,11 +420,7 @@ internal static class CompoundSelectCompiler
         b.SetNumCols(nCols);
 
         for (int i = 0; i < nCols; i++)
-        {
-            var rc = branches[0].Sel.Columns[i];
-            string colName = rc.Alias ?? StatementSerializer.ExprToSql(rc.Expression);
-            b.SetColName(i, 0, colName);
-        }
+            b.SetColName(i, 0, outputNames[i]);
     }
 
     private static bool TryCompileRowidRangeUnionAll(
@@ -1212,8 +1210,6 @@ internal static class CompoundSelectCompiler
         public bool UpperInclusive;
     }
 
-    private static int ResolveCompoundOrderByCol(Expr obExpr, List<ResultColumn> cols)
-        => PhysicalSelectCompiler.ResolveCompoundOrderByCol(obExpr, cols);
 
 
     private static void EmitBranchEval(
