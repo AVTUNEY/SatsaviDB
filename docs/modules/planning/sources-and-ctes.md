@@ -38,7 +38,7 @@
 Before any of this, `QueryOptimizer` may already have inlined a single-use CTE or flattened a simple derived table into the outer query ([access-paths.md](access-paths.md)).
 
 ### Recursive counter fast paths
-`TryCompileRecursiveCounterMax`, `...Sum`, `...Projection` run first in `EmitSelect`. They match `WITH RECURSIVE c(x) AS (SELECT <int> UNION ALL SELECT x + <int> FROM c WHERE x < | <= <int>)` with exactly one CTE and an outer `SELECT max(x)`, a sum (`TryGetRecursiveCounterSumKind`, plain or squared), or a plain projection, and compute the answer at compile time (`ComputeRecursiveCounterMax`, `TryComputeRecursiveCounterSum` with `BigInteger` and range checks).
+`TryCompileRecursiveCounterMax`, `...Sum`, `...Projection` run first in `EmitSelect`. They match `WITH RECURSIVE c(x) AS (SELECT <int> UNION ALL SELECT x + <int> FROM c WHERE x < | <= <int>)` with exactly one CTE and an outer `SELECT max(x)`, a sum (`TryGetRecursiveCounterSumKind`, plain or squared), or a plain projection, and compute the answer at compile time (`TryComputeRecursiveCounterMax`, `TryComputeRecursiveCounterSum` with `BigInteger` and range checks).
 
 ## Invariants
 
@@ -63,7 +63,7 @@ None in this folder.
 
 All reproduced with the Release build unless marked.
 - **Recursive CTE LIMIT.** The counter fast paths decline when either part has LIMIT, OFFSET or ORDER BY, and `CompileRecursiveCte` stops adding rows once a non-negative integer-literal LIMIT is reached (seed included). OFFSET and non-literal LIMIT on a recursive CTE are still ignored.
-- **Counter overflow.** Seed 9223372036854775800 step 3 bound `< 9223372036854775807` returns -9223372036854775807 from `ComputeRecursiveCounterMax`. The fast path is kept: integer `+` wraps instead of becoming REAL in the expression evaluator (`SELECT 9223372036854775806 + 3`), so the general path would loop forever.
+- **Counter overflow.** `TryComputeRecursiveCounterMax` computes the last value in 128-bit arithmetic and declines when it leaves the int64 range; the general loop then produces the REAL value SQLite produces (integer `+` overflow becomes REAL). A `max(x)` over a mix of integers and that REAL still returns the integer: comparisons convert int64 to double near 2^63 (not fixed).
 - **Alias shadowing a CTE.** `WITH x AS (SELECT 1 AS a) SELECT x.a FROM t AS x` returns 1 (from the CTE) instead of t's value: `RewriteCteSourceCursors` matches on alias as well as table name.
 - **`UNION` recursive CTE unsupported.** `WITH RECURSIVE c(x) AS (SELECT 1 UNION SELECT x+1 FROM c WHERE x<3) SELECT x FROM c` fails with "no such table: c": `MaterializePhysicalCtes` only recognises `CompoundOp.UnionAll` as recursive.
 - **Inlined CTE referenced elsewhere** fails with "no such table" ([access-paths.md](access-paths.md)).

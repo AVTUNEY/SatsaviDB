@@ -57,13 +57,13 @@ internal sealed partial class VdbeExecutor
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ExecuteNegative(in VdbeOp op, Mem[] registers)
     {
-        ref var source = ref registers[op.P1];
-        if ((source.Flags & MemFlags.Int) != 0)
-            registers[op.P2].SetInt64(-source.I);
-        else if ((source.Flags & MemFlags.Real) != 0)
-            registers[op.P2].SetDouble(-source.R);
-        else
-            registers[op.P2].SetNull();
+        if (op.P1 == op.P2)
+        {
+            Mem source = registers[op.P1];
+            NegateValue(in source, ref registers[op.P2]);
+            return;
+        }
+        NegateValue(in registers[op.P1], ref registers[op.P2]);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

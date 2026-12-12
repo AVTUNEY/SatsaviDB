@@ -83,15 +83,15 @@ internal static partial class PhysicalSelectCompiler
                 noGrpHavingMap[alias] = resultBase + ciN;
         }
 
-        if (hiddenWrappedAggs.Count > 0)
+        for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
         {
-            for (int wh = 0; wh < hiddenWrappedAggs.Count; wh++)
-            {
-                var (wfn, _, _, _, _, wAggExpr) = hiddenWrappedAggs[wh];
-                b.AddOp4Str(Opcode.AggFinal, noGrpHidRegs[wh], noGrpHidRegs[wh], 0, wfn);
-                AddHavingResultMapping(noGrpHavingMap, noGrpHavingExprMap, wAggExpr, noGrpHidRegs[wh]);
-            }
+            var (wfn, _, _, _, _, wAggExpr) = hiddenWrappedAggs[wh];
+            b.AddOp4Str(Opcode.AggFinal, noGrpHidRegs[wh], noGrpHidRegs[wh], 0, wfn);
+            AddHavingResultMapping(noGrpHavingMap, noGrpHavingExprMap, wAggExpr, noGrpHidRegs[wh]);
+        }
 
+        if (wrappedAggColSet.Count > 0)
+        {
             var savedMap = ctx.HavingResultMap;
             var savedExprMap = ctx.HavingResultExprMap;
             ctx.HavingResultMap = noGrpHavingMap;

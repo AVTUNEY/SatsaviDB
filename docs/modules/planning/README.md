@@ -114,6 +114,5 @@ No other static mutable fields, `[ThreadStatic]` or caches exist under `Compiler
 
 Each is detailed with evidence in the sub-doc named. All were reproduced against the Release build with a scratch program.
 1. A RIGHT JOIN after another join fails instead of being rewritten ([joins.md](joins.md)).
-2. Window functions with different specs in one SELECT are rejected; window SUM over only NULLs returns 0 ([windows.md](windows.md)).
-3. Recursive-CTE counter overflow wraps; a FROM alias equal to a CTE name is bound to the CTE ([sources-and-ctes.md](sources-and-ctes.md)).
-5. Integer `+` wraps on overflow (expression evaluation, not planning).
+2. Window functions with different specs in one SELECT are rejected ([windows.md](windows.md)).
+3. A FROM alias equal to a CTE name is bound to the CTE ([sources-and-ctes.md](sources-and-ctes.md)).

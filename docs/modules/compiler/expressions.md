@@ -38,9 +38,18 @@ every statement compiler and by Planning's SELECT emitters.
   operand, has NOCASE collation (explicit `COLLATE` or column collation via
   `GetCollation`), both sides are passed through `lower()`. Other collations
   are ignored.
-- CAST maps the type name with `TypeNameToAffinity` (exact names only):
-  INTEGER-family -> "D", REAL/DOUBLE/FLOAT/NUMERIC/DECIMAL -> "E",
-  TEXT-family -> "B", BLOB/NONE -> "A", anything else -> "B".
+- CAST maps the type name with SQLite's substring rules (`TypeNameToAffinity`
+  -> `DeclaredTypeAffinity`) and `Opcode.Cast` applies CAST semantics
+  (`VdbeExecutor.CastValue`), not column affinity: INTEGER takes the integer
+  prefix of text and saturates reals, REAL takes the numeric prefix, NUMERIC
+  gives INTEGER for integral values and 0 for non-numeric text, TEXT/BLOB
+  re-tag the bytes.
+- Arithmetic (`VdbeExecutor.ArithOp`, `VdbeExecutor.Arithmetic.cs`) follows
+  SQLite: text and blob operands use their numeric value (a pure integer is
+  INTEGER, otherwise the leading number; no number is 0); integer `+ - *`
+  that overflow and `MIN / -1` are computed in REAL; `x / 0` and `x % 0` are
+  NULL; `%` on reals works on their int64 values; a NaN result is NULL.
+  Unary minus is `0 - x` (`NegateValue`).
 - Column reads, in order: trigger `NEW.`/`OLD.` literals from
   `DatabaseSchema.TriggerNewRow/OldRow`; `RowBaseReg` row-in-registers
   (DML); `ColumnReadOverrides`; virtual generated column (recompiled from
@@ -157,9 +166,6 @@ from SQLite.
   -> 0.0. `GetCollation` ignores the column's table qualifier (first table
   with that column name wins). RTRIM is ignored (observed
   `'abc ' = 'abc' COLLATE RTRIM` -> 0).
-- CAST affinity: NUMERIC/DECIMAL map to REAL (observed `CAST('5' AS
-  NUMERIC)` -> 5.0); BOOLEAN, STRING, DATETIME etc. map to TEXT (SQLite
-  uses its substring rules).
 - `MATCH` on a non-FTS operand compiles to constant 1 (observed
   `'a' MATCH 'b'` -> 1). Unknown binary operators (e.g. `^`) and unknown
   `ExprKind`s compile to NULL.

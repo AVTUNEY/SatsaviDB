@@ -776,17 +776,14 @@ internal static partial class ExprCompiler
 
     internal static string? GetOrderByCollation(Expr e, CompileContext ctx) => GetCollation(e, ctx);
 
-    private static string TypeNameToAffinity(string typeName) =>
-        typeName.ToUpperInvariant() switch
-        {
-            "INTEGER" or "INT" or "TINYINT" or "SMALLINT" or "MEDIUMINT" or
-            "BIGINT" or "INT2" or "INT8" => "D",
-            "REAL" or "DOUBLE" or "FLOAT" or "NUMERIC" or "DECIMAL" => "E",
-            "TEXT" or "CLOB" or "VARCHAR" or "CHAR" or "NCHAR" or
-            "NVARCHAR" or "CHARACTER" => "B",
-            "BLOB" or "NONE" => "A",
-            _ => "B",
-        };
+    private static string TypeNameToAffinity(string typeName) => DeclaredTypeAffinity(typeName) switch
+    {
+        Affinity.Integer => "D",
+        Affinity.Real => "E",
+        Affinity.Text => "B",
+        Affinity.Blob => "A",
+        _ => "C",
+    };
 
     private static byte[] HexDecode(string hex)
     {

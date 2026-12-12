@@ -4,7 +4,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void EnsureSingleWindowOrdering(List<Expr> windowFunctions)
@@ -61,6 +60,63 @@ internal static partial class PhysicalSelectCompiler
         }
     }
 
+    private static void RewriteWindowSumTotal(Expr? expr)
+    {
+        if (expr == null)
+            return;
+
+        if (expr.Kind == ExprKind.Function && expr.Over != null && expr.Args is { Count: 1 } &&
+            (string.Equals(expr.Name, "SUM", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(expr.Name, "TOTAL", StringComparison.OrdinalIgnoreCase)))
+        {
+            var call = new Expr
+            {
+                Kind = ExprKind.Function,
+                Name = expr.Name,
+                Args = expr.Args,
+                Distinct = expr.Distinct,
+                Over = expr.Over,
+                Filter = expr.Filter,
+            };
+            bool isTotal = string.Equals(expr.Name, "TOTAL", StringComparison.OrdinalIgnoreCase);
+            expr.Name = null;
+            expr.Over = null;
+            expr.Filter = null;
+            expr.Distinct = false;
+            if (isTotal)
+            {
+                expr.Kind = ExprKind.Binary;
+                expr.Name = "+";
+                expr.Args = new List<Expr> { call, new Expr { Kind = ExprKind.Lit_Float, FloatVal = 0.0 } };
+                return;
+            }
+
+            var count = new Expr
+            {
+                Kind = ExprKind.Function,
+                Name = "COUNT",
+                Args = call.Args,
+                Distinct = call.Distinct,
+                Over = call.Over,
+                Filter = call.Filter,
+            };
+            expr.Kind = ExprKind.Case;
+            expr.LeftExpr = null;
+            expr.Args = new List<Expr>
+            {
+                new Expr { Kind = ExprKind.Binary, Name = "=", Args = new List<Expr> { count, new Expr { Kind = ExprKind.Lit_Int, IntVal = 0 } } },
+                new Expr { Kind = ExprKind.Lit_Null },
+                call,
+            };
+            return;
+        }
+
+        if (expr.Args != null)
+            foreach (var arg in expr.Args)
+                RewriteWindowSumTotal(arg);
+        RewriteWindowSumTotal(expr.LeftExpr);
+    }
+
     private static bool TryCompilePhysicalWindowSelect(
         Select sel,
         PhysicalResultShape resultShape,
@@ -74,6 +130,8 @@ internal static partial class PhysicalSelectCompiler
 
         var resultExprs = resultShape.ResultExprs;
         int nCols = resultShape.ColumnCount;
+        foreach (var rc in resultExprs)
+            RewriteWindowSumTotal(rc.Expression);
 
         var windowFunctions = new List<Expr>(8);
         foreach (var rc in resultExprs)
@@ -775,22 +833,26 @@ internal static partial class PhysicalSelectCompiler
         if (hasOuterOrderBy)
         {
             for (int k = 0; k < nOuterOB; k++)
-                b.AddOp2(Opcode.SCopy, wDataBase + outerOBStoredOffset + k, outerSortBase + k);
+            {
+                if (HasWindowFunc(sel.OrderBy![k].Expr))
+                    ExprCompiler.Compile(sel.OrderBy[k].Expr, outerSortBase + k, ctx);
+                else
+                    b.AddOp2(Opcode.SCopy, wDataBase + outerOBStoredOffset + k, outerSortBase + k);
+            }
             for (int k = 0; k < nCols; k++)
                 b.AddOp2(Opcode.SCopy, wResultBase + k, outerSortBase + nOuterOB + k);
             b.AddOp3(Opcode.SorterInsert, outerSortCur, outerSortBase, nOuterOB + nCols);
         }
         else
         {
-            // OFFSET: if offset > 0 decrement and skip this row
             int wSkipRowLabel = -1;
             if (wOffsetReg >= 0)
             {
                 wSkipRowLabel = b.MakeLabel();
                 int wDontSkipLabel = b.MakeLabel();
-                b.AddOp2(Opcode.IfNot, wOffsetReg, wDontSkipLabel);  // offset==0 → don't skip
-                b.AddOp2(Opcode.AddImm, wOffsetReg, -1);              // decrement offset
-                b.AddOp2(Opcode.Goto, 0, wSkipRowLabel);              // jump past ResultRow
+                b.AddOp2(Opcode.IfNot, wOffsetReg, wDontSkipLabel);
+                b.AddOp2(Opcode.AddImm, wOffsetReg, -1);
+                b.AddOp2(Opcode.Goto, 0, wSkipRowLabel);
                 b.ResolveLabel(wDontSkipLabel);
             }
             b.AddOp2(Opcode.ResultRow, wResultBase, nCols);
