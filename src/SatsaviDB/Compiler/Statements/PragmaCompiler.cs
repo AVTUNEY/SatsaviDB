@@ -104,11 +104,12 @@ internal static class PragmaCompiler
                     b.SetColName(3, 0, "origin");
                     b.SetColName(4, 0, "partial");
                     int seq = 0;
-                    foreach (var idx in schema.IndexesForTable(tblName2))
+                    var indexedTable = schema.FindTable(tblName2, pr.Schema ?? "main");
+                    foreach (var idx in indexedTable == null ? Array.Empty<IndexInfo>() : schema.IndexesForTable(indexedTable))
                     {
                         int r = b.AllocReg(5);
                         b.AddOp2(Opcode.Integer, seq++, r);
-                        b.AddOp4Str(Opcode.String8, 0, r + 1, 0, idx.Name);
+                        b.AddOp4Str(Opcode.String8, 0, r + 1, 0, CatalogWriter.NameOf(idx));
                         b.AddOp2(Opcode.Integer, idx.Unique ? 1 : 0, r + 2);
                         b.AddOp4Str(Opcode.String8, 0, r + 3, 0, "c");
                         b.AddOp2(Opcode.Integer, 0, r + 4);
@@ -125,10 +126,20 @@ internal static class PragmaCompiler
                     b.SetColName(1, 0, "name");
                     b.SetColName(2, 0, "file");
                     int r = b.AllocReg(3);
-                    b.AddOp2(Opcode.Integer, 0, r);
-                    b.AddOp4Str(Opcode.String8, 0, r + 1, 0, "main");
-                    b.AddOp4Str(Opcode.String8, 0, r + 2, 0, "");
-                    b.AddOp2(Opcode.ResultRow, r, 3);
+                    EmitDatabaseListRow(b, r, 0, "main", schema.MainFile);
+                    int sequence = 2;
+                    for (int i = 0; i < schema.AttachedSchemaNames.Count; i++)
+                    {
+                        string attachedName = schema.AttachedSchemaNames[i];
+                        if (DdlCompiler.IsTempSchema(attachedName))
+                            EmitDatabaseListRow(b, r, 1, attachedName, schema.AttachedSchemaFiles[i]);
+                    }
+                    for (int i = 0; i < schema.AttachedSchemaNames.Count; i++)
+                    {
+                        string attachedName = schema.AttachedSchemaNames[i];
+                        if (!DdlCompiler.IsTempSchema(attachedName))
+                            EmitDatabaseListRow(b, r, sequence++, attachedName, schema.AttachedSchemaFiles[i]);
+                    }
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
@@ -311,14 +322,14 @@ internal static class PragmaCompiler
             case "index_xinfo":
                 {
                     string idxName = pr.Value is Expr vIdx ? ExprLiteralString(vIdx) ?? "" : "";
-                    var idx2 = schema.FindIndex(idxName);
+                    var idx2 = schema.FindIndex(idxName, pr.Schema ?? "main");
                     b.SetNumCols(3);
                     b.SetColName(0, 0, "seqno");
                     b.SetColName(1, 0, "cid");
                     b.SetColName(2, 0, "name");
                     if (idx2 != null)
                     {
-                        var tblI = schema.FindTable(idx2.TableName, pr.Schema ?? "main");
+                        var tblI = schema.TableOf(idx2);
                         for (int ci = 0; ci < idx2.Columns.Count; ci++)
                         {
                             string colN = idx2.Columns[ci];
@@ -424,7 +435,7 @@ internal static class PragmaCompiler
                     b.SetColName(0, 0, "busy");
                     b.SetColName(1, 0, "log");
                     b.SetColName(2, 0, "checkpointed");
-                    int mode = 0; // PASSIVE by default
+                    int mode = 0;
                     if (pr.Value is Expr modeExpr && modeExpr.Kind == ExprKind.Lit_String && modeExpr.StrVal != null)
                         mode = modeExpr.StrVal.ToUpperInvariant() switch
                         {
@@ -844,7 +855,6 @@ internal static class PragmaCompiler
 
             default:
                 {
-                    // Unknown PRAGMAs silently produce an empty result set (matching SQLite behavior).
                     b.AddOp0(Opcode.Halt);
                     b.SetNumCols(0);
                     return;
@@ -897,5 +907,13 @@ internal static class PragmaCompiler
         return text.Equals("on", StringComparison.OrdinalIgnoreCase) ||
                text.Equals("true", StringComparison.OrdinalIgnoreCase) ||
                text.Equals("yes", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void EmitDatabaseListRow(VdbeBuilder b, int register, int sequence, string name, string file)
+    {
+        b.AddOp2(Opcode.Integer, sequence, register);
+        b.AddOp4Str(Opcode.String8, 0, register + 1, 0, name);
+        b.AddOp4Str(Opcode.String8, 0, register + 2, 0, file);
+        b.AddOp2(Opcode.ResultRow, register, 3);
     }
 }

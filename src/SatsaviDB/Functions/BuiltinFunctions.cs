@@ -132,6 +132,8 @@ internal static partial class BuiltinFunctions
         R("fts_match", 3, FtsMatch);
         R("highlight", 4, FtsHighlight);
         R("snippet", 6, FtsSnippet);
+        R("fts_highlight", 5, FtsHighlightRow);
+        R("fts_snippet", 7, FtsSnippetRow);
         R("bm25", -1, FtsBm25);
         R("fts5_tokenize", 1, Fts5Tokenize);
         R("base64", 1, Base64Func);

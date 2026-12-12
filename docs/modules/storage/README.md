@@ -41,6 +41,7 @@ mode, and none of them is deleted on close.
 |------|-----------|---------|----------|
 | `<db>` | `Pager.Open` via VFS (`OpenFlags.MainDb`) | Database pages | Yes |
 | `<db>-journal` | `Pager.JournalPage` via VFS (`MainJournal`) | Rollback before-images; deleted/truncated/zeroed at commit | Yes (commit point) |
+| `<db>-mjXXXXXXXX` | `MultiDatabaseCommit` (main database of a multi-file commit, `SuperJournal`) | Child journal names; its deletion commits a multi-file transaction | Yes (commit point) |
 | `<db>-wal` | `Wal.Open` via VFS (`OpenFlags.Wal`) | Appended page frames; deleted only by `Pager.LeaveWal` when leaving WAL mode | Yes |
 | `<db>-shm` | `WalIndexFile` ctor, direct `FileStream` + memory map (bypasses VFS) | Published/staged WAL state, reader and process slots, frame-map ring (71,824 bytes) | No; rebuilt from `-wal` |
 | `<db>-shm.coord-lock` | `WalIndexFile.PersistentByteLock` | Short coordination lock around `-shm` updates | No |
@@ -58,7 +59,7 @@ mode, and none of them is deleted on close.
 
 | Doc | Covers |
 |-----|--------|
-| [file-format.md](file-format.md) | Database header, page header, cells, varints, overflow, freelist, schema formats 4 and 5, journal/WAL/-shm byte layouts |
+| [file-format.md](file-format.md) | Database header, page header, cells, varints, overflow, freelist, schema formats 4 to 6, journal/WAL/-shm byte layouts |
 | [btree.md](btree.md) | `BTree`, cursors, insert/delete, split/collapse, integrity check |
 | [pager-and-cache.md](pager-and-cache.md) | `Pager` state machine, `PCache`, savepoints, commit/rollback entry points |
 | [wal.md](wal.md) | WAL frames, staging and publication, checkpoint modes, sync points, recovery |

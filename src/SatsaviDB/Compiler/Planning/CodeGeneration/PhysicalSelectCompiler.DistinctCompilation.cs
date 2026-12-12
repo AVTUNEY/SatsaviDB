@@ -95,7 +95,7 @@ internal static partial class PhysicalSelectCompiler
         List<string> distinctColNames,
         bool hasOrderBy)
     {
-        foreach (var idx in schema.IndexesForTable(table.Name))
+        foreach (var idx in schema.IndexesForTable(table))
         {
             if (idx.Columns.Count < distinctColNames.Count || !IndexUsability.IsFullColumnIndex(idx))
                 continue;

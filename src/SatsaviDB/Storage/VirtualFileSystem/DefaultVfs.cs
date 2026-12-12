@@ -216,6 +216,33 @@ internal static class DirectoryMetadataSync
     private static extern int Close(int descriptor);
 }
 
+internal static class CanonicalFilePath
+{
+    internal static string Resolve(string path)
+    {
+        string full = Path.GetFullPath(path);
+        if (OperatingSystem.IsWindows())
+            return full;
+        IntPtr resolved = RealPath(full, IntPtr.Zero);
+        if (resolved == IntPtr.Zero)
+            return full;
+        try
+        {
+            return Marshal.PtrToStringUTF8(resolved) ?? full;
+        }
+        finally
+        {
+            Free(resolved);
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "realpath", SetLastError = true)]
+    private static extern IntPtr RealPath([MarshalAs(UnmanagedType.LPUTF8Str)] string path, IntPtr resolved);
+
+    [DllImport("libc", EntryPoint = "free")]
+    private static extern void Free(IntPtr pointer);
+}
+
 internal static class VfsErrorState
 {
     [ThreadStatic]
@@ -234,6 +261,7 @@ internal sealed class DefaultFile : IVirtualFile
     private readonly CrossProcessFileLock? _crossProcessLock;
     private LockType _lockLevel = LockType.None;
     private bool _disposed;
+    private bool _directorySynced;
 
     internal DefaultFile(string path, FileStream stream, OpenFlags flags, CrossProcessFileLock? crossProcessLock = null)
     {
@@ -289,9 +317,20 @@ internal sealed class DefaultFile : IVirtualFile
                 VfsErrorState.CaptureNative();
                 return ResultCode.IoErr;
             }
-            return ResultCode.OK;
+            return SyncCreatedSuperJournalDirectory();
         }
         catch (IOException ex) { VfsErrorState.Capture(ex); return ResultCode.IoErr; }
+    }
+
+    private ResultCode SyncCreatedSuperJournalDirectory()
+    {
+        if (_directorySynced || (_flags & (OpenFlags.SuperJournal | OpenFlags.Create)) !=
+            (OpenFlags.SuperJournal | OpenFlags.Create))
+            return ResultCode.OK;
+        if (!DirectoryMetadataSync.Flush(Path.GetDirectoryName(Path.GetFullPath(_path))!))
+            return ResultCode.IoErr;
+        _directorySynced = true;
+        return ResultCode.OK;
     }
 
     public ResultCode FileSize(out long size)

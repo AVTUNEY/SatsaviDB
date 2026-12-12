@@ -8,8 +8,10 @@ internal class ColumnDef
 {
     public string Name = "";
     public string? TypeName;
+    public bool TypeHasArguments;
     public bool NotNull;
     public bool PrimaryKey;
+    public bool PrimaryKeyDescending;
     public bool Autoincrement;
     public bool Unique;
     public Expr? DefaultExpr;

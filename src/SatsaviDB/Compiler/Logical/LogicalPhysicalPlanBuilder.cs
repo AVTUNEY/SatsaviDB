@@ -174,7 +174,7 @@ internal static class LogicalPhysicalPlanBuilder
 
         var table = scan.Table.Table;
         IndexInfo? best = null;
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (!IndexUsability.IsFullColumnIndex(index) ||
                 !IndexOrderingSatisfies(index, table, sort.OrderBy))
@@ -397,7 +397,7 @@ internal static class LogicalPhysicalPlanBuilder
 
         var table = scan.Table.Table;
         IndexAccessCandidate? best = null;
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (index.ColumnIndexes.Count == 0 ||
                 IndexUsability.HasExpressionColumns(index) ||
@@ -474,7 +474,7 @@ internal static class LogicalPhysicalPlanBuilder
 
         var table = node.Table.Table;
         IndexInfo? best = null;
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (IndexUsability.IsFullColumnIndex(index) &&
                 IndexOrderingMatchesGroupBy(index, table, groupBy) &&

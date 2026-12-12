@@ -38,8 +38,8 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   stored are never rewritten.
 - Index entries are written and probed only through `EmitIndexEntryWrite`, `EmitIndexKeyFromRow` and
   `EmitSkipUnlessRowInIndex` (statements.md), so partial and expression indexes behave the same on every source.
-- Rowid: the explicit rowid target, else the INTEGER PRIMARY KEY column (`SchemaObjectFactory.RowidAliasColumn`:
-  declared `PRIMARY KEY` on a column whose type starts with `INT`), else `NewRowid`. A NULL source
+- Rowid: the explicit rowid target, else the INTEGER PRIMARY KEY column (`SchemaObjectFactory.RowidAliasColumn`,
+  rule per table in schema.md and ADR-0022), else `NewRowid`. A NULL source
   allocates `NewRowid` (so NULL or an omitted key gets the next rowid per row, also in multi-row VALUES and
   INSERT ... SELECT); a non-NULL source must pass `MustBeInt` or the statement halts with `datatype mismatch`
   (SQLITE_MISMATCH). The final rowid is copied back into the key column so the record stores the integer. A
@@ -52,7 +52,8 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   raises `seq`, and `EmitSequenceStore` writes the row back before `Halt`.
 - Conflicts on the rowid (only when it came from a value) and on unique indexes: UPSERT targets covered by
   `ON CONFLICT(...)` (all constraints when no target) go to DO NOTHING or the DO UPDATE block; otherwise
-  `OR IGNORE` skips the row, `OR REPLACE` deletes the conflicting row (index entries first) and goes on,
+  `OR IGNORE` skips the row, `OR REPLACE` deletes the conflicting row (index entries first, not counted as a
+  change: `VdbeOpFlags.DeleteWithoutChangeCount`) and goes on,
   `OR FAIL` / `OR ROLLBACK` halt with `ConstraintAction.Fail` / `Rollback` in Halt P2, and ABORT (default)
   halts on a rowid conflict or lets `IdxInsert` raise the unique failure (the statement is then rolled back,
   `docs/modules/execution/statement-atomicity.md`). Unique indexes are probed before the write only when a
@@ -62,6 +63,9 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
 - DO UPDATE: positions on the conflicting row, evaluates DO UPDATE WHERE and every SET expression against the
   existing row, where `excluded.x` reads the proposed row (`CompileContext.RowRequiresQualifier`), deletes the
   old index entries, applies the SETs, writes the record at the existing rowid and inserts the new index entries.
+  A SET of the rowid alias (or a rowid name) moves the row like UPDATE does (`EmitUpsertNewRowid`: `MustBeInt`,
+  `UNIQUE constraint failed` when the new rowid exists; `EmitUpsertMove`). The write does not change
+  `last_insert_rowid()`. The alias column of an existing row is always read from the rowid.
 
 ## Known issues and risks
 
@@ -69,9 +73,10 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
   allocation (ADR-0019).
 - Partial unique indexes are probed and maintained as full indexes. UPSERT DO UPDATE does not run NOT NULL,
   CHECK or UPDATE triggers on the updated row.
-- `INT PRIMARY KEY` is treated as a rowid alias (SQLite aliases only `INTEGER PRIMARY KEY`); reads use the same rule.
-  Changing it would misread existing files, because UPDATE of the alias column rewrites the record but keeps the
-  old rowid (the row is not moved, also for `INTEGER PRIMARY KEY`); see ADR-0022.
+- Tables created by older builds keep their rule, so an old `INT PRIMARY KEY` table stays a rowid alias (ADR-0022).
+  Older builds' UPDATE kept the old rowid when the key changed; update.md covers such records.
+- A non-alias `INT PRIMARY KEY` does not apply integer affinity on INSERT (`'10'` stays text), so `'10'` and `10`
+  do not collide in its unique key (column affinity on INSERT is PLAN W5.44).
 
 ## Tests
 

@@ -75,7 +75,7 @@ internal static partial class PhysicalSelectCompiler
         int rootPage = table.RootPage > 0 ? table.RootPage : 1;
         int currentCursor = cursorCount++;
         b.AllocCursor(currentCursor + 1);
-        b.AddOp3(Opcode.OpenRead, currentCursor, rootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, currentCursor, rootPage, table);
 
         int haltLabel = b.MakeLabel();
         b.AddOp2(Opcode.Rewind, currentCursor, haltLabel);
@@ -258,7 +258,7 @@ internal static partial class PhysicalSelectCompiler
         int rootPage = table.RootPage > 0 ? table.RootPage : 1;
         int currentCursor = cursorCount++;
         b.AllocCursor(currentCursor + 1);
-        b.AddOp3(Opcode.OpenRead, currentCursor, rootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, currentCursor, rootPage, table);
 
         int haltLabel = b.MakeLabel();
         b.AddOp2(Opcode.Rewind, currentCursor, haltLabel);
@@ -434,7 +434,7 @@ internal static partial class PhysicalSelectCompiler
         bool reverseIndexScan = false;
         if (!usesRowidOrder)
         {
-            foreach (var index in schema.IndexesForTable(table.Name))
+            foreach (var index in schema.IndexesForTable(table))
             {
                 if (index.WhereExpr != null)
                     continue;
@@ -683,7 +683,7 @@ internal static partial class PhysicalSelectCompiler
         var partitionBy = windowExpr.Over!.PartitionBy!;
         var orderBy = windowExpr.Over!.OrderBy!;
         IndexInfo? orderIndex = null;
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (index.WhereExpr != null)
                 continue;
@@ -894,7 +894,7 @@ internal static partial class PhysicalSelectCompiler
 
         IndexInfo? orderIndex = null;
         bool reverseIndexScan = false;
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (index.WhereExpr != null)
                 continue;

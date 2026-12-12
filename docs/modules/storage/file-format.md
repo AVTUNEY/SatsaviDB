@@ -28,7 +28,7 @@ The `-shm` file is little-endian.
 | 32 | 4 | Freelist head page | 0 | See freelist |
 | 36 | 4 | Freelist page count | 0 | Meta index 0 |
 | 40 | 4 | Schema cookie | 0 | Meta index 1 (`BTree.GetMeta(idx)` reads `36 + idx*4`) |
-| 44 | 4 | Schema format | 4 | Must be 1..`FileFormatVersion.Current` (5); else `Corrupt` on open, `NotADb` in `Inspect`. Meta index 2; raised to 5 by the first trigger or virtual-table row (see below) |
+| 44 | 4 | Schema format | 4 | Must be 1..`FileFormatVersion.Current` (6); else `Corrupt` on open, `NotADb` in `Inspect`. Meta index 2; raised to 5 by the first trigger or virtual-table row, to 6 by the first rowid-rule row (see below) |
 | 48 | 4 | Default cache size | 0 | Meta index 3 |
 | 52 | 4 | Largest root page | 0 | Meta index 4; no writer found |
 | 56 | 4 | Text encoding | 1 (UTF-8) | Meta index 5 |
@@ -102,17 +102,19 @@ pops the head when the count is non-zero, validates the head and next
 pointers against `NPage` (else `Corrupt`), and otherwise appends a new page at
 `NPage + 1`. There is no automatic truncation of trailing free pages.
 
-## Schema formats 4 and 5
+## Schema formats 4, 5 and 6
 
 `FileFormatVersion.Baseline = 4` is written by `InitDatabasePage`;
-`FileFormatVersion.Current = TriggersAndVirtualTables = 5`. Format 5 is format 4
-plus `trigger` rows and `CREATE VIRTUAL TABLE` rows in the catalog: no byte is
-reinterpreted. `CatalogWriter.InsertRow` raises the header to 5 (`ReadCookie`,
-`Ge`, `SetCookie` on meta index 2) in the same transaction that inserts such a
-row; it is never lowered. Builds whose `Current` is 4 refuse format-5 files
-instead of ignoring their triggers
-([ADR-0016](../../adr/0016-schema-format-5-for-trigger-and-virtual-table-rows.md);
-`SchemaFormatUpgradeTests`).
+`FileFormatVersion.Current = IntegerPrimaryKeyRowidRule = 6`. Format 5 is format 4
+plus `trigger` rows and `CREATE VIRTUAL TABLE` rows in the catalog; format 6 adds
+`satsavi_rowid_rule` rows (the table uses SQLite's `INTEGER PRIMARY KEY` alias
+rule). No byte is reinterpreted. `CatalogWriter.InsertRow` raises the header to the
+row's format (`ReadCookie`, `Ge`, `SetCookie` on meta index 2) in the same
+transaction that inserts such a row; it is never lowered. Older builds refuse a
+newer format instead of ignoring the rows
+([ADR-0016](../../adr/0016-schema-format-5-for-trigger-and-virtual-table-rows.md),
+[ADR-0022](../../adr/0022-int-primary-key-rowid-alias.md);
+`SchemaFormatUpgradeTests`, `RowidAliasRuleTests`).
 Records inside cells use serial-type headers produced by `VdbeMem.SerialType`
 / `SerialPut` (owned by the execution layer; see the execution docs). Index
 records are described in [indexes.md](indexes.md).
@@ -122,7 +124,8 @@ records are described in [indexes.md](indexes.md).
 A table b-tree whose records are `(type, name, tbl_name, rootpage, sql)`.
 Row kinds (ADR-0005): `table` (rootpage of its b-tree; 0 when `sql` is
 `CREATE VIRTUAL TABLE`), `index`, `view` (rootpage ignored on load; 0 for new
-views), `trigger` (rootpage 0). FTS5 tables add a regular `<name>_content`
+views), `trigger` (rootpage 0), `satsavi_rowid_rule` (name and tbl_name = the
+table, rootpage 0, sql `INTEGER PRIMARY KEY`; ADR-0022). FTS5 tables add a regular `<name>_content`
 table. UNIQUE autoindexes have no row. Other types are ignored on load.
 Schema changes increment the schema cookie (header offset 40).
 
@@ -142,6 +145,11 @@ Header, 28 bytes (`JournalHeader`, written by `Pager.WriteJournalHeader`):
 Each record is `[pgno:4][page image][checksum:4]`, where the checksum is the
 unsigned byte sum of the page image (`Pager.Checksum`). There is exactly one
 header per journal; records start at byte 28.
+
+A child journal of a multi-file commit ([ADR-0020](../../adr/0020-attached-database-transactions-and-super-journal.md))
+has a trailer right after the last record: magic `SVSUPRJ1` (8 bytes), name length (int32), byte-sum
+checksum of the name (uint32), then the super-journal path in UTF-8 (at most 4,096 bytes). The
+super-journal `<main>-mjXXXXXXXX` holds the child journal paths, each followed by a zero byte.
 
 ## WAL (`<db>-wal`)
 
@@ -191,7 +199,8 @@ an immutable fixture under `tests/SatsaviDB.Tests/Fixtures/<release>/`
 
 ## Known issues and risks
 
-- No fixture pins schema format 5 yet: the only fixture is `v1.0/basic.satsavi`
-  (format 4). The next release fixture must include a trigger and an FTS5 table.
+- No fixture pins schema formats 5 or 6 yet: the only fixture is `v1.0/basic.satsavi`
+  (format 4). The next release fixture must include a trigger, an FTS5 table and an
+  `INT PRIMARY KEY` table.
 - The WAL header checksum is written but not verified by
   `Wal.RecoverFromExistingWal`.

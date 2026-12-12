@@ -127,7 +127,7 @@ public sealed partial class SatsaviConnection
             return _cachedSchemaKey;
         var names = new List<string>();
         foreach (var table in Schema.Tables)
-            names.Add(table.Name);
+            names.Add(DatabaseSchema.KeyOf(table));
         if (names.Count == 0)
         {
             _cachedSchemaKey = string.Empty;

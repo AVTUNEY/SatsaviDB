@@ -9,7 +9,7 @@ triggers, UPSERT and RETURNING.
 (`DdlCompiler.cs`, `DdlCompiler.Alter.cs`, `DdlCompiler.CreateAsSelect.cs`,
 `CatalogWriter.cs`,
 `DmlCompiler.cs`, `DmlCompiler.Insert.cs`, `DmlCompiler.Constraints.cs`,
-`DmlCompiler.Update.cs`, `DmlCompiler.Delete.cs`, `PragmaCompiler.cs`,
+`DmlCompiler.Update.cs`, `DmlCompiler.UpdateRow.cs`, `DmlCompiler.Delete.cs`, `PragmaCompiler.cs`,
 `TclCompiler.cs`, `TriggerCompiler.cs`, `MetadataCompiler.cs`); plus the
 inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
 
@@ -22,6 +22,9 @@ inline ATTACH/DETACH/VACUUM cases in `SqlStatementCompiler`.
 Called by `SqlStatementCompiler.Compile`.
 
 ## Invariants
+
+- `PRAGMA wal_checkpoint` without an argument is PASSIVE (mode 0); an unknown PRAGMA returns an empty
+  result set, as in SQLite (`PragmaCompiler`).
 
 - Object names are checked before any opcode is emitted, matching SQLite's messages
   (`DdlCompiler.EnsureTableNameAvailable`, `EnsureIndexNameAvailable`): an existing table or view in the
@@ -55,12 +58,15 @@ Called by `SqlStatementCompiler.Compile`.
   (`CompileCreateTable`, `CompileCreateIndex`, `CompileDropTable`,
   `CompileDropIndex`, `CompileAlterTable` via `AlterPlan.SchemaChanges`,
   `TriggerCompiler.Compile`, `MetadataCompiler.Compile(CreateVirtualTableStmt)`).
-- TEMP schema objects are not implemented and are rejected before anything
-  is written: `CREATE TEMP|TEMPORARY TABLE/VIEW/TRIGGER` and `temp.`-qualified
-  CREATE (`DdlCompiler.RejectTemp`) fail with "temporary ... are not
-  supported"; `temp.`-qualified DROP/ALTER fail with "no such ...: temp.x"
-  (`RejectTempTarget`) instead of resolving to the main object.
-  `SchemaTypes`/`DatabaseSchema` have no temp namespace (`TempSchemaTests`).
+- The target database of DDL comes from `DdlCompiler.CreationSchema` (CREATE: `TEMP`/`TEMPORARY` or
+  `temp.` select the per-connection temp database, created on first use through
+  `DatabaseSchema.EnsureTempSchema`; "temporary X name must be unqualified" for `CREATE TEMP ... main.x`;
+  other names go through `DatabaseSchema.CanonicalSchema`, "unknown database X") or from the object found
+  (DROP, ALTER). Catalog rows, cookies, new B-trees and destroyed pages go to that database
+  (`CatalogWriter` and `SchemaRouting`, [../api/attached-databases.md](../api/attached-databases.md)).
+  Temp triggers may target any database (`CreateTriggerStmt.TableSchema`, search order when unqualified);
+  other triggers must be in the database of their table. Temp virtual tables are rejected
+  ("temporary virtual tables are not supported"; SQLite allows them). Tests: `Sql/TempSchemaTests.cs`.
 - Failed or rolled-back DDL: `SqlStatementCompiler.Compile` sets
   `Vdbe.ChangesSchema` for CREATE/DROP/ALTER of tables, views, indexes,
   triggers and virtual tables. When such a program ends in an error or throws,
@@ -108,6 +114,7 @@ Called by `SqlStatementCompiler.Compile`.
   (`CompileVirtualTableUpdate`) collects the new rows (columns plus rowid) into ephemeral cursor 91 and
   then writes each with `Insert` at its rowid, which replaces the document; the FTS5 hidden column cannot
   be assigned.
+- UPDATE: see [update.md](update.md) (rowid changes move the row, conflict clauses, two-pass loops).
 - UPDATE/DELETE `LIMIT n OFFSET m` follow SQLite built with SQLITE_ENABLE_UPDATE_DELETE_LIMIT (the
   `sqlite3` CLI; the test reference library rejects the syntax): rows are counted after WHERE, the first
   `m` are skipped (`IfPos`), then `n` are changed; a negative LIMIT means no limit

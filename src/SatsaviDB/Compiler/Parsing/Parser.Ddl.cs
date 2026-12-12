@@ -164,15 +164,19 @@ internal sealed partial class Parser
             ifNotExists = true;
         }
         string name = ExpectName();
+        string? schemaName = null;
         if (_tok.TryConsume(TokenType.Dot))
         {
-            temp |= DdlCompiler.IsTempSchema(name);
+            schemaName = name;
             name = ExpectName();
         }
         _tok.Expect(TokenType.As);
         var sel = ParseSelect();
 
-        return new CreateTableStmt { Table = name, Temp = temp, IfNotExists = ifNotExists, AsSelect = sel, IsView = true };
+        return new CreateTableStmt
+        {
+            Table = name, Schema = schemaName, Temp = temp, IfNotExists = ifNotExists, AsSelect = sel, IsView = true,
+        };
     }
 
     private CreateIndexStmt ParseCreateIndex(bool unique)
@@ -252,6 +256,11 @@ internal sealed partial class Parser
             throw new SatsaviParseException("Expected ON in trigger", _tok.Peek().Pos);
         _tok.Next();
         stmt.Table = ExpectName();
+        if (_tok.TryConsume(TokenType.Dot))
+        {
+            stmt.TableSchema = stmt.Table;
+            stmt.Table = ExpectName();
+        }
 
         if (_tok.Check(TokenType.For))
         {
@@ -530,6 +539,7 @@ internal sealed partial class Parser
 
             if (_tok.TryConsume(TokenType.LParen))
             {
+                col.TypeHasArguments = true;
                 while (!_tok.Check(TokenType.RParen) && !_tok.Check(TokenType.Eof))
                     _tok.Next();
                 _tok.Expect(TokenType.RParen);
@@ -581,8 +591,8 @@ internal sealed partial class Parser
             _tok.Next();
             _tok.Expect(TokenType.Key);
             col.PrimaryKey = true;
-            if (_tok.TryConsume(TokenType.Asc)) { }
-            else _tok.TryConsume(TokenType.Desc);
+            if (!_tok.TryConsume(TokenType.Asc))
+                col.PrimaryKeyDescending = _tok.TryConsume(TokenType.Desc);
             col.PkConflict = TryConflictClause();
             if (_tok.TryConsume(TokenType.Autoincrement))
                 col.Autoincrement = true;

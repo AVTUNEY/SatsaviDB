@@ -107,7 +107,22 @@ INSERT/DELETE on the table open it
 with `OpenWrite` by name (`DmlCompiler`), and the executor calls
 `Index`/`Remove`. `WHERE docs MATCH 'q'` compiles to
 `fts_match(table, rowid, q)` when the left operand names an FTS table in
-scope (`ExprCompiler.CompileBinary` case `"MATCH"`).
+scope (`ExprCompiler.TryCompileFtsMatch`; the planners extract the same term
+for `FtsScan`). `FtsMatchTarget` decides what the left operand means: the table
+name or alias (also `d.d`) searches every column; a user column (`title`,
+`d.title`) searches that column by rewriting the query to
+`'{title} : (' || q || ')'`; `d = 'q'` on the table name is a MATCH as in FTS5.
+`FROM d('q')` is rewritten by `FtsMatchTarget.RewriteTableFunctionCalls` (called
+from `NameResolver.ResolveSimpleSelect`) to `FROM d` plus `d MATCH 'q'` in WHERE
+(in ON for a LEFT JOIN).
+`highlight(d, ...)`/`snippet(d, ...)` whose first argument names an FTS table
+in scope compile to `fts_highlight`/`fts_snippet` with the table name and the
+row's rowid (`ExprCompiler.TryCompileFtsAuxiliaryFunction`). They use the last
+MATCH query of the connection (`LastFtsQuery`), phrase instances from
+`FtsIndex.FindPhraseInstances` (stemmed tokens, prefix terms, phrases and
+column filters) and port FTS5's `fts5HighlightCb`/`fts5SnippetFunction`
+(coalesced instances, best-scoring window of N tokens, sentence starts after
+`.`/`:`, ellipses), `BuiltinFunctions.FtsAuxiliary.cs`.
 
 ## Process-wide state
 
@@ -140,11 +155,12 @@ Unverified: safe only because a connection runs one operation at a time.
 - `CREATE VIRTUAL TABLE` arguments are re-joined token values separated by
   spaces, so quoting and punctuation inside module arguments are lost
   (`ParseCreateVirtualTable`).
-- `MATCH` against anything that is not a column naming an FTS table in
-  scope is compiled to constant 1 (see expressions.md), so `title MATCH 'x'`
-  matches every row and `d.title MATCH 'x'` searches every column (SQLite
-  restricts both to `title`). The `d('query')` and `d = 'query'` forms return
-  no rows. `highlight`/`snippet` return NULL: their first argument evaluates
-  the hidden column (the rowid), not the table name.
+- `MATCH` whose left operand is not an FTS table or column in scope is
+  compiled to constant 1 (see expressions.md).
+- An aliased FTS table accepts `x MATCH 'q'` (SQLite fails with
+  `no such column: x`). LEFT JOIN with FTS conditions in ON does not filter
+  the FTS side (observed, also before the column-filter change).
+- `highlight`/`snippet` read `LastFtsQuery`, connection state set by the most
+  recent MATCH; two FTS MATCH terms in one statement highlight with the last one.
 - `EvalPhrase` lower-cases phrase terms that `Tokenize` has already
   stemmed and lower-cased; harmless but redundant.

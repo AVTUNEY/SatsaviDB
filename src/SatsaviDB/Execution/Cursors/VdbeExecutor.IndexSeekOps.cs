@@ -138,12 +138,12 @@ internal sealed partial class VdbeExecutor
                 (aMem[op.P3 + 1].Flags & MemFlags.Int) != 0 &&
                 !cur!.NativeCompositeMaterializationAttempted &&
                 ++cur.NativeCompositeSeekCount >= 32 &&
-                _v.Btree != null &&
+                cur.PBtCursor?.Pbtree is { } indexBtree &&
                 cur.IndexData != null)
             {
                 cur.NativeCompositeMaterializationAttempted = true;
                 var loadRc = PersistentIndexStore.LoadBounded(
-                    _v.Btree, cur.IndexData, 1024, out bool loaded);
+                    indexBtree, cur.IndexData, 1024, out bool loaded);
                 if (loadRc != ResultCode.OK)
                 {
                     _v.ZErrMsg = $"persistent index materialization failed: {loadRc}";

@@ -17,12 +17,11 @@ Populated from the module docs' "Known issues and risks" sections; triage into `
 | ID | Behavior | Current state | Evidence |
 |---|---|---|---|
 | G17 | Identifier case | Folded to lower case (result column names, messages) | PLAN W1b.8 |
-| G18 | `TEMP` / `TEMPORARY` objects | Rejected with an explicit error (not implemented) | PLAN W0.7 |
 | G19 | `VACUUM INTO` | Rejected with an explicit error | front-end review |
 | G20 | FTS `-term` | Excludes the term (FTS3/4 style); FTS5 reads `-` as a column filter | front-end review |
 | G21 | `INDEXED BY name` | Accepted; the index name is not checked | front-end review |
 | G23 | RIGHT JOIN after another join; mixed window specs in one SELECT | Rejected with an explicit error | PLAN W1d.7, W1d.8 |
 | G24 | Type affinity in comparisons and INSERT; collation in GROUP BY/count(DISTINCT)/min/max; UNIQUE NOCASE | Wrong results | PLAN W5.31, W5.44 |
 | G25 | `INT PRIMARY KEY` | Treated as a rowid alias (SQLite: only `INTEGER PRIMARY KEY`) | PLAN W5.43 |
-| G26 | AUTOINCREMENT on attached databases | Rejected | ADR-0019 |
-| G27 | ATTACH | Unsafe (no commit for attached files, lost indexes/triggers) | PLAN W5.40 |
+| G26 | AUTOINCREMENT, virtual tables, ANALYZE on attached/temp databases | Rejected or unsupported | ADR-0019, PLAN W5.55 |
+| G28 | WAL, in-memory and journal-off attached files | Atomic per file only (as SQLite) | ADR-0020 |

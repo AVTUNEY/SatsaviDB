@@ -92,7 +92,7 @@ internal static partial class ExprCompiler
             b.AllocCursor(innerCursor + 1);
             var openDone = b.MakeLabel();
             b.AddOp2(Opcode.Once, b.Vdbe.NOp, openDone);
-            b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+            SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, innerCursor, innerTable.RootPage, innerTable);
             b.ResolveLabel(openDone);
 
             var keyRegister = ctx.AllocTemp();
@@ -144,7 +144,7 @@ internal static partial class ExprCompiler
             return false;
 
         IndexInfo? matchIdx = null;
-        foreach (var idx in ctx.Schema.IndexesForTable(innerTable.Name))
+        foreach (var idx in ctx.Schema.IndexesForTable(innerTable))
         {
             if (idx.WhereExpr != null) continue;
             if (idx.ColumnIndexes.Count >= 1 && idx.ColumnIndexes[0] == innerCol)
@@ -159,7 +159,7 @@ internal static partial class ExprCompiler
         b.AllocCursor(innerCursor + 1);
         int openReadDone = b.MakeLabel();
         b.AddOp2(Opcode.Once, b.Vdbe.NOp, openReadDone);
-        b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, innerCursor, innerTable.RootPage, innerTable);
         b.ResolveLabel(openReadDone);
 
         int idxCsr = b.NextCursorSlot;
@@ -239,7 +239,7 @@ internal static partial class ExprCompiler
                 continue;
 
             IndexInfo? matchIdx = null;
-            foreach (var idx in ctx.Schema.IndexesForTable(innerTable.Name))
+            foreach (var idx in ctx.Schema.IndexesForTable(innerTable))
             {
                 if (idx.WhereExpr != null) continue;
                 if (idx.ColumnIndexes.Count >= 1 && idx.ColumnIndexes[0] == innerCol)
@@ -253,7 +253,7 @@ internal static partial class ExprCompiler
             b.AllocCursor(innerCursor + 1);
             int openReadDone = b.MakeLabel();
             b.AddOp2(Opcode.Once, b.Vdbe.NOp, openReadDone);
-            b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+            SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, innerCursor, innerTable.RootPage, innerTable);
             b.ResolveLabel(openReadDone);
 
             int idxCsr = b.NextCursorSlot;
@@ -298,7 +298,7 @@ internal static partial class ExprCompiler
             b.AllocCursor(innerCursor + 1);
             int openReadDone = b.MakeLabel();
             b.AddOp2(Opcode.Once, b.Vdbe.NOp, openReadDone);
-            b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+            SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, innerCursor, innerTable.RootPage, innerTable);
             b.ResolveLabel(openReadDone);
 
             ctx.PushInlineScope((innerAlias, innerTable, innerCursor));
@@ -338,7 +338,7 @@ internal static partial class ExprCompiler
         b.AllocCursor(innerCursor + 1);
         int openReadDone = b.MakeLabel();
         b.AddOp2(Opcode.Once, b.Vdbe.NOp, openReadDone);
-        b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, innerCursor, innerTable.RootPage, innerTable);
         b.ResolveLabel(openReadDone);
 
         ctx.PushInlineScope((innerAlias, innerTable, innerCursor));
@@ -378,7 +378,7 @@ internal static partial class ExprCompiler
                     continue;
 
                 IndexInfo? matchIdx = null;
-                foreach (var idx in ctx.Schema.IndexesForTable(innerTable.Name))
+                foreach (var idx in ctx.Schema.IndexesForTable(innerTable))
                 {
                     if (idx.WhereExpr != null) continue;
                     if (idx.ColumnIndexes.Count >= 1 && idx.ColumnIndexes[0] == innerCol)
@@ -490,7 +490,7 @@ internal static partial class ExprCompiler
         b.AllocCursor(innerCursor + 1);
         int openReadDone = b.MakeLabel();
         b.AddOp2(Opcode.Once, b.Vdbe.NOp, openReadDone);
-        b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, innerCursor, innerTable.RootPage, innerTable);
         b.ResolveLabel(openReadDone);
 
         int keyReg = ctx.AllocTemp();
@@ -560,7 +560,7 @@ internal static partial class ExprCompiler
         b.AllocCursor(innerCursor + 1);
         int openReadDone = b.MakeLabel();
         b.AddOp2(Opcode.Once, b.Vdbe.NOp, openReadDone);
-        b.AddOp3(Opcode.OpenRead, innerCursor, innerTable.RootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, innerCursor, innerTable.RootPage, innerTable);
         b.ResolveLabel(openReadDone);
 
         int keyReg = ctx.AllocTemp();

@@ -26,7 +26,7 @@ internal sealed partial class VdbeExecutor
 
                 if (nCols2 > 0 && !string.IsNullOrEmpty(tableName))
                 {
-                    var trigTable = trigConn.Schema.FindTable(tableName, "main");
+                    var trigTable = trigConn.Schema.FindTableByKey(tableName);
                     if (trigTable != null)
                     {
                         trigConn.Schema.TriggerTableInfo = trigTable;

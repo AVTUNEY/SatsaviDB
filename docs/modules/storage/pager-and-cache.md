@@ -91,13 +91,17 @@ rollback path (see [rollback-journal.md](rollback-journal.md)); state becomes
 (delete/truncate/zero header), releases all locks (and the WAL reader slot),
 and returns to `Open` (`Reader` for memory DBs).
 
-**Rollback.** File DBs replay the journal (`PlaybackJournal`) — which also
+**Rollback.** After a phase one that named a super-journal which no longer exists, the transaction
+is committed: the pager keeps its pages and only deletes the journal (`IsCommittedBySuperJournal`,
+[rollback-journal.md](rollback-journal.md#multi-file-commits-super-journal)). Otherwise file DBs replay the journal (`PlaybackJournal`) — which also
 restores cached pages — sync the database when the commit had already written
 it, then delete the journal (kept as a hot journal if replay or sync fails;
 see [rollback-journal.md](rollback-journal.md)); memory DBs restore the
 transaction write snapshot. `_dbSize` reverts to `_dbOrigSize`.
 
-**Savepoints.** `OpenSavepoint`/`BeginNamedSavepoint` take a `PCache` write
+**Savepoints.** `SavepointNames` lists the open named savepoints; an attached database that joins a
+write transaction opens the same names (see [../api/attached-databases.md](../api/attached-databases.md)).
+`OpenSavepoint`/`BeginNamedSavepoint` take a `PCache` write
 snapshot; pages are copied into every open snapshot the first time they are
 written after it (`CaptureWriteSnapshots`, also from `TruncateImage` and
 `MovePage`). Rolling back restores from the snapshot, so journal playback is

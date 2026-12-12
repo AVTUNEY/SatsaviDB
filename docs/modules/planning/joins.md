@@ -48,6 +48,9 @@ RowidLookupJoin > IndexedJoin > HashJoin > NestedLoopJoin, decided from the firs
 
 ## Invariants
 
+- Without ANALYZE statistics, `JoinOrderPlanner` estimates an index probe at one row per key prefix
+  (the historical assumption): table size alone cannot establish fanout.
+
 - Reordering is applied only to inner joins of plain tables; outer joins keep source order (both `CanReorder` and every reorder rule check `JoinType`).
 - `JoinOrderPlan.OriginalIndexes` is a permutation; `PlanInvariantValidator` checks it and that observed physical join kinds equal `JoinStrategies`.
 - `ApplyBestOrder` must succeed whenever `Plan` says `Reordered`; `SelectPlanBuilder.Build` throws otherwise.

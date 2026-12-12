@@ -18,6 +18,11 @@ which `PhysicalPlanCompiler.TryCompile` calls inside a
 
 ## Name resolution (`NameResolver`)
 
+Before `NameResolver` runs, `SchemaQualifier.ResolveSearchOrder` (called by `SqlStatementCompiler.Compile`)
+writes the schema of every unqualified table found outside main into the AST and binds
+`schema.table.column` references ([schema.md](schema.md)); the resolver itself looks tables up by
+`SchemaName ?? "main"`.
+
 `Binding/NameResolver.cs` validates every column reference before code
 generation, the way SQLite's resolver does, and is the only place that
 raises "no such column: X", "no such column: T.X", "ambiguous column name:

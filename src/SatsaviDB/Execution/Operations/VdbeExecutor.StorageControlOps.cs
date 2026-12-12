@@ -15,23 +15,29 @@ internal sealed partial class VdbeExecutor
         "wal"
     ];
 
-    private void ExecuteClear(in VdbeOp op, Mem[] registers)
+    private bool ExecuteClear(in VdbeOp op, Mem[] registers)
     {
-        if (_v.Btree == null)
-            return;
+        if (!TryResolveDatabaseBtree(op.P4.Z, write: true, out BTree? btree))
+            return false;
+        if (btree == null)
+            return true;
 
-        _v.Btree.ClearTable((uint)op.P1, out long deletedCount);
+        btree.ClearTable((uint)op.P1, out long deletedCount);
         if (op.P3 == 0)
-            return;
+            return true;
         _v.NChange += deletedCount;
         if (op.P3 > 0)
             registers[op.P3].SetInt64(IntVal(registers[op.P3]) + deletedCount);
+        return true;
     }
 
-    private void ExecuteDestroy(in VdbeOp op, Mem[] registers)
+    private bool ExecuteDestroy(in VdbeOp op, Mem[] registers)
     {
-        _v.Btree?.DropTable((uint)op.P1, out _);
+        if (!TryResolveDatabaseBtree(op.P4.Z, write: true, out BTree? btree))
+            return false;
+        btree?.DropTable((uint)op.P1, out _);
         registers[op.P2].SetInt64(0);
+        return true;
     }
 
     private void ExecuteCheckpoint(in VdbeOp op, Mem[] registers)

@@ -1,5 +1,9 @@
 namespace SatsaviDB.Compiler;
 
+internal readonly record struct FtsPhraseInstance(int Phrase, int Column, int Token, int Length);
+
+internal readonly record struct FtsToken(int Start, int End, string Stem);
+
 internal class FtsIndex
 {
     public List<string> ContentColumns = new();
@@ -178,6 +182,87 @@ internal class FtsIndex
             }
         }
         return result;
+    }
+
+    public List<FtsPhraseInstance> FindPhraseInstances(long rowid, string query)
+    {
+        var instances = new List<FtsPhraseInstance>();
+        if (!Docs.TryGetValue(rowid, out var values))
+            return instances;
+        var phrases = new List<(string[] Terms, bool Stemmed, HashSet<int>? Columns)>();
+        CollectPhrases(ParseQuery(query), phrases);
+        for (int column = 1; column < values.Length; column++)
+        {
+            var tokens = TokenizeWithOffsets(values[column]);
+            for (int phrase = 0; phrase < phrases.Count; phrase++)
+            {
+                var (terms, stemmed, columns) = phrases[phrase];
+                if (terms.Length == 0 || (columns != null && !columns.Contains(column)))
+                    continue;
+                for (int start = 0; start + terms.Length <= tokens.Count; start++)
+                {
+                    bool matched = true;
+                    for (int k = 0; k < terms.Length && matched; k++)
+                        matched = TokenMatchesTerm(tokens[start + k].Stem, terms[k], stemmed);
+                    if (matched)
+                        instances.Add(new FtsPhraseInstance(phrase, column, start, terms.Length));
+                }
+            }
+        }
+
+        instances.Sort(static (a, b) => a.Column != b.Column ? a.Column.CompareTo(b.Column) : a.Token.CompareTo(b.Token));
+        return instances;
+    }
+
+    public static List<FtsToken> TokenizeWithOffsets(string? text)
+    {
+        var tokens = new List<FtsToken>();
+        if (string.IsNullOrEmpty(text))
+            return tokens;
+        int start = -1;
+        for (int i = 0; i <= text.Length; i++)
+        {
+            bool isWordChar = i < text.Length && (char.IsLetterOrDigit(text[i]) || text[i] == '_');
+            if (isWordChar && start < 0)
+            {
+                start = i;
+            }
+            else if (!isWordChar && start >= 0)
+            {
+                tokens.Add(new FtsToken(start, i, PorterStem(text[start..i].ToLowerInvariant())));
+                start = -1;
+            }
+        }
+
+        return tokens;
+    }
+
+    private static bool TokenMatchesTerm(string stem, string term, bool stemmed)
+    {
+        if (stemmed)
+            return string.Equals(stem, term, StringComparison.Ordinal);
+        if (term.EndsWith("*", StringComparison.Ordinal))
+            return stem.StartsWith(PorterStem(term[..^1].ToLowerInvariant()), StringComparison.Ordinal);
+        return string.Equals(stem, PorterStem(term.ToLowerInvariant()), StringComparison.Ordinal);
+    }
+
+    private static void CollectPhrases(QueryNode? node, List<(string[] Terms, bool Stemmed, HashSet<int>? Columns)> phrases)
+    {
+        if (node == null)
+            return;
+        if (node.Kind == QueryNodeKind.Term)
+        {
+            phrases.Add((new[] { node.Term! }, false, node.Columns));
+            return;
+        }
+        if (node.Kind == QueryNodeKind.Phrase)
+        {
+            phrases.Add((node.PhraseTerms!.ToArray(), true, node.Columns));
+            return;
+        }
+        CollectPhrases(node.Left, phrases);
+        if (node.Kind != QueryNodeKind.Not)
+            CollectPhrases(node.Right, phrases);
     }
 
     public List<string> ParseQueryTerms(string query)

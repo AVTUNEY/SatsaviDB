@@ -411,9 +411,9 @@ internal sealed partial class Parser
                 string colName = ExpectName();
                 if (_tok.TryConsume(TokenType.Dot))
                 {
-
                     string actualCol = ExpectName();
-                    return new Expr { Kind = ExprKind.Column, TableName = colName, Name = actualCol };
+                    _sawSchemaQualifiedColumn = true;
+                    return new Expr { Kind = ExprKind.Column, SchemaName = name, TableName = colName, Name = actualCol };
                 }
                 return new Expr { Kind = ExprKind.Column, TableName = name, Name = colName };
             }

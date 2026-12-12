@@ -27,6 +27,7 @@ internal class Expr
     public ExprKind Kind;
     public string? Name;
     public string? TableName;
+    public string? SchemaName;
     public long IntVal;
     public double FloatVal;
     public string? StrVal;

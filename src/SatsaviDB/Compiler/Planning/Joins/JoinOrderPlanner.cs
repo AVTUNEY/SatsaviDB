@@ -491,7 +491,7 @@ internal static class JoinOrderPlanner
             }
         }
 
-        foreach (var index in schema.IndexesForTable(innerTable.Name))
+        foreach (var index in schema.IndexesForTable(innerTable))
         {
             if (index.WhereExpr != null || index.Columns.Count == 0)
                 continue;
@@ -503,8 +503,6 @@ internal static class JoinOrderPlanner
             if (prefixColumns == 0)
                 continue;
 
-            // Preserve the historical one-row assumption until ANALYZE provides
-            // distribution evidence; table size alone cannot establish fanout.
             long estimate = index.Statistics?.AverageRowsPerPrefix(prefixColumns) ?? 1;
             rowsPerProbe = Math.Min(rowsPerProbe, Math.Max(1, estimate));
         }
@@ -574,7 +572,7 @@ internal static class JoinOrderPlanner
         if (QueryPlanningHelpers.IsIntegerPrimaryKey(column))
             return true;
 
-        foreach (var index in schema.IndexesForTable(innerTable.Name))
+        foreach (var index in schema.IndexesForTable(innerTable))
             if (index.WhereExpr == null &&
                 index.Columns.Count > 0 &&
                 string.Equals(index.Columns[0], column.Name, StringComparison.OrdinalIgnoreCase))

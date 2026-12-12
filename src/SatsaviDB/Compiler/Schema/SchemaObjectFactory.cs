@@ -23,20 +23,28 @@ internal static class SchemaObjectFactory
         }
     }
 
-    internal static TableInfo CreateTable(CreateTableStmt ct, DatabaseSchema schema, string? sql)
+    internal static TableInfo CreateTable(CreateTableStmt ct, DatabaseSchema schema, string? sql,
+        RowidAliasRule rowidRule = RowidAliasRule.LegacyIntegerPrefix)
     {
         var table = new TableInfo
         {
             Name = ct.Table,
-            Schema = ct.Schema ?? "main",
+            Schema = DatabaseSchema.IsMainSchema(ct.Schema) ? "main" : ct.Schema!,
             IsView = ct.IsView,
             IsStrict = ct.Strict,
             WithoutRowid = ct.WithoutRowId,
             Sql = sql,
+            RowidRule = rowidRule,
         };
 
         if (ct.IsView && ct.AsSelect != null)
+        {
+            if (!DdlCompiler.IsTempSchema(table.Schema))
+                SchemaQualifier.Qualify(ct.AsSelect, table.Schema);
+            else
+                SchemaQualifier.QualifyBySearchOrder(ct.AsSelect, schema);
             table.ViewSql = StatementSerializer.SelectToSql(ct.AsSelect);
+        }
         if (ct.AsSelect != null && ct.Columns.Count == 0)
             AddSelectColumns(table, ct.AsSelect, schema);
 
@@ -66,6 +74,9 @@ internal static class SchemaObjectFactory
             ValidateStrictColumnTypes(ct);
 
         AssignPrimaryKey(table, ct);
+        int alias = RowidAliasColumn(ct, rowidRule);
+        if (alias >= 0 && alias < table.Columns.Count)
+            table.Columns[alias].IsRowidAlias = true;
         table.Autoincrement = table.Columns.Exists(column => column.Autoincrement);
         AddCheckConstraints(table, ct);
         AddForeignKeys(table, ct);
@@ -97,12 +108,74 @@ internal static class SchemaObjectFactory
     {
         for (int i = 0; i < table.Columns.Count; i++)
         {
-            if (table.Columns[i].PrimaryKey)
-                return QueryPlanningHelpers.IsIntegerPrimaryKey(table.Columns[i]) ? i : -1;
+            if (table.Columns[i].IsRowidAlias)
+                return i;
         }
 
         return -1;
     }
+
+    internal static RowidAliasRule RowidRuleForNewTable(CreateTableStmt ct)
+        => !ct.IsView && !ct.WithoutRowId &&
+           RowidAliasColumn(ct, RowidAliasRule.LegacyIntegerPrefix) != RowidAliasColumn(ct, RowidAliasRule.IntegerPrimaryKey)
+            ? RowidAliasRule.IntegerPrimaryKey
+            : RowidAliasRule.LegacyIntegerPrefix;
+
+    internal static void MarkLegacyRowidAlias(TableInfo table)
+    {
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            if (!table.Columns[i].PrimaryKey)
+                continue;
+            table.Columns[i].IsRowidAlias = HasLegacyIntegerType(table.Columns[i].TypeName);
+            return;
+        }
+    }
+
+    private static int RowidAliasColumn(CreateTableStmt ct, RowidAliasRule rule)
+    {
+        if (ct.IsView)
+            return -1;
+        if (rule == RowidAliasRule.LegacyIntegerPrefix || ct.WithoutRowId)
+            return LegacyRowidAliasColumn(ct);
+
+        for (int i = 0; i < ct.Columns.Count; i++)
+        {
+            if (ct.Columns[i].PrimaryKey)
+                return IsIntegerType(ct.Columns[i]) && !ct.Columns[i].PrimaryKeyDescending ? i : -1;
+        }
+
+        foreach (var constraint in ct.Constraints)
+        {
+            if (constraint.Type != TableConstraint.Kind.PrimaryKey)
+                continue;
+            if (constraint.Columns.Count != 1)
+                return -1;
+            int column = ct.Columns.FindIndex(definition =>
+                string.Equals(definition.Name, constraint.Columns[0], StringComparison.OrdinalIgnoreCase));
+            return column >= 0 && IsIntegerType(ct.Columns[column]) ? column : -1;
+        }
+
+        return -1;
+    }
+
+    private static int LegacyRowidAliasColumn(CreateTableStmt ct)
+    {
+        for (int i = 0; i < ct.Columns.Count; i++)
+        {
+            if (ct.Columns[i].PrimaryKey)
+                return HasLegacyIntegerType(ct.Columns[i].TypeName) ? i : -1;
+        }
+
+        return -1;
+    }
+
+    private static bool HasLegacyIntegerType(string? typeName)
+        => (typeName ?? "").StartsWith("INT", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsIntegerType(ColumnDef definition)
+        => !definition.TypeHasArguments &&
+           string.Equals(definition.TypeName?.Trim(), "INTEGER", StringComparison.OrdinalIgnoreCase);
 
     internal static bool NeedsPrimaryKeyIndex(TableInfo table)
         => (table.PkColumnIndex >= 0 || table.PrimaryKeyColumns.Count > 0) && RowidAliasColumn(table) < 0;
@@ -147,11 +220,21 @@ internal static class SchemaObjectFactory
             indexes.Add(index);
     }
 
-    internal static TriggerInfo CreateTrigger(CreateTriggerStmt ct, string? sql)
-        => new()
+    internal static TriggerInfo CreateTrigger(CreateTriggerStmt ct, string? sql, string schema = "main",
+        string? tableSchema = null)
+    {
+        string fixedSchema = DatabaseSchema.IsMainSchema(schema) ? "main" : schema;
+        if (!DdlCompiler.IsTempSchema(fixedSchema))
+        {
+            SchemaQualifier.QualifyExpression(ct.When, fixedSchema);
+            foreach (var statement in ct.Body)
+                SchemaQualifier.Qualify(statement, fixedSchema);
+        }
+        return new TriggerInfo
         {
             Name = ct.Name,
-            Schema = ct.Schema ?? "main",
+            Schema = fixedSchema,
+            TableSchema = DatabaseSchema.IsMainSchema(tableSchema ?? fixedSchema) ? "main" : tableSchema ?? fixedSchema,
             Timing = ct.Timing,
             Event = ct.Event,
             Table = ct.Table,
@@ -160,6 +243,7 @@ internal static class SchemaObjectFactory
             UpdateCols = ct.UpdateCols,
             Sql = sql,
         };
+    }
 
     internal static TableInfo? CreateVirtualTable(CreateVirtualTableStmt cvt, string? sql)
     {
@@ -252,6 +336,7 @@ internal static class SchemaObjectFactory
                 Name = columnNames[i],
                 TypeName = i == 0 ? "INTEGER" : "REAL",
                 PrimaryKey = i == 0,
+                IsRowidAlias = i == 0,
                 Index = i,
             });
         }
@@ -271,11 +356,11 @@ internal static class SchemaObjectFactory
     {
         var index = new IndexInfo
         {
-            Name = $"satsavi_autoindex_{tableName}_{string.Join("_", columns)}",
             TableName = tableName,
             Unique = true,
             IsAutoIndex = true,
         };
+        index.AssignName(table.Schema, $"satsavi_autoindex_{tableName}_{string.Join("_", columns)}");
         foreach (string column in columns)
             index.TryAddIndexedColumn(table, AutoIndexColumn(column));
 

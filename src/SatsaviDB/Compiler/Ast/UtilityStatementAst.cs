@@ -31,6 +31,7 @@ internal class CreateTriggerStmt : Statement
     public TriggerEvent Event;
     public List<string>? UpdateCols;
     public string Table = "";
+    public string? TableSchema;
     public List<Statement> Body = new();
     public Expr? When;
 }

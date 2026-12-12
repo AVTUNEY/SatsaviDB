@@ -92,7 +92,7 @@ internal static partial class PhysicalPlanCompiler
                 return false;
         }
 
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (index.ColumnIndexes.Count < projectedColumns.Count)
                 continue;

@@ -23,7 +23,7 @@ internal static partial class DmlCompiler
 
         if (table?.IsView == true && !string.IsNullOrEmpty(table.ViewSql))
         {
-            if (schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf,
+            if (schema.TriggersForTable(table, TriggerEvent.Update, TriggerTiming.InsteadOf,
                 updatedColNames).Any())
             {
                 var ctx2 = new CompileContext { Builder = b, Schema = schema };
@@ -56,14 +56,14 @@ internal static partial class DmlCompiler
                     ExprCompiler.Compile(upd.Where, condReg, ctx2);
                     int skipLbl = b.MakeLabel();
                     b.AddOp2(Opcode.IfNot, condReg, skipLbl);
-                    TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
+                    TriggerCompiler.EmitTriggers(table!, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
                         newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
                         updatedCols: updatedColNames);
                     b.ResolveLabel(skipLbl);
                 }
                 else
                 {
-                    TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
+                    TriggerCompiler.EmitTriggers(table!, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
                         newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
                         updatedCols: updatedColNames);
                 }
@@ -86,57 +86,25 @@ internal static partial class DmlCompiler
         if (table.RootPage <= 0)
             throw new SatsaviException($"table {upd.Table} may not be modified");
 
-        {
-            bool updIsAttached = table != null &&
-                                 !string.IsNullOrEmpty(table.Schema) &&
-                                 !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase);
-            if (updIsAttached)
-                b.AddOp4Str(Opcode.OpenWrite, cursor, rootPage, 0, $"{table!.Schema}.{upd.Table}");
-            else
-                b.AddOp3(Opcode.OpenWrite, cursor, rootPage, 0);
-        }
-
-        var changedValueColSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < upd.Sets.Count; i++)
-        {
-            var assignment = upd.Sets[i];
-            if (!IsIdentityColumnAssignment(upd, assignment.Col, assignment.Val))
-                changedValueColSet.Add(assignment.Col);
-        }
-        var allIndexes = schema.IndexesForTable(upd.Table);
-        var updIndexes = new System.Collections.Generic.List<IndexInfo>(allIndexes.Count);
-        for (int i = 0; i < allIndexes.Count; i++)
-        {
-            var idx = allIndexes[i];
-            if (IndexDependsOnAnyColumn(idx, changedValueColSet))
-                updIndexes.Add(idx);
-        }
-        const int updIdxBase = 100;
-        for (int ii = 0; ii < updIndexes.Count; ii++)
-            b.AddOp4Str(Opcode.OpenIndex, updIdxBase + ii, 0, 0, updIndexes[ii].Name);
+        bool updIsAttached = !string.IsNullOrEmpty(table.Schema) &&
+                             !string.Equals(table.Schema, "main", StringComparison.OrdinalIgnoreCase);
+        if (updIsAttached)
+            b.AddOp4Str(Opcode.OpenWrite, cursor, rootPage, 0, $"{table.Schema}.{upd.Table}");
+        else
+            b.AddOp3(Opcode.OpenWrite, cursor, rootPage, 0);
 
         var ctx = new CompileContext { Builder = b, Schema = schema };
-        var ti = table ?? throw new SatsaviException($"no such table: {upd.Table}");
-        ctx.Tables.Add((upd.Alias ?? upd.Table, ti, cursor));
-        var updateForeignKeys = ForeignKeysApply(ti, schema) ? new ForeignKeyEmitter(b, ctx, schema) : null;
-
-        void EmitForeignKeysBeforeWrite(int oldBase, int newBase)
-            => updateForeignKeys?.EmitParentRestrictChecks(ti, oldBase, newBase, restrictOnly: true, onDelete: false, updatedColNames);
-
-        void EmitForeignKeysAfterWrite(int oldBase, int newBase)
-        {
-            if (updateForeignKeys == null)
-                return;
-            updateForeignKeys.EmitChildChecks(ti, newBase, updatedColNames);
-            updateForeignKeys.EmitParentActions(ti, oldBase, newBase, onDelete: false, updatedColNames);
-            updateForeignKeys.EmitParentRestrictChecks(ti, oldBase, newBase, restrictOnly: false, onDelete: false, updatedColNames);
-        }
+        ctx.Tables.Add((upd.Alias ?? upd.Table, table, cursor));
+        var row = new UpdateRowCompilation(upd, table, b, ctx, schema, updatedColNames);
+        var allIndexes = schema.IndexesForTable(table);
+        var updIndexes = row.MaintainedIndexes;
+        row.OpenIndexes();
 
         if (upd.Ctes != null && upd.Ctes.Count > 0)
             SetupDmlCtes(upd.Ctes, ctx, b, schema, 200);
 
         int fromCursorBase = 50;
-        var fromActualCursors = new System.Collections.Generic.List<int>();
+        var fromActualCursors = new List<int>();
         if (upd.From != null && upd.From.Count > 0)
         {
             for (int fi = 0; fi < upd.From.Count; fi++)
@@ -152,7 +120,7 @@ internal static partial class DmlCompiler
                 var fromTi = schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main") ?? MetadataCompiler.MakeStubTable(fromItem.TableName);
                 int fromRp = fromTi.RootPage > 0 ? fromTi.RootPage : 1;
                 int fCur = fromCursorBase + fi;
-                b.AddOp3(Opcode.OpenRead, fCur, fromRp, 0);
+                SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, fCur, fromRp, fromTi);
                 ctx.Tables.Add((fromItem.Alias ?? fromItem.TableName, fromTi, fCur));
                 fromActualCursors.Add(fCur);
             }
@@ -160,10 +128,10 @@ internal static partial class DmlCompiler
 
         bool needsSort = upd.OrderBy != null && upd.OrderBy.Count > 0;
         var limit = EmitLimitSetup(upd.Limit, upd.Offset, ctx, b);
+        row.AllocateRegisters();
 
         if (needsSort)
         {
-
             int sorterCur = 200;
             int nSortKeys = upd.OrderBy!.Count;
             var updDescFlags = new int[nSortKeys];
@@ -175,28 +143,19 @@ internal static partial class DmlCompiler
             int endLabel1 = b.MakeLabel();
             b.AddOp2(Opcode.Rewind, cursor, endLabel1);
             int scanTop = b.Vdbe.NOp;
-
+            int skipSorterInsert = b.MakeLabel();
             if (upd.Where != null)
             {
                 int cReg = ctx.AllocTemp();
                 ExprCompiler.Compile(upd.Where, cReg, ctx);
-                int skipSorterInsert = b.MakeLabel();
                 b.AddOp2(Opcode.IfNot, cReg, skipSorterInsert);
-                int sortKeyBase = ctx.AllocTemp(nSortKeys + 1);
-                for (int ki = 0; ki < nSortKeys; ki++)
-                    ExprCompiler.Compile(upd.OrderBy[ki].Expr, sortKeyBase + ki, ctx);
-                b.AddOp2(Opcode.Rowid, cursor, sortKeyBase + nSortKeys);
-                b.AddOp3(Opcode.SorterInsert, sorterCur, sortKeyBase, nSortKeys + 1);
-                b.ResolveLabel(skipSorterInsert);
             }
-            else
-            {
-                int sortKeyBase = ctx.AllocTemp(nSortKeys + 1);
-                for (int ki = 0; ki < nSortKeys; ki++)
-                    ExprCompiler.Compile(upd.OrderBy[ki].Expr, sortKeyBase + ki, ctx);
-                b.AddOp2(Opcode.Rowid, cursor, sortKeyBase + nSortKeys);
-                b.AddOp3(Opcode.SorterInsert, sorterCur, sortKeyBase, nSortKeys + 1);
-            }
+            int sortKeyBase = ctx.AllocTemp(nSortKeys + 1);
+            for (int ki = 0; ki < nSortKeys; ki++)
+                ExprCompiler.Compile(upd.OrderBy[ki].Expr, sortKeyBase + ki, ctx);
+            b.AddOp2(Opcode.Rowid, cursor, sortKeyBase + nSortKeys);
+            b.AddOp3(Opcode.SorterInsert, sorterCur, sortKeyBase, nSortKeys + 1);
+            b.ResolveLabel(skipSorterInsert);
             b.AddOp2(Opcode.Next, cursor, scanTop);
             b.ResolveLabel(endLabel1);
 
@@ -204,133 +163,41 @@ internal static partial class DmlCompiler
             int sortEnd = b.MakeLabel();
             b.AddOp2(Opcode.Rewind, sorterCur, sortEnd);
             int sortLoop = b.Vdbe.NOp;
-
+            int sortSkip = b.MakeLabel();
             int rowidReg = ctx.AllocTemp();
             b.AddOp3(Opcode.SorterData, sorterCur, rowidReg, 1);
-            b.AddOp3(Opcode.SeekRowid, cursor, sortEnd, rowidReg);
-
-            int sortSkip = b.MakeLabel();
+            b.AddOp3(Opcode.SeekRowid, cursor, sortSkip, rowidReg);
             EmitLimitCheck(limit, sortSkip, sortEnd, b);
-
-            int nCols2 = upd.Sets.Count > 0 ? upd.Sets.Count : 1;
-            int nUpdCols2 = table?.Columns.Count ?? nCols2;
-            int baseReg2 = ctx.AllocTemp(nCols2);
-            int recReg2 = ctx.AllocTemp();
-            for (int i = 0; i < upd.Sets.Count; i++)
-                ExprCompiler.Compile(upd.Sets[i].Val, baseReg2 + i, ctx);
-
-            int oldRowBase2 = ctx.AllocTemp(nUpdCols2);
-            for (int ci = 0; ci < nUpdCols2; ci++)
-                ExprCompiler.EmitTableColumnRead(b, cursor, ci, table, oldRowBase2 + ci);
-            int newRowBase2 = ctx.AllocTemp(nUpdCols2);
-            for (int ci = 0; ci < nUpdCols2; ci++)
-                b.AddOp2(Opcode.SCopy, oldRowBase2 + ci, newRowBase2 + ci);
-            var updColToIdx2 = new System.Collections.Generic.Dictionary<string, int>(
-                System.StringComparer.OrdinalIgnoreCase);
-            if (table != null)
-                for (int ci = 0; ci < table.Columns.Count; ci++)
-                    updColToIdx2[table.Columns[ci].Name] = ci;
-            for (int si = 0; si < upd.Sets.Count; si++)
-            {
-                string setCol2 = upd.Sets[si].Col;
-                int colIdx3 = updColToIdx2.TryGetValue(setCol2, out int found3) ? found3 : si;
-                if (colIdx3 < nUpdCols2)
-                    b.AddOp2(Opcode.SCopy, baseReg2 + si, newRowBase2 + colIdx3);
-            }
-            if (table != null)
-                ExprCompiler.EmitStorageAffinity(b, table, newRowBase2, nUpdCols2);
-            b.AddOp3(Opcode.MakeRecord, newRowBase2, nUpdCols2, recReg2);
-            EmitCheckConstraints(table, newRowBase2, upd.Table, ctx, b, schema);
-            if (table != null && table.IsStrict)
-                EmitStrictTypeChecks(table, newRowBase2, b);
-            TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
-                newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
-                updatedCols: updatedColNames);
-            EmitForeignKeysBeforeWrite(oldRowBase2, newRowBase2);
-            for (int ii = 0; ii < updIndexes.Count; ii++)
-                EmitIndexEntryWrite(Opcode.IdxDelete, updIdxBase + ii, updIndexes[ii], oldRowBase2, nUpdCols2, rowidReg, ctx, table, upd.Table);
-            EmitPositionedUpdateInsert(b, cursor, recReg2, rowidReg);
-            for (int ii = 0; ii < updIndexes.Count; ii++)
-                EmitIndexEntryWrite(Opcode.IdxInsert, updIdxBase + ii, updIndexes[ii], newRowBase2, nUpdCols2, rowidReg, ctx, table, upd.Table);
-            EmitForeignKeysAfterWrite(oldRowBase2, newRowBase2);
-            TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
-                newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
-                updatedCols: updatedColNames);
-
-            if (upd.Returning != null && upd.Returning.Count > 0)
-                EmitReturningFromRegs(upd.Returning, newRowBase2, nUpdCols2, rowidReg, table, ctx, b);
-
+            row.EmitRow(sortSkip);
             b.ResolveLabel(sortSkip);
             b.AddOp2(Opcode.SorterNext, sorterCur, sortLoop);
             b.ResolveLabel(sortEnd);
         }
         else
         {
-
-            int nUpdCols = table?.Columns.Count ?? (upd.Sets.Count > 0 ? upd.Sets.Count : 1);
-            int nCols = upd.Sets.Count > 0 ? upd.Sets.Count : 1;
-            int baseReg = ctx.AllocTemp(nCols);
-            int rowidReg = ctx.AllocTemp();
-            int recReg = ctx.AllocTemp();
-            int oldRowBase = ctx.AllocTemp(nUpdCols);
-            int newRowBase = ctx.AllocTemp(nUpdCols);
-            var updColToIdx = new System.Collections.Generic.Dictionary<string, int>(
-                System.StringComparer.OrdinalIgnoreCase);
-            if (table != null)
-                for (int ci = 0; ci < table.Columns.Count; ci++)
-                    updColToIdx[table.Columns[ci].Name] = ci;
-            int patchColumnIndex = CanUseSingleColumnRecordPatch(upd, table!, schema, updIndexes)
-                ? table!.ColumnIndex(upd.Sets[0].Col)
+            int nUpdCols = table.Columns.Count;
+            int fastRowidReg = ctx.AllocTemp();
+            int fastRecordReg = ctx.AllocTemp();
+            int fastValueReg = ctx.AllocTemp();
+            int fastRowBase = ctx.AllocTemp(Math.Max(nUpdCols, 1));
+            int patchColumnIndex = !row.MovesRows && CanUseSingleColumnRecordPatch(upd, table, schema, updIndexes)
+                ? table.ColumnIndex(upd.Sets[0].Col)
                 : -1;
 
-            void EmitUpdateBody()
+            void EmitUpdateBody(int skipLabel)
             {
                 if (patchColumnIndex >= 0)
                 {
-                    b.AddOp2(Opcode.Rowid, cursor, rowidReg);
-                    ExprCompiler.Compile(upd.Sets[0].Val, baseReg, ctx);
-                    ExprCompiler.EmitColumnStorageAffinity(b, table!, patchColumnIndex, baseReg);
+                    b.AddOp2(Opcode.Rowid, cursor, fastRowidReg);
+                    ExprCompiler.Compile(upd.Sets[0].Val, fastValueReg, ctx);
+                    ExprCompiler.EmitColumnStorageAffinity(b, table, patchColumnIndex, fastValueReg);
                     int patchAddr = b.AddOp4Int(
-                        Opcode.PatchRecord, cursor, baseReg, recReg, patchColumnIndex);
+                        Opcode.PatchRecord, cursor, fastValueReg, fastRecordReg, patchColumnIndex);
                     b.Vdbe.AOp[patchAddr].P5 = VdbeOpFlags.PatchInPlaceAndSkipInsert;
-                    EmitPositionedUpdateInsert(b, cursor, recReg, rowidReg);
+                    EmitPositionedUpdateInsert(b, cursor, fastRecordReg, fastRowidReg);
                     return;
                 }
-                for (int ci = 0; ci < nUpdCols; ci++)
-                    ExprCompiler.EmitTableColumnRead(b, cursor, ci, table, oldRowBase + ci);
-                b.AddOp2(Opcode.Rowid, cursor, rowidReg);
-                for (int i = 0; i < upd.Sets.Count; i++)
-                    ExprCompiler.Compile(upd.Sets[i].Val, baseReg + i, ctx);
-                for (int ci = 0; ci < nUpdCols; ci++)
-                    b.AddOp2(Opcode.SCopy, oldRowBase + ci, newRowBase + ci);
-                for (int si = 0; si < upd.Sets.Count; si++)
-                {
-                    string setColU = upd.Sets[si].Col;
-                    int colIdxU = updColToIdx.TryGetValue(setColU, out int foundU) ? foundU : si;
-                    if (colIdxU < nUpdCols)
-                        b.AddOp2(Opcode.SCopy, baseReg + si, newRowBase + colIdxU);
-                }
-                if (table != null)
-                    ExprCompiler.EmitStorageAffinity(b, table, newRowBase, nUpdCols);
-                for (int ii = 0; ii < updIndexes.Count; ii++)
-                    EmitIndexEntryWrite(Opcode.IdxDelete, updIdxBase + ii, updIndexes[ii], oldRowBase, nUpdCols, rowidReg, ctx, table, upd.Table);
-                b.AddOp3(Opcode.MakeRecord, newRowBase, nUpdCols, recReg);
-                EmitCheckConstraints(table, newRowBase, upd.Table, ctx, b, schema);
-                if (table != null && table.IsStrict)
-                    EmitStrictTypeChecks(table, newRowBase, b);
-                TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
-                    newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
-                    updatedCols: updatedColNames);
-                EmitForeignKeysBeforeWrite(oldRowBase, newRowBase);
-                EmitPositionedUpdateInsert(b, cursor, recReg, rowidReg);
-                for (int ii = 0; ii < updIndexes.Count; ii++)
-                    EmitIndexEntryWrite(Opcode.IdxInsert, updIdxBase + ii, updIndexes[ii], newRowBase, nUpdCols, rowidReg, ctx, table, upd.Table);
-                EmitForeignKeysAfterWrite(oldRowBase, newRowBase);
-                TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
-                    newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
-                    updatedCols: updatedColNames);
-                if (upd.Returning != null && upd.Returning.Count > 0)
-                    EmitReturningFromRegs(upd.Returning, newRowBase, nUpdCols, rowidReg, table, ctx, b);
+                row.EmitRow(skipLabel);
             }
 
             bool hasFrom = upd.From != null && upd.From.Count > 0;
@@ -338,16 +205,16 @@ internal static partial class DmlCompiler
                 ComparisonLiteralAffinity.Apply(upd.Where, upd.Alias ?? upd.Table, table!);
             var updTerms = CollectWhereTerms(upd.Where);
             var updQPlan = (!hasFrom && upd.Where != null)
-                ? SelectQueryPlan(updTerms, upd.Alias ?? upd.Table, table!, schema)
+                ? SelectQueryPlan(updTerms, upd.Alias ?? upd.Table, table, schema)
                 : new QueryPlan();
             MarkUntrackedResidualIfNeeded(upd.Where, updQPlan);
             bool canUseRowidFastUpdate =
                 updQPlan.Type == QueryPlan.PlanType.RowidEquality &&
-                CanUseRowidUpdateFastPath(upd, table!, schema, allIndexes);
+                !row.MovesRows &&
+                CanUseRowidUpdateFastPath(upd, table, schema, allIndexes);
 
             if (updQPlan.Type == QueryPlan.PlanType.RowidEquality)
             {
-
                 int rowidRegU = ctx.AllocTemp();
                 ExprCompiler.Compile(updQPlan.EqualityTerm!.Value.ValueExpr, rowidRegU, ctx);
                 int exitLU = b.MakeLabel();
@@ -361,11 +228,11 @@ internal static partial class DmlCompiler
                 EmitLimitCheck(limit, exitLU, exitLU, b);
                 if (canUseRowidFastUpdate)
                 {
-                    EmitRowidFastUpdateBody(upd, b, ctx, table!, cursor, rowidReg, newRowBase, nUpdCols, recReg);
+                    EmitRowidFastUpdateBody(upd, b, ctx, table, cursor, fastRowidReg, fastRowBase, nUpdCols, fastRecordReg);
                     b.Vdbe.SkipsStatementJournal = !IsReferencedByForeignKey(upd.Table, schema);
                 }
                 else
-                    EmitUpdateBody();
+                    EmitUpdateBody(exitLU);
                 b.ResolveLabel(exitLU);
             }
             else if (updQPlan.Type == QueryPlan.PlanType.RowidRange)
@@ -408,27 +275,15 @@ internal static partial class DmlCompiler
                 b.AddOp2(Opcode.Next, cursor, loopTopU);
                 b.ResolveLabel(exitLU);
 
-                int drainEndLU = b.MakeLabel();
-                int drainTopLU = b.Vdbe.NOp;
-                int updateRowidReg = ctx.AllocTemp();
-                b.AddOp3(Opcode.RowidListRead, rangeUpdateRowidsReg, drainEndLU, updateRowidReg);
-                int seekSkipLU = b.MakeLabel();
-                b.AddOp3(Opcode.SeekRowid, cursor, seekSkipLU, updateRowidReg);
-                EmitLimitCheck(limit, seekSkipLU, drainEndLU, b);
-                EmitUpdateBody();
-                b.ResolveLabel(seekSkipLU);
-                b.AddOp2(Opcode.Goto, 0, drainTopLU);
-                b.ResolveLabel(drainEndLU);
+                EmitRowidListDrain(rangeUpdateRowidsReg, cursor, limit, ctx, b, EmitUpdateBody);
             }
             else if ((updQPlan.Type == QueryPlan.PlanType.IndexEquality ||
                       updQPlan.Type == QueryPlan.PlanType.IndexRange) &&
                      schema.FindIndex(updQPlan.IndexName!) != null)
             {
-
-                int seekIdxCsrU = updIdxBase + updIndexes.Count;
+                int seekIdxCsrU = UpdateIndexCursorBase + row.OpenIndexCount;
                 b.AddOp4Str(Opcode.OpenIndex, seekIdxCsrU, 0, 0, updQPlan.IndexName!);
-                bool mutatesSeekIndex = updIndexes.Any(index =>
-                    string.Equals(index.Name, updQPlan.IndexName, StringComparison.OrdinalIgnoreCase));
+                bool collectFirst = row.NeedsTwoPass || row.Maintains(updQPlan.IndexName!);
 
                 int keyRegU = ctx.AllocTemp();
                 int scanEndLU2 = b.MakeLabel();
@@ -461,7 +316,7 @@ internal static partial class DmlCompiler
                     b.AddOp4Int(stopOpU, seekIdxCsrU, scanEndLU2, ubRegU, 1);
                 }
 
-                if (!mutatesSeekIndex)
+                if (!collectFirst)
                 {
                     int idxRowRegU = ctx.AllocTemp();
                     b.AddOp2(Opcode.IdxRowid, seekIdxCsrU, idxRowRegU);
@@ -476,7 +331,7 @@ internal static partial class DmlCompiler
                     }
                     EmitLimitCheck(limit, skipLU, scanEndLU2, b);
 
-                    EmitUpdateBody();
+                    EmitUpdateBody(skipLU);
 
                     b.ResolveLabel(skipLU);
                     b.AddOp2(Opcode.Next, seekIdxCsrU, loopTopU);
@@ -486,69 +341,97 @@ internal static partial class DmlCompiler
                 {
                     int indexUpdateRowidsReg = ctx.AllocTemp();
                     int collectRowidRegU = ctx.AllocTemp();
+                    int skipCollect = b.MakeLabel();
                     b.AddOp2(Opcode.IdxRowid, seekIdxCsrU, collectRowidRegU);
+                    if (upd.Where != null && updQPlan.RemainingTerms.Count > 0)
+                    {
+                        b.AddOp3(Opcode.NotExists, cursor, skipCollect, collectRowidRegU);
+                        int condRegU2 = ctx.AllocTemp();
+                        ExprCompiler.Compile(upd.Where, condRegU2, ctx);
+                        b.AddOp2(Opcode.IfNot, condRegU2, skipCollect);
+                    }
                     b.AddOp2(Opcode.RowidListAdd, indexUpdateRowidsReg, collectRowidRegU);
+                    b.ResolveLabel(skipCollect);
                     b.AddOp2(Opcode.Next, seekIdxCsrU, loopTopU);
                     b.ResolveLabel(scanEndLU2);
 
-                    int drainEndLU2 = b.MakeLabel();
-                    int drainTopU = b.Vdbe.NOp;
-                    int idxRowRegU = ctx.AllocTemp();
-                    b.AddOp3(Opcode.RowidListRead, indexUpdateRowidsReg, drainEndLU2, idxRowRegU);
-                    int skipLU = b.MakeLabel();
-                    b.AddOp3(Opcode.SeekRowid, cursor, skipLU, idxRowRegU);
-
-                    if (upd.Where != null && updQPlan.RemainingTerms.Count > 0)
-                    {
-                        int condRegU2 = ctx.AllocTemp();
-                        ExprCompiler.Compile(upd.Where, condRegU2, ctx);
-                        b.AddOp2(Opcode.IfNot, condRegU2, skipLU);
-                    }
-                    EmitLimitCheck(limit, skipLU, drainEndLU2, b);
-
-                    EmitUpdateBody();
-
-                    b.ResolveLabel(skipLU);
-                    b.AddOp2(Opcode.Goto, 0, drainTopU);
-                    b.ResolveLabel(drainEndLU2);
+                    EmitRowidListDrain(indexUpdateRowidsReg, cursor, limit, ctx, b, EmitUpdateBody);
                 }
+            }
+            else if (row.NeedsTwoPass && fromActualCursors.Count == 0)
+            {
+                int scanRowidsReg = ctx.AllocTemp();
+                int endLabel = b.MakeLabel();
+                b.AddOp2(Opcode.Rewind, cursor, endLabel);
+                int loopTop = b.Vdbe.NOp;
+                int skipCollect = b.MakeLabel();
+                if (upd.Where != null)
+                {
+                    int condReg = ctx.AllocTemp();
+                    ExprCompiler.Compile(upd.Where, condReg, ctx);
+                    b.AddOp2(Opcode.IfNot, condReg, skipCollect);
+                }
+                int collectRowidReg = ctx.AllocTemp();
+                b.AddOp2(Opcode.Rowid, cursor, collectRowidReg);
+                b.AddOp2(Opcode.RowidListAdd, scanRowidsReg, collectRowidReg);
+                b.ResolveLabel(skipCollect);
+                b.AddOp2(Opcode.Next, cursor, loopTop);
+                b.ResolveLabel(endLabel);
+
+                EmitRowidListDrain(scanRowidsReg, cursor, limit, ctx, b, EmitUpdateBody);
             }
             else
             {
+                bool collectJoinRows = row.NeedsTwoPass;
+                const int joinRowsSorter = 201;
+                int joinRowBase = 0;
+                int joinRowSequence = 0;
+                if (collectJoinRows)
+                {
+                    b.AddOp4(Opcode.SorterOpen, joinRowsSorter, 1, 0,
+                        new P4Union { Ai = new[] { 0 } }, P4Type.IntArray);
+                    joinRowSequence = ctx.AllocTemp(2 + row.SetValueCount);
+                    joinRowBase = joinRowSequence + 1;
+                    b.AddOp2(Opcode.Integer, 0, joinRowSequence);
+                }
 
                 int endLabel = b.MakeLabel();
                 b.AddOp2(Opcode.Rewind, cursor, endLabel);
                 int loopTop = b.Vdbe.NOp;
 
-                var fromLoopTops = new System.Collections.Generic.List<int>();
-                var fromEndLabels = new System.Collections.Generic.List<int>();
-                if (upd.From != null && upd.From.Count > 0)
+                var fromLoopTops = new List<int>();
+                var fromEndLabels = new List<int>();
+                for (int fi = 0; fi < fromActualCursors.Count; fi++)
                 {
-                    for (int fi = 0; fi < fromActualCursors.Count; fi++)
-                    {
-                        int fCur2 = fromActualCursors[fi];
-                        int fEnd = b.MakeLabel();
-                        fromEndLabels.Add(fEnd);
-                        b.AddOp2(Opcode.Rewind, fCur2, fEnd);
-                        fromLoopTops.Add(b.Vdbe.NOp);
-                    }
+                    int fCur2 = fromActualCursors[fi];
+                    int fEnd = b.MakeLabel();
+                    fromEndLabels.Add(fEnd);
+                    b.AddOp2(Opcode.Rewind, fCur2, fEnd);
+                    fromLoopTops.Add(b.Vdbe.NOp);
                 }
 
-                int skipLabel = -1;
+                int rowSkipLabel = b.MakeLabel();
                 if (upd.Where != null)
                 {
                     int condReg = ctx.AllocTemp();
                     ExprCompiler.Compile(upd.Where, condReg, ctx);
-                    skipLabel = b.MakeLabel();
-                    b.AddOp2(Opcode.IfNot, condReg, skipLabel);
+                    b.AddOp2(Opcode.IfNot, condReg, rowSkipLabel);
                 }
 
-                int rowSkipLabel = b.MakeLabel();
                 EmitLimitCheck(limit, rowSkipLabel, endLabel, b);
 
-                EmitUpdateBody();
+                if (collectJoinRows)
+                {
+                    b.AddOp2(Opcode.AddImm, joinRowSequence, 1);
+                    b.AddOp2(Opcode.Rowid, cursor, joinRowBase);
+                    row.EmitSetValues(joinRowBase + 1);
+                    b.AddOp3(Opcode.SorterInsert, joinRowsSorter, joinRowSequence, 2 + row.SetValueCount);
+                }
+                else
+                {
+                    EmitUpdateBody(rowSkipLabel);
+                }
 
-                if (upd.Where != null) b.ResolveLabel(skipLabel);
                 b.ResolveLabel(rowSkipLabel);
 
                 for (int fi = fromActualCursors.Count - 1; fi >= 0; fi--)
@@ -559,10 +442,41 @@ internal static partial class DmlCompiler
 
                 b.AddOp2(Opcode.Next, cursor, loopTop);
                 b.ResolveLabel(endLabel);
+
+                if (collectJoinRows)
+                {
+                    b.AddOp1(Opcode.SorterSort, joinRowsSorter);
+                    int drainEnd = b.MakeLabel();
+                    b.AddOp2(Opcode.Rewind, joinRowsSorter, drainEnd);
+                    int drainTop = b.Vdbe.NOp;
+                    int drainSkip = b.MakeLabel();
+                    b.AddOp3(Opcode.SorterData, joinRowsSorter, joinRowBase, 1 + row.SetValueCount);
+                    b.AddOp3(Opcode.SeekRowid, cursor, drainSkip, joinRowBase);
+                    row.EmitRow(drainSkip, joinRowBase + 1);
+                    b.ResolveLabel(drainSkip);
+                    b.AddOp2(Opcode.SorterNext, joinRowsSorter, drainTop);
+                    b.ResolveLabel(drainEnd);
+                }
             }
         }
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(upd.Returning != null ? upd.Returning.Count : 0);
+    }
+
+    private static void EmitRowidListDrain(int listReg, int cursor, DmlLimit limit, CompileContext ctx, VdbeBuilder b,
+        Action<int> emitBody)
+    {
+        int drainEnd = b.MakeLabel();
+        int drainTop = b.Vdbe.NOp;
+        int rowidReg = ctx.AllocTemp();
+        b.AddOp3(Opcode.RowidListRead, listReg, drainEnd, rowidReg);
+        int skip = b.MakeLabel();
+        b.AddOp3(Opcode.SeekRowid, cursor, skip, rowidReg);
+        EmitLimitCheck(limit, skip, drainEnd, b);
+        emitBody(skip);
+        b.ResolveLabel(skip);
+        b.AddOp2(Opcode.Goto, 0, drainTop);
+        b.ResolveLabel(drainEnd);
     }
 
     private static void CompileVirtualTableUpdate(UpdateStmt upd, TableInfo table, VdbeBuilder b, DatabaseSchema schema)
@@ -646,7 +560,7 @@ internal static partial class DmlCompiler
             var colName = table.Columns[ci].Name;
             if (setRegs.TryGetValue(colName, out int setReg))
                 b.AddOp2(Opcode.SCopy, setReg, newRowBase + ci);
-            else if (ci == table.PkColumnIndex)
+            else if (ci == RowidAliasColumn(table))
                 b.AddOp2(Opcode.SCopy, rowidReg, newRowBase + ci);
             else
                 ExprCompiler.EmitTableColumnRead(b, cursor, ci, table, newRowBase + ci);
@@ -664,7 +578,7 @@ internal static partial class DmlCompiler
         int rowidReg)
     {
         int insertAddr = b.AddOp3(Opcode.Insert, cursor, recordReg, rowidReg);
-        b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertUseCurrentPosition;
+        b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertUseCurrentPosition | VdbeOpFlags.InsertKeepsLastRowid;
     }
 
     private static bool CanUseRowidUpdateFastPath(UpdateStmt upd, TableInfo table, DatabaseSchema schema, IReadOnlyList<IndexInfo> allIndexes)
@@ -678,6 +592,7 @@ internal static partial class DmlCompiler
             table.IsStrict ||
             table.CheckExprs.Count > 0 ||
             table.ForeignKeys.Count > 0 ||
+            table.Columns.Exists(static column => column.IsGenerated && column.IsStored) ||
             (schema.ForeignKeysEnabled && IsReferencedByForeignKey(upd.Table, schema)) ||
             allIndexes.Count > 0)
             return false;
@@ -686,7 +601,7 @@ internal static partial class DmlCompiler
             if (table.Columns[i].NotNull)
                 return false;
 
-        if (schema.HasTriggerForTable(upd.Table, TriggerEvent.Update))
+        if (schema.HasTriggerForTable(table, TriggerEvent.Update))
             return false;
 
         for (int i = 0; i < upd.Sets.Count; i++)
@@ -738,7 +653,7 @@ internal static partial class DmlCompiler
             string.Equals(column, "oid", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        return !schema.HasTriggerForTable(upd.Table, TriggerEvent.Update);
+        return !schema.HasTriggerForTable(table, TriggerEvent.Update);
     }
 
     private static bool IsIdentityColumnAssignment(UpdateStmt update, string targetColumn, Expr value)
