@@ -467,7 +467,7 @@ internal static partial class PhysicalSelectCompiler
         var cteTi = new TableInfo { Name = cte.Name, Schema = "main" };
         var seedCtx = new CompileContext { Builder = b, Schema = schema };
 
-        var seedOpens = new List<(int cursor, int rootPage)>();
+        var seedOpens = new List<(int cursor, int rootPage, TableInfo table)>();
         foreach (var fi in seedSel.From)
         {
             if (fi.TableName == null) continue;
@@ -477,10 +477,10 @@ internal static partial class PhysicalSelectCompiler
             int srcRoot = srcTbl?.RootPage > 0 ? srcTbl.RootPage : 1;
             var srcTi = srcTbl ?? MetadataCompiler.MakeStubTable(fi.TableName);
             seedCtx.Tables.Add((fi.Alias ?? fi.TableName, srcTi, srcCur));
-            seedOpens.Add((srcCur, srcRoot));
+            seedOpens.Add((srcCur, srcRoot, srcTi));
         }
-        foreach (var (c, rp) in seedOpens)
-            b.AddOp3(Opcode.OpenRead, c, rp, 0);
+        foreach (var (c, rp, openTable) in seedOpens)
+            SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, c, rp, openTable);
 
         var seedCols = ExpandResultColumns(seedSel.Columns, seedCtx);
         if (nCteCols == 0) nCteCols = seedCols.Count;
@@ -603,7 +603,7 @@ internal static partial class PhysicalSelectCompiler
             int rRoot = rTbl?.RootPage > 0 ? rTbl.RootPage : 1;
             var rTi = rTbl ?? MetadataCompiler.MakeStubTable(rfi.TableName);
             recCtx.Tables.Add((rfi.Alias ?? rfi.TableName, rTi, rCur));
-            b.AddOp3(Opcode.OpenRead, rCur, rRoot, 0);
+            SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, rCur, rRoot, rTi);
             recExtraOpens.Add((rCur, rRoot));
             recJoinConds.Add(rfi.JoinOn);
             int rEnd = b.MakeLabel();

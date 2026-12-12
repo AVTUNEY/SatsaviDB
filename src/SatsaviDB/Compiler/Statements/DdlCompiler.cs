@@ -23,25 +23,21 @@ internal static partial class DdlCompiler
         => CompileAlterTable(alt, b, schema);
 
     internal static bool IsTempSchema(string? schemaName)
-        => string.Equals(schemaName, "temp", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(schemaName, "temporary", StringComparison.OrdinalIgnoreCase);
+        => string.Equals(schemaName, DatabaseSchema.TempSchemaName, StringComparison.OrdinalIgnoreCase);
 
-    internal static void RejectTemp(bool temp, string? schemaName, string kind)
+    internal static string CreationSchema(bool temp, string? schemaName, string kind, DatabaseSchema schema)
     {
-        if (temp || IsTempSchema(schemaName))
-            throw new SatsaviException($"temporary {kind} are not supported", ResultCode.Error);
-    }
-
-    internal static void RejectTempTarget(string? schemaName, string kind, string name)
-    {
-        if (IsTempSchema(schemaName))
-            throw new SatsaviException($"no such {kind}: {schemaName}.{name}", ResultCode.Error);
+        if (!temp && !IsTempSchema(schemaName))
+            return schema.CanonicalSchema(schemaName);
+        if (temp && schemaName != null && !IsTempSchema(schemaName))
+            throw new SatsaviException($"temporary {kind} name must be unqualified", ResultCode.Error);
+        return schema.EnsureTempSchema();
     }
 
     private static void CompileCreateTable(CreateTableStmt ct, VdbeBuilder b, DatabaseSchema schema)
     {
-        RejectTemp(ct.Temp, ct.Schema, ct.IsView ? "views" : "tables");
-        bool createsTable = EnsureTableNameAvailable(ct, schema);
+        string targetSchema = CreationSchema(ct.Temp, ct.Schema, ct.IsView ? "view" : "table", schema);
+        bool createsTable = EnsureTableNameAvailable(ct, targetSchema, schema);
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
         b.JumpHere(initAddr);
@@ -56,20 +52,17 @@ internal static partial class DdlCompiler
         if (createsTable)
         {
             string sqlText = SchemaSqlRewriter.CatalogStatementText(ct.OriginalSql ?? ReconstructCreateTableSql(ct));
+            bool isNonMainSchema = !DatabaseSchema.IsMainSchema(targetSchema);
+            ct.Schema = targetSchema;
             var ti = SchemaObjectFactory.CreateTable(ct, schema, sqlText);
             if (ct.OriginalSql != null)
                 SchemaObjectFactory.UseCheckNamesFromSource(ti, sqlText);
             var autoIndexes = SchemaObjectFactory.CreateAutoIndexes(ct, ti, requireColumns: true);
             AutoincrementSequence.ValidateDefinition(ti);
 
-            bool isNonMainSchema = !string.IsNullOrEmpty(ct.Schema) &&
-                                   !string.Equals(ct.Schema, "main", StringComparison.OrdinalIgnoreCase);
             if (ti.Autoincrement && isNonMainSchema)
                 throw new SatsaviException("AUTOINCREMENT is not supported on attached databases");
-            if (isNonMainSchema)
-                schema.AddTableWithSchema(ti, ct.Schema!);
-            else
-                schema.AddTable(ti);
+            schema.AddTable(ti);
             foreach (var autoIndex in autoIndexes)
                 schema.AddIndex(autoIndex);
 
@@ -77,16 +70,14 @@ internal static partial class DdlCompiler
             if (!ct.IsView)
             {
                 rootReg = b.AllocReg(1);
-                string createBtreeTag = isNonMainSchema ? $"{ct.Schema}.{ct.Table}" : ct.Table;
-                b.AddOp4Str(Opcode.CreateBtree, 1, rootReg, 0, createBtreeTag);
+                b.AddOp4Str(Opcode.CreateBtree, 1, rootReg, 0, SchemaRouting.TableTag(ti));
             }
 
-            string satsaviMasterTag = isNonMainSchema ? $"{ct.Schema}.{CatalogWriter.MasterTable}" : CatalogWriter.MasterTable;
-            CatalogWriter.InsertRow(b, 0, ct.IsView ? "view" : "table", ct.Table, ct.Table, rootReg, sqlText, satsaviMasterTag);
+            CatalogWriter.InsertRow(b, 0, ct.IsView ? "view" : "table", ct.Table, ct.Table, rootReg, sqlText, targetSchema);
             if (ti.Autoincrement && AutoincrementSequence.EmitCreateIfMissing(b, schema) is { } sequence)
                 schema.AddTable(sequence);
 
-            CatalogWriter.EmitSchemaCookieIncrement(b);
+            CatalogWriter.EmitSchemaCookieIncrement(b, targetSchema);
         }
 
         b.AddOp0(Opcode.Halt);
@@ -95,12 +86,15 @@ internal static partial class DdlCompiler
 
     private static void CompileDropTable(DropTableStmt dt, VdbeBuilder b, DatabaseSchema schema)
     {
-        RejectTempTarget(dt.Schema, dt.IsView ? "view" : "table", dt.Table);
-        var table = schema.FindTable(dt.Table, dt.Schema ?? "main");
+        var table = dt.Schema != null && !schema.HasSchema(dt.Schema)
+            ? null
+            : schema.FindTable(dt.Table, dt.Schema ?? "main");
         if (table == null)
         {
             if (!dt.IfExists)
-                throw new SatsaviException($"no such {(dt.IsView ? "view" : "table")}: {dt.Table}", ResultCode.Error);
+                throw new SatsaviException(
+                    $"no such {(dt.IsView ? "view" : "table")}: {QualifiedObjectName(dt.Schema, dt.Table)}",
+                    ResultCode.Error);
             b.AddOp0(Opcode.Halt);
             b.SetNumCols(0);
             return;
@@ -114,45 +108,49 @@ internal static partial class DdlCompiler
         if (!dt.IsView && table.IsView)
             throw new SatsaviException($"use DROP VIEW to delete view {dt.Table}", ResultCode.Error);
 
-        var indexes = new List<IndexInfo>(schema.IndexesForTable(table.Name));
-        var triggers = schema.TriggersOnTable(table.Name);
-        var contentTable = table.FtsContentTable != null ? schema.FindTable(table.FtsContentTable) : null;
+        string tableSchema = table.Schema;
+        var indexes = new List<IndexInfo>(schema.IndexesForTable(table));
+        var triggers = schema.TriggersOnTable(table);
+        var contentTable = table.FtsContentTable != null ? schema.FindTable(table.FtsContentTable, tableSchema) : null;
 
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
-        CatalogWriter.DeleteRow(b, 0, table.IsView ? "view" : "table", CatalogWriter.NameOf(table));
+        CatalogWriter.DeleteRow(b, 0, table.IsView ? "view" : "table", CatalogWriter.NameOf(table), tableSchema);
         foreach (var index in indexes)
         {
             if (index.IsAutoIndex)
                 continue;
-            CatalogWriter.DeleteRow(b, 0, "index", CatalogWriter.NameOf(index));
+            CatalogWriter.DeleteRow(b, 0, "index", CatalogWriter.NameOf(index), tableSchema);
             if (index.RootPage > 0)
-                b.AddOp2(Opcode.Destroy, index.RootPage, b.AllocReg(1));
+                SchemaRouting.EmitDatabaseOp(b, Opcode.Destroy, index.RootPage, b.AllocReg(1), 0, tableSchema);
         }
 
         foreach (var trigger in triggers)
-            CatalogWriter.DeleteRow(b, 0, "trigger", CatalogWriter.NameOf(trigger));
+            CatalogWriter.DeleteRow(b, 0, "trigger", CatalogWriter.NameOf(trigger), trigger.Schema);
         if (table.Autoincrement && AutoincrementSequence.Find(schema) is { } sequence)
             AutoincrementSequence.EmitDeleteOrRename(b, sequence, 3, table.Name, null);
         if (contentTable != null)
-            CatalogWriter.DeleteRow(b, 0, "table", CatalogWriter.NameOf(contentTable));
-        CatalogWriter.EmitSchemaCookieIncrement(b);
+            CatalogWriter.DeleteRow(b, 0, "table", CatalogWriter.NameOf(contentTable), tableSchema);
+        CatalogWriter.EmitSchemaCookieIncrement(b, tableSchema);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
 
         foreach (var index in indexes)
             schema.DropIndex(index.Name);
         foreach (var trigger in triggers)
-            schema.DropTrigger(trigger.Name);
+            schema.DropTrigger(trigger.Name, trigger.Schema);
         if (contentTable != null)
             schema.RemoveTable(contentTable.Name, contentTable.Schema);
         schema.RemoveTable(table.Name, table.Schema);
     }
 
-    private static bool EnsureTableNameAvailable(CreateTableStmt ct, DatabaseSchema schema)
+    private static string QualifiedObjectName(string? schemaName, string name)
+        => schemaName == null ? name : schemaName + "." + name;
+
+    private static bool EnsureTableNameAvailable(CreateTableStmt ct, string targetSchema, DatabaseSchema schema)
     {
         if (AutoincrementSequence.IsSequenceTable(ct.Table) && AutoincrementSequence.Find(schema) == null)
             throw new SatsaviException($"object name reserved for internal use: {ct.Table}", ResultCode.Error);
-        var existing = schema.FindTableInSchema(ct.Table, ct.Schema ?? "main");
+        var existing = schema.FindTable(ct.Table, targetSchema);
         if (existing != null)
         {
             if (ct.IfNotExists)
@@ -161,18 +159,18 @@ internal static partial class DdlCompiler
             throw new SatsaviDB.SatsaviException($"{kind} {ct.Table} already exists", ResultCode.Error);
         }
 
-        if (schema.FindIndex(ct.Table) != null)
+        if (schema.FindIndex(ct.Table, targetSchema) != null)
             throw new SatsaviDB.SatsaviException($"there is already an index named {ct.Table}", ResultCode.Error);
 
         return true;
     }
 
-    private static bool EnsureIndexNameAvailable(CreateIndexStmt ci, DatabaseSchema schema)
+    private static bool EnsureIndexNameAvailable(CreateIndexStmt ci, string targetSchema, DatabaseSchema schema)
     {
-        if (schema.FindTableInSchema(ci.Index, ci.Schema ?? "main") != null)
+        if (schema.FindTable(ci.Index, targetSchema) != null)
             throw new SatsaviDB.SatsaviException($"there is already a table named {ci.Index}", ResultCode.Error);
 
-        if (schema.FindIndex(ci.Index) == null)
+        if (schema.FindIndex(ci.Index, targetSchema) == null)
             return true;
         if (ci.IfNotExists)
             return false;
@@ -181,17 +179,19 @@ internal static partial class DdlCompiler
 
     private static void CompileCreateIndex(CreateIndexStmt ci, VdbeBuilder b, DatabaseSchema schema)
     {
-        RejectTemp(false, ci.Schema, "indexes");
-        if (!EnsureIndexNameAvailable(ci, schema))
+        string targetSchema = ci.Schema != null && !schema.HasSchema(ci.Schema) && IsTempSchema(ci.Schema)
+            ? throw new SatsaviException($"no such table: {ci.Schema}.{ci.Table}", ResultCode.Error)
+            : schema.CanonicalSchema(ci.Schema);
+        if (!EnsureIndexNameAvailable(ci, targetSchema, schema))
         {
             b.AddOp0(Opcode.Halt);
             b.SetNumCols(0);
             return;
         }
 
-        var table = schema.FindTable(ci.Table, ci.Schema ?? "main");
+        var table = schema.FindTable(ci.Table, targetSchema);
         if (table == null)
-            throw new SatsaviDB.SatsaviException($"No such table: {ci.Table}");
+            throw new SatsaviDB.SatsaviException($"no such table: {QualifiedObjectName(ci.Schema, ci.Table)}", ResultCode.Error);
         if (table.IsView)
             throw new SatsaviException("views may not be indexed", ResultCode.Error);
         if (table.IsFts5 || table.IsFts5Vocab || table.IsRTree)
@@ -199,11 +199,11 @@ internal static partial class DdlCompiler
 
         var idx = new IndexInfo
         {
-            Name = ci.Index,
-            TableName = ci.Table,
+            TableName = table.Name,
             TableRootPage = table.RootPage,
             Unique = ci.Unique,
         };
+        idx.AssignName(targetSchema, ci.Index);
 
         foreach (var ic in ci.Columns)
         {
@@ -220,13 +220,13 @@ internal static partial class DdlCompiler
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
 
         int indexRootReg = b.AllocReg(1);
-        b.AddOp4Str(Opcode.CreateBtree, 0, indexRootReg, 1, ci.Index);
+        b.AddOp4Str(Opcode.CreateBtree, 0, indexRootReg, 1, idx.Name);
 
         int tblCsr = 0;
         int idxCsr = 1;
         b.AllocCursor(2);
-        b.AddOp3(Opcode.OpenRead, tblCsr, table.RootPage > 0 ? table.RootPage : 1, 0);
-        b.AddOp4Str(Opcode.OpenIndex, idxCsr, 0, 0, ci.Index);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, tblCsr, table.RootPage > 0 ? table.RootPage : 1, table);
+        b.AddOp4Str(Opcode.OpenIndex, idxCsr, 0, 0, idx.Name);
 
         var ctx2 = new CompileContext { Builder = b, Schema = schema };
         ctx2.Tables.Add((ci.Table, table, tblCsr));
@@ -267,8 +267,8 @@ internal static partial class DdlCompiler
         b.ResolveLabel(endLabel);
 
 
-        CatalogWriter.InsertRow(b, 2, "index", ci.Index, ci.Table, indexRootReg, idxSql);
-        CatalogWriter.EmitSchemaCookieIncrement(b);
+        CatalogWriter.InsertRow(b, 2, "index", ci.Index, table.Name, indexRootReg, idxSql, targetSchema);
+        CatalogWriter.EmitSchemaCookieIncrement(b, targetSchema);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
         schema.AddIndex(idx);
@@ -276,12 +276,13 @@ internal static partial class DdlCompiler
 
     private static void CompileDropIndex(DropIndexStmt di, VdbeBuilder b, DatabaseSchema schema)
     {
-        RejectTempTarget(di.Schema, "index", di.Index);
-        var existingIndex = schema.FindIndex(di.Index);
+        var existingIndex = di.Schema != null && !schema.HasSchema(di.Schema)
+            ? null
+            : schema.FindIndex(di.Index, di.Schema ?? "main");
         if (existingIndex == null)
         {
             if (!di.IfExists)
-                throw new SatsaviException($"no such index: {di.Index}", ResultCode.Error);
+                throw new SatsaviException($"no such index: {QualifiedObjectName(di.Schema, di.Index)}", ResultCode.Error);
             b.AddOp0(Opcode.Halt);
             b.SetNumCols(0);
             return;
@@ -291,11 +292,12 @@ internal static partial class DdlCompiler
             throw new SatsaviException(
                 "index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped", ResultCode.Error);
 
+        string indexSchema = existingIndex.Schema;
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
-        CatalogWriter.DeleteRow(b, 0, "index", CatalogWriter.NameOf(existingIndex));
+        CatalogWriter.DeleteRow(b, 0, "index", CatalogWriter.NameOf(existingIndex), indexSchema);
         if (existingIndex.RootPage > 0)
-            b.AddOp2(Opcode.Destroy, existingIndex.RootPage, b.AllocReg(1));
-        CatalogWriter.EmitSchemaCookieIncrement(b);
+            SchemaRouting.EmitDatabaseOp(b, Opcode.Destroy, existingIndex.RootPage, b.AllocReg(1), 0, indexSchema);
+        CatalogWriter.EmitSchemaCookieIncrement(b, indexSchema);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
         schema.DropIndex(existingIndex.Name);

@@ -50,6 +50,9 @@ Tier 1 does not use `AccessPathPlanner`; its access path comes from `LogicalPhys
 
 ## Invariants
 
+- `QueryOptimizer.ReorderPredicates` reorders AND predicates by estimated cost
+  (`ClauseOptimizer.ReorderAndPredicates`) so cheap terms short-circuit first.
+
 - Partial indexes (SQLite rule, conservative syntactic form): an index with a `WhereExpr` may be used only
   when `IndexUsability.IsPartialPredicateImplied` holds. Every AND conjunct of the index predicate must equal a
   `WhereTerm` of the query (same column, operator and literal value; `IN` lists and `BETWEEN` compared term by

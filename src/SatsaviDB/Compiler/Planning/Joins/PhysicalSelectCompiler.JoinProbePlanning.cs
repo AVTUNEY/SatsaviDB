@@ -128,7 +128,7 @@ internal static partial class PhysicalSelectCompiler
         IndexJoinProbe? bestProbe = null;
         int bestMatchCount = 0;
 
-        foreach (var idx in schema.IndexesForTable(innerTable.Name))
+        foreach (var idx in schema.IndexesForTable(innerTable))
         {
             if (idx.Columns.Count == 0) continue;
             if (idx.WhereExpr != null) continue;

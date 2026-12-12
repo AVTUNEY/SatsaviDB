@@ -262,6 +262,8 @@ internal static class StatementSerializer
                 sb.Append("X'").Append(e.StrVal ?? string.Empty).Append('\'');
                 break;
             case ExprKind.Column:
+                if (e.SchemaName != null && e.TableName != null)
+                    sb.Append(QuoteIdentifier(e.SchemaName)).Append('.');
                 if (e.TableName != null)
                     sb.Append(QuoteIdentifier(e.TableName)).Append('.');
                 sb.Append(QuoteIdentifier(e.Name ?? string.Empty));

@@ -28,6 +28,7 @@ internal sealed partial class VdbeExecutor
             throw new SatsaviException($"cannot open statement savepoint: {rc}", rc);
         }
         _statementSavepoint = name;
+        connection.BeginAttachedSavepoint(name);
     }
 
     private bool OwnsAutocommitTransaction()
@@ -46,7 +47,11 @@ internal sealed partial class VdbeExecutor
         if (savepoint == null)
             return;
         _v.Btree?.ReleaseSavepoint(savepoint);
-        (_v.Db as SatsaviConnection)?.PopStatementSavepoint();
+        if (_v.Db is SatsaviConnection connection)
+        {
+            connection.ReleaseAttachedSavepoint(savepoint);
+            connection.PopStatementSavepoint();
+        }
     }
 
     private void EndFailedStatementScope()
@@ -68,11 +73,12 @@ internal sealed partial class VdbeExecutor
         if (!ownsTransaction || _v.Btree == null || _v.Btree.TxnState() != (int)TransactionStatePublic.Write)
             return;
         CloseBtreeCursorsBeforeRollback();
-        var rc = _v.Btree.Commit();
+        var connection = _v.Db as SatsaviConnection;
+        var rc = connection?.CommitDatabases() ?? _v.Btree.Commit();
         if (rc == ResultCode.OK)
             return;
         _v.Btree.Rollback((int)rc, 0);
-        (_v.Db as SatsaviConnection)?.ReloadIndexesAfterStorageRollback();
+        connection?.ReloadIndexesAfterStorageRollback();
     }
 
     private void RollbackTransactionAfterConstraint()
@@ -102,7 +108,10 @@ internal sealed partial class VdbeExecutor
         if (savepoint != null)
         {
             var rc = _v.Btree?.RollbackSavepoint(savepoint) ?? ResultCode.OK;
+            if (rc == ResultCode.OK && connection != null)
+                rc = connection.RollbackAttachedSavepoint(savepoint);
             _v.Btree?.ReleaseSavepoint(savepoint);
+            connection?.ReleaseAttachedSavepoint(savepoint);
             connection?.PopStatementSavepoint();
             if (rc != ResultCode.OK)
                 throw new SatsaviException($"cannot roll back statement: {rc}", rc);
@@ -112,6 +121,7 @@ internal sealed partial class VdbeExecutor
 
         if (!ownsTransaction || (!scopeOpen && connection?.InExplicitTransaction == true))
             return;
+        connection?.RollbackAttachedDatabases();
         if (_v.Btree == null || _v.Btree.TxnState() == (int)TransactionStatePublic.None)
             return;
         bool wroteData = _v.Btree.TxnState() == (int)TransactionStatePublic.Write;

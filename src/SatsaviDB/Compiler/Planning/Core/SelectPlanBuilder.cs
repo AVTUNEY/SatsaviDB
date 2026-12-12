@@ -392,7 +392,7 @@ internal static class SelectPlanBuilder
             if (innerColumn != null && QueryPlanningHelpers.IsIntegerPrimaryKey(innerColumn) && !innerTable.WithoutRowid)
                 return PhysicalPlanKind.RowidLookupJoin;
 
-            foreach (var index in schema.IndexesForTable(innerTable.Name))
+            foreach (var index in schema.IndexesForTable(innerTable))
             {
                 if (index.Columns.Count > 0 &&
                     string.Equals(index.Columns[0], innerColumnName, StringComparison.OrdinalIgnoreCase))

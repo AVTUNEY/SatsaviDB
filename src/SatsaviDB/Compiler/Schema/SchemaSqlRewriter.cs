@@ -77,7 +77,7 @@ internal static class SchemaSqlRewriter
             {
                 case TokenType.Temp:
                 case TokenType.Temporary:
-                    return TrimStatementText(sql);
+                    break;
                 case TokenType.Unique:
                     unique = true;
                     break;
@@ -88,12 +88,6 @@ internal static class SchemaSqlRewriter
                     kind = tokens[i].Type;
                     break;
             }
-        }
-
-        if (nameIndex >= 2 && tokens[nameIndex - 1].Type == TokenType.Dot &&
-            !string.Equals(tokens[nameIndex - 2].Value, "main", StringComparison.OrdinalIgnoreCase))
-        {
-            return TrimStatementText(sql);
         }
 
         int last = tokens.Count - 1;

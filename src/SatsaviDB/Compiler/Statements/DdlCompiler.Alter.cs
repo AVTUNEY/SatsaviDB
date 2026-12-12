@@ -18,10 +18,13 @@ internal static partial class DdlCompiler
 
     private static void CompileAlterTable(AlterTableStmt alt, VdbeBuilder b, DatabaseSchema schema)
     {
-        RejectTempTarget(alt.Schema, "table", alt.Table);
-        var table = schema.FindTable(alt.Table, alt.Schema ?? "main");
+        var table = alt.Schema != null && !schema.HasSchema(alt.Schema)
+            ? null
+            : schema.FindTable(alt.Table, alt.Schema ?? "main");
         if (table == null)
-            throw new SatsaviException($"No such table: {alt.Table}");
+            throw new SatsaviException(alt.Schema == null
+                ? $"No such table: {alt.Table}"
+                : $"no such table: {alt.Schema}.{alt.Table}", ResultCode.Error);
         if (string.Equals(table.Name, CatalogWriter.MasterTable, StringComparison.OrdinalIgnoreCase) ||
             AutoincrementSequence.IsSequenceTable(table.Name))
             throw new SatsaviException($"table {table.Name} may not be altered", ResultCode.Error);
@@ -66,10 +69,10 @@ internal static partial class DdlCompiler
         }
 
         foreach (var (type, name, newName, newTableName, sql) in plan.CatalogUpdates)
-            CatalogWriter.UpdateRow(b, 0, type, name, newName, newTableName, sql);
+            CatalogWriter.UpdateRow(b, 0, type, name, newName, newTableName, sql, table.Schema);
         if (alt.Action == AlterAction.Rename && table.Autoincrement && AutoincrementSequence.Find(schema) is { } sequence)
             AutoincrementSequence.EmitDeleteOrRename(b, sequence, 3, table.Name, alt.NewTableName!);
-        CatalogWriter.EmitSchemaCookieIncrement(b);
+        CatalogWriter.EmitSchemaCookieIncrement(b, table.Schema);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
 
@@ -80,7 +83,7 @@ internal static partial class DdlCompiler
     private static void PlanRenameTable(TableInfo table, string newName, DatabaseSchema schema, AlterPlan plan)
     {
         string oldName = table.Name;
-        if (schema.FindTable(newName, table.Schema) != null || schema.FindIndex(newName) != null)
+        if (schema.FindTable(newName, table.Schema) != null || schema.FindIndex(newName, table.Schema) != null)
             throw new SatsaviException(
                 $"there is already another table or index with this name: {newName}", ResultCode.Error);
 
@@ -92,7 +95,7 @@ internal static partial class DdlCompiler
         renamedTable.CatalogName = null;
         plan.Update(kind, CatalogWriter.NameOf(table), newName, newName, tableSql);
 
-        var indexes = new List<IndexInfo>(schema.IndexesForTable(oldName));
+        var indexes = new List<IndexInfo>(schema.IndexesForTable(table));
         var indexSql = new List<(IndexInfo Index, string Sql)>();
         foreach (var index in indexes)
         {
@@ -105,7 +108,7 @@ internal static partial class DdlCompiler
         }
 
         var triggers = new List<(TriggerInfo Current, TriggerInfo Replacement)>();
-        foreach (var trigger in schema.AllTriggers().ToList())
+        foreach (var trigger in TriggersInSchema(schema, table.Schema))
         {
             bool onTable = string.Equals(trigger.Table, oldName, StringComparison.OrdinalIgnoreCase);
             if (trigger.Sql == null || (!onTable && !SchemaSqlRewriter.ReferencesTable(trigger.Sql, oldName)))
@@ -118,7 +121,7 @@ internal static partial class DdlCompiler
         }
 
         var dependents = new List<(TableInfo Current, string Sql, string Kind)>();
-        foreach (var other in schema.AllTables().ToList())
+        foreach (var other in TablesInSchema(schema, table.Schema))
         {
             if (ReferenceEquals(other, table) || other.Sql == null || other.IsFts5 || other.IsFts5Vocab || other.IsRTree)
                 continue;
@@ -163,7 +166,7 @@ internal static partial class DdlCompiler
         plan.Update("table", CatalogWriter.NameOf(table), CatalogWriter.NameOf(table), tableName, tableSql);
 
         var indexUpdates = new List<(IndexInfo Index, CreateIndexStmt? Definition, string? Sql)>();
-        foreach (var index in schema.IndexesForTable(tableName))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (index.Sql == null)
             {
@@ -178,7 +181,7 @@ internal static partial class DdlCompiler
         }
 
         var triggers = new List<(TriggerInfo Current, TriggerInfo Replacement)>();
-        foreach (var trigger in schema.AllTriggers().ToList())
+        foreach (var trigger in TriggersInSchema(schema, table.Schema))
         {
             if (trigger.Sql == null)
                 continue;
@@ -191,7 +194,7 @@ internal static partial class DdlCompiler
         }
 
         var dependents = new List<(TableInfo Current, string Sql, string Kind)>();
-        foreach (var other in schema.AllTables().ToList())
+        foreach (var other in TablesInSchema(schema, table.Schema))
         {
             if (ReferenceEquals(other, table) || other.Sql == null || other.IsFts5 || other.IsFts5Vocab || other.IsRTree)
                 continue;
@@ -271,7 +274,7 @@ internal static partial class DdlCompiler
         if (dropCol.PrimaryKey || table.PkColumnIndex == dropIdx)
             throw new SatsaviException($"cannot drop column \"{dropColName}\": it is part of the PRIMARY KEY");
 
-        var referencingIndexes = schema.IndexesForTable(table.Name)
+        var referencingIndexes = schema.IndexesForTable(table)
             .Where(ix => ix.Columns.Any(c => string.Equals(c, dropColName, StringComparison.OrdinalIgnoreCase)) ||
                          (ix.Sql != null && ix.ColumnExprs.Any(e => e != null) &&
                           SchemaSqlRewriter.ContainsName(ix.Sql, dropColName)))
@@ -281,7 +284,7 @@ internal static partial class DdlCompiler
                 $"cannot drop column \"{dropColName}\": used in index \"{referencingIndexes[0].Name}\"");
 
         bool usedInFk = table.ForeignKeys.Any(fk => fk.LocalColIndex == dropIdx) ||
-            schema.AllTables().Any(t2 => t2.ForeignKeys.Any(fk2 =>
+            TablesInSchema(schema, table.Schema).Any(t2 => t2.ForeignKeys.Any(fk2 =>
                 string.Equals(fk2.ParentTable, table.Name, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(fk2.ParentColName, dropColName, StringComparison.OrdinalIgnoreCase)));
         if (usedInFk)
@@ -294,7 +297,7 @@ internal static partial class DdlCompiler
         if (table.CheckExprs.Any(ce => ExprReferencesColumn(ce, dropColName)))
             throw new SatsaviException($"cannot drop column \"{dropColName}\": used in a CHECK constraint");
 
-        foreach (var trigger in schema.AllTriggers())
+        foreach (var trigger in TriggersInSchema(schema, table.Schema))
         {
             bool onTable = string.Equals(trigger.Table, table.Name, StringComparison.OrdinalIgnoreCase);
             if (trigger.Sql != null && (onTable || SchemaSqlRewriter.ReferencesTable(trigger.Sql, table.Name)) &&
@@ -302,7 +305,7 @@ internal static partial class DdlCompiler
                 throw new SatsaviException($"error in trigger {trigger.Name}: no such column: {dropColName}", ResultCode.Error);
         }
 
-        foreach (var view in schema.AllTables())
+        foreach (var view in TablesInSchema(schema, table.Schema))
         {
             if (view.IsView && view.Sql != null && SchemaSqlRewriter.ReferencesTable(view.Sql, table.Name) &&
                 SchemaSqlRewriter.ContainsName(view.Sql, dropColName))
@@ -318,8 +321,8 @@ internal static partial class DdlCompiler
         int newColCount = oldColCount - 1;
         int rdCur = 0, wrCur = 1;
         b.AllocCursor(2);
-        b.AddOp3(Opcode.OpenRead, rdCur, rootPage, 0);
-        b.AddOp3(Opcode.OpenWrite, wrCur, rootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, rdCur, rootPage, table);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenWrite, wrCur, rootPage, table);
         int colBase = b.AllocReg(Math.Max(newColCount, 1));
         int rowidReg = b.AllocReg(1);
         int recReg = b.AllocReg(1);
@@ -399,7 +402,7 @@ internal static partial class DdlCompiler
         const int cursor = 3;
         b.AllocCursor(cursor + 1);
         int emptyLabel = b.MakeLabel();
-        b.AddOp3(Opcode.OpenRead, cursor, table.RootPage > 0 ? table.RootPage : 1, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, cursor, table.RootPage > 0 ? table.RootPage : 1, table);
         b.AddOp2(Opcode.Rewind, cursor, emptyLabel);
         b.AddOp4Str(Opcode.Halt, 1, 0, 0, message);
         b.ResolveLabel(emptyLabel);
@@ -461,6 +464,7 @@ internal static partial class DdlCompiler
     {
         if (ParseSchemaStatement(sql, kind, current.Name) is not CreateTableStmt definition)
             throw new SatsaviException($"error in {kind} {current.Name}: not a CREATE statement", ResultCode.Error);
+        definition.Schema = current.Schema;
         var rebuilt = SchemaObjectFactory.CreateTable(definition, schema, sql);
         rebuilt.Name = current.Name;
         rebuilt.Schema = current.Schema;
@@ -474,11 +478,22 @@ internal static partial class DdlCompiler
     {
         if (ParseSchemaStatement(sql, "trigger", current.Name) is not CreateTriggerStmt definition)
             throw new SatsaviException($"error in trigger {current.Name}: not a CREATE TRIGGER statement", ResultCode.Error);
-        var rebuilt = SchemaObjectFactory.CreateTrigger(definition, sql);
+        var rebuilt = SchemaObjectFactory.CreateTrigger(definition, sql, current.Schema);
         rebuilt.Name = current.Name;
         rebuilt.CatalogName = current.CatalogName;
+        rebuilt.TableSchema = current.TableSchema;
         return rebuilt;
     }
+
+    private static List<TriggerInfo> TriggersInSchema(DatabaseSchema schema, string schemaName)
+        => schema.AllTriggers()
+            .Where(trigger => string.Equals(trigger.Schema, schemaName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+    private static List<TableInfo> TablesInSchema(DatabaseSchema schema, string schemaName)
+        => schema.AllTables()
+            .Where(table => string.Equals(table.Schema, schemaName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
 
     internal static void ApplyIndexDefinition(IndexInfo index, CreateIndexStmt definition, TableInfo table)
     {
@@ -494,7 +509,7 @@ internal static partial class DdlCompiler
 
     private static void RemapIndexColumns(DatabaseSchema schema, TableInfo table)
     {
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             for (int i = 0; i < index.Columns.Count; i++)
             {

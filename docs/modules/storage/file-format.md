@@ -143,6 +143,11 @@ Each record is `[pgno:4][page image][checksum:4]`, where the checksum is the
 unsigned byte sum of the page image (`Pager.Checksum`). There is exactly one
 header per journal; records start at byte 28.
 
+A child journal of a multi-file commit ([ADR-0020](../../adr/0020-attached-database-transactions-and-super-journal.md))
+has a trailer right after the last record: magic `SVSUPRJ1` (8 bytes), name length (int32), byte-sum
+checksum of the name (uint32), then the super-journal path in UTF-8 (at most 4,096 bytes). The
+super-journal `<main>-mjXXXXXXXX` holds the child journal paths, each followed by a zero byte.
+
 ## WAL (`<db>-wal`)
 
 Header, 32 bytes (`Wal.WriteWalHeader`): magic `0x377f0683` (recovery also

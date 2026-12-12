@@ -21,6 +21,8 @@ public sealed partial class SatsaviConnection
         ConnectionString = connectionString;
         ResourceLimits = new SatsaviResourceLimits(ClearQueryPlanCache);
         _executionMemory = new ExecutionMemoryBudget(ResourceLimits);
+        Schema.TempSchemaOwner = this;
+        SatsaviDB.Compiler.DatabaseSchema.TempSchemaFactory ??= CreateTempDatabaseFor;
     }
 
     private string ConnectionString { get; set; } = string.Empty;
@@ -51,6 +53,7 @@ public sealed partial class SatsaviConnection
         try
         {
             OpenStorage(dataSource);
+            Schema.MainFile = dataSource == ":memory:" ? "" : CanonicalFilePath.Resolve(dataSource);
 
             _btree?.SetCacheSize(_pageCacheSizePages);
             _open = true;
@@ -217,6 +220,7 @@ public sealed partial class SatsaviConnection
         if (!_open) return;
         InvalidateFtsCaches();
         _currentTransaction?.Dispose();
+        CloseAttachedDatabases(simulateCrash: false);
         try
         {
             _writerOwnership?.Dispose();
@@ -252,6 +256,7 @@ public sealed partial class SatsaviConnection
     {
         if (!_open) return;
         InvalidateFtsCaches();
+        CloseAttachedDatabases(simulateCrash: true);
         _databaseEnvironment?.SimulateCrashClose();
         _writerOwnership?.Dispose();
         _writerOwnership = null;

@@ -23,7 +23,7 @@ internal static partial class DmlCompiler
 
         if (table?.IsView == true && !string.IsNullOrEmpty(table.ViewSql))
         {
-            if (schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf,
+            if (schema.TriggersForTable(table, TriggerEvent.Update, TriggerTiming.InsteadOf,
                 updatedColNames).Any())
             {
                 var ctx2 = new CompileContext { Builder = b, Schema = schema };
@@ -56,14 +56,14 @@ internal static partial class DmlCompiler
                     ExprCompiler.Compile(upd.Where, condReg, ctx2);
                     int skipLbl = b.MakeLabel();
                     b.AddOp2(Opcode.IfNot, condReg, skipLbl);
-                    TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
+                    TriggerCompiler.EmitTriggers(table!, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
                         newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
                         updatedCols: updatedColNames);
                     b.ResolveLabel(skipLbl);
                 }
                 else
                 {
-                    TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
+                    TriggerCompiler.EmitTriggers(table!, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
                         newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
                         updatedCols: updatedColNames);
                 }
@@ -103,7 +103,7 @@ internal static partial class DmlCompiler
             if (!IsIdentityColumnAssignment(upd, assignment.Col, assignment.Val))
                 changedValueColSet.Add(assignment.Col);
         }
-        var allIndexes = schema.IndexesForTable(upd.Table);
+        var allIndexes = schema.IndexesForTable(table!);
         var updIndexes = new System.Collections.Generic.List<IndexInfo>(allIndexes.Count);
         for (int i = 0; i < allIndexes.Count; i++)
         {
@@ -152,7 +152,7 @@ internal static partial class DmlCompiler
                 var fromTi = schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main") ?? MetadataCompiler.MakeStubTable(fromItem.TableName);
                 int fromRp = fromTi.RootPage > 0 ? fromTi.RootPage : 1;
                 int fCur = fromCursorBase + fi;
-                b.AddOp3(Opcode.OpenRead, fCur, fromRp, 0);
+                SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, fCur, fromRp, fromTi);
                 ctx.Tables.Add((fromItem.Alias ?? fromItem.TableName, fromTi, fCur));
                 fromActualCursors.Add(fCur);
             }
@@ -243,7 +243,7 @@ internal static partial class DmlCompiler
             EmitCheckConstraints(table, newRowBase2, upd.Table, ctx, b, schema);
             if (table != null && table.IsStrict)
                 EmitStrictTypeChecks(table, newRowBase2, b);
-            TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
+            TriggerCompiler.EmitTriggers(table!, TriggerEvent.Update, TriggerTiming.Before, schema, b,
                 newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
                 updatedCols: updatedColNames);
             EmitForeignKeysBeforeWrite(oldRowBase2, newRowBase2);
@@ -253,7 +253,7 @@ internal static partial class DmlCompiler
             for (int ii = 0; ii < updIndexes.Count; ii++)
                 EmitIndexEntryWrite(Opcode.IdxInsert, updIdxBase + ii, updIndexes[ii], newRowBase2, nUpdCols2, rowidReg, ctx, table, upd.Table);
             EmitForeignKeysAfterWrite(oldRowBase2, newRowBase2);
-            TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
+            TriggerCompiler.EmitTriggers(table!, TriggerEvent.Update, TriggerTiming.After, schema, b,
                 newRowBase: newRowBase2, nCols: nUpdCols2, oldRowBase: oldRowBase2,
                 updatedCols: updatedColNames);
 
@@ -318,7 +318,7 @@ internal static partial class DmlCompiler
                 EmitCheckConstraints(table, newRowBase, upd.Table, ctx, b, schema);
                 if (table != null && table.IsStrict)
                     EmitStrictTypeChecks(table, newRowBase, b);
-                TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.Before, schema, b,
+                TriggerCompiler.EmitTriggers(table!, TriggerEvent.Update, TriggerTiming.Before, schema, b,
                     newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
                     updatedCols: updatedColNames);
                 EmitForeignKeysBeforeWrite(oldRowBase, newRowBase);
@@ -326,7 +326,7 @@ internal static partial class DmlCompiler
                 for (int ii = 0; ii < updIndexes.Count; ii++)
                     EmitIndexEntryWrite(Opcode.IdxInsert, updIdxBase + ii, updIndexes[ii], newRowBase, nUpdCols, rowidReg, ctx, table, upd.Table);
                 EmitForeignKeysAfterWrite(oldRowBase, newRowBase);
-                TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.After, schema, b,
+                TriggerCompiler.EmitTriggers(table!, TriggerEvent.Update, TriggerTiming.After, schema, b,
                     newRowBase: newRowBase, nCols: nUpdCols, oldRowBase: oldRowBase,
                     updatedCols: updatedColNames);
                 if (upd.Returning != null && upd.Returning.Count > 0)
@@ -686,7 +686,7 @@ internal static partial class DmlCompiler
             if (table.Columns[i].NotNull)
                 return false;
 
-        if (schema.HasTriggerForTable(upd.Table, TriggerEvent.Update))
+        if (schema.HasTriggerForTable(table, TriggerEvent.Update))
             return false;
 
         for (int i = 0; i < upd.Sets.Count; i++)
@@ -738,7 +738,7 @@ internal static partial class DmlCompiler
             string.Equals(column, "oid", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        return !schema.HasTriggerForTable(upd.Table, TriggerEvent.Update);
+        return !schema.HasTriggerForTable(table, TriggerEvent.Update);
     }
 
     private static bool IsIdentityColumnAssignment(UpdateStmt update, string targetColumn, Expr value)

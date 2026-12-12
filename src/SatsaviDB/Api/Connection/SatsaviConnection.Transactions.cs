@@ -91,6 +91,8 @@ public sealed partial class SatsaviConnection
         try
         {
             SynchronizeExplicitTransactionSnapshot();
+            if (wrflag != 0)
+                JoinAllAttachedForWrite();
         }
         catch (SatsaviException)
         {
@@ -127,7 +129,7 @@ public sealed partial class SatsaviConnection
         try
         {
             _transactionContext?.BeginCommit();
-            var rc = _btree?.Commit() ?? ResultCode.OK;
+            var rc = CommitDatabases();
             if (rc == ResultCode.OK)
             {
                 AutoCheckpointWalIfNeeded();
@@ -176,6 +178,7 @@ public sealed partial class SatsaviConnection
         {
             _transactionContext?.BeginRollback();
             DeferredFkViolations = 0;
+            RollbackAttachedDatabases();
             ResultCode rc = _btree?.Rollback(0, 0) ?? ResultCode.OK;
             if (rc != ResultCode.OK)
             {
@@ -234,6 +237,7 @@ public sealed partial class SatsaviConnection
         ResultCode rollbackRc;
         try
         {
+            RollbackAttachedDatabases();
             rollbackRc = _btree?.Rollback(0, 0) ?? ResultCode.OK;
             if (rollbackRc == ResultCode.OK)
                 RollbackIndexChanges();

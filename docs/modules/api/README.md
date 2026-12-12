@@ -68,6 +68,7 @@ tests and benchmarks.
 |---|---|---|
 | `SatsaviConnection` (partial) | `Api/Connection/SatsaviConnection*.cs` | Lifecycle, schema load, lease, caches, backup/restore, metrics |
 | `TransactionContext` | `Api/Connection/TransactionContext.cs` | Internal per-transaction state machine and index undo log |
+| `AttachedDatabase` | `Api/Connection/AttachedDatabase.cs`, `SatsaviConnection.AttachedTransactions.cs` | One attached file: storage connection, writer lease, observed schema cookie |
 | `SatsaviCommand` | `Api/Commands/SatsaviCommand.cs` | Prepare/execute, parameter binding, writer-gate decisions, cache invalidation |
 | `SatsaviDataReader` | `Api/Commands/SatsaviDataReader.cs` | Forward-only reader, per-row string/value caches, UTF-8 span access |
 | `SatsaviParameter`, `SatsaviParameterCollection` | `Api/Commands/SatsaviParameter.cs` | Typed, non-boxing bindings |
@@ -84,6 +85,7 @@ tests and benchmarks.
 ## Flow
 
 Request lifecycle, open/close, execution, transactions, schema and writer coordination: [flow.md](flow.md).
+ATTACH, DETACH and multi-database transactions: [attached-databases.md](attached-databases.md).
 
 ## Process-wide state
 

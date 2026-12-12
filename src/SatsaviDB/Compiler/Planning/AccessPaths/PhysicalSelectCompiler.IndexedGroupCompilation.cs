@@ -5,7 +5,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool TryCompileIndexedCountGroupBy(
@@ -79,7 +78,7 @@ internal static partial class PhysicalSelectCompiler
 
         IndexInfo? index = null;
         int sumIndexColumn = -1;
-        foreach (var candidate in schema.IndexesForTable(table.Name))
+        foreach (var candidate in schema.IndexesForTable(table))
         {
             if (candidate.WhereExpr != null ||
                 candidate.Columns.Count == 0 ||
