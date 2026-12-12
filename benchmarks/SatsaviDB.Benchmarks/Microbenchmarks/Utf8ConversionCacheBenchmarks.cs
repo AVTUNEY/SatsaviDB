@@ -53,8 +53,6 @@ public class Utf8ConversionCacheBenchmarks
         return totalLength;
     }
 
-    // Kept in the benchmark project so the baseline remains available after
-    // the production implementation changes.
     private sealed class OriginalUtf8ConversionCache
     {
         private readonly record struct Entry(byte[] KeyBytes, string Value);

@@ -130,7 +130,7 @@ Area column is inferred from class names, except the two allocation-review rows.
 | `LinqAlternativeBenchmarks`, `ListAlternativeBenchmarks` | 6, 20 | Alternatives found by the LINQ and List audits |
 | `PatternKernelBenchmarks`, `SorterPatternBenchmarks`, `SorterStateBenchmarks` | 2, 3, 1 | LIKE/GLOB kernels and sorter |
 | `StringCreateBenchmarks` | 12 | String creation |
-| `Utf8ConversionCacheBenchmarks` | 2 | UTF-8 cache (allocation review finding 2) |
+| `Utf8ConversionCacheBenchmarks` | 2 | UTF-8 cache (allocation review finding 2). The pre-review LRU cache is kept as the private `OriginalUtf8ConversionCache` so the baseline stays measurable after the production cache changes |
 
 BDN output goes to `BenchmarkDotNet.Artifacts/` (git-ignored). Historical BDN
 results are recorded in [../perf/allocation-review/README.md](../perf/allocation-review/README.md).

@@ -1023,7 +1023,6 @@ public class LeftJoinHashJoinTests : IDisposable
     [Fact]
     public void LeftJoin_InnerSideHasMultipleMatches()
     {
-        // B has two rows matching A.id=1
         var cmd = _db.CreateCommand();
         cmd.CommandText = "INSERT INTO B VALUES (1,'b1b')";
         cmd.ExecuteNonQuery();

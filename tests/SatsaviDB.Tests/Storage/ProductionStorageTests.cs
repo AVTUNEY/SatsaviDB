@@ -681,8 +681,6 @@ public sealed class ProductionStorageTests
                 DbHelper.Exec(first,
                     $"INSERT INTO items VALUES ({id}, {id % 5}, 'first-{id}')");
 
-            // Warm the first connection's table and index pages before another
-            // writer publishes changes to both structures.
             Assert.Equal("20", DbHelper.Scalar(first,
                 "SELECT COUNT(*) FROM items WHERE category = 3"));
 
@@ -692,8 +690,6 @@ public sealed class ProductionStorageTests
             DbHelper.Exec(second,
                 "UPDATE items SET category = 9 WHERE id >= 1 AND id <= 10");
 
-            // Switching back must invalidate only changed cached pages while
-            // rebuilding connection-local logical index state as required.
             Assert.Equal("10", DbHelper.Scalar(first,
                 "SELECT COUNT(*) FROM items WHERE category = 9"));
             DbHelper.Exec(first,

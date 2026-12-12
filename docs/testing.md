@@ -238,6 +238,41 @@ reads every `Fixtures/**/manifest.json`, checks the SHA-256 of the named file,
 and backup/restore. Generate a new fixture with
 `dotnet run --project tools/SatsaviDB.FixtureGenerator -- <dest>.satsavi`.
 
+## Notes on individual tests
+
+Reasons behind test set-up that the code alone does not show:
+
+- `SqliteSemanticDifferentialTests`: every mismatch found stays as a permanent
+  regression. `GeneratedNullAggregateAndJoinQueries_MatchSqlite` runs the
+  expensive nullable window-partition query (choice 6) exactly when
+  `iteration % 1000 == 0`, so it stays deterministic and runs 1,000 times in
+  the million-iteration release gate without making that gate impractical.
+- `SqliteDifferentialTests.GeneratedMutationAndQueryCampaign_MatchesSqlite`:
+  generated upserts use ids 10,000 to 10,255, so the table stays bounded and
+  long campaigns explore operations instead of scanning an ever-growing table.
+- `TransactionModelHardeningTests.RandomizedTransactions_MatchReferenceModel`
+  sets `DurabilityMode.Off`: durability is qualified by the crash and fault
+  suites, this campaign qualifies transaction state and cross-connection
+  visibility, and an fsync per modelled step would only slow it down.
+- `WalIoFaultTests` (`FailureMode.DeleteBeforeSync`): deleting the open WAL can
+  fail on Windows (`IOException`) or with a permission error; both are
+  swallowed and the sync still returns `IoErr`, which exercises the same failed
+  durability boundary.
+- `PageCacheLifecycleTests.RepeatedCapacityEviction_HasBoundedAllocations`
+  evicts 10,000 pages before measuring so first-use `Dictionary.Remove` and
+  tiered JIT/OSR setup stay outside the measured window on non-Windows runtimes.
+- `CoreGapProbeTests.JoinOrderPlanner_ReordersNonUniqueIndexedFanout`:
+  `bench_like` must keep more than 3,200 rows; with fewer, a generic 1%
+  equality estimate would make the 32-row lookup table appear cheaper than the
+  primary-key filter.
+- `ProductionStorageTests.SelectiveWriterRebase_AlternatingWritersPreserveRowsAndSecondaryIndex`:
+  the first count warms the first connection's table and index pages before
+  the second writer changes both; the count after switching back checks that
+  only changed cached pages are invalidated while connection-local logical
+  index state is rebuilt.
+- `tests/SatsaviDB.PackageConsumer/Program.cs` ignores a failed temp-directory
+  cleanup so it cannot hide the package compatibility result.
+
 ## Known gaps
 
 - None recorded. The restored `Fixtures/v1.0/basic.satsavi` and the committed
