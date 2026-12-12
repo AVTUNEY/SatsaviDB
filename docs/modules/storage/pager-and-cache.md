@@ -29,6 +29,14 @@ namespace `SatsaviDB.Storage`.
   `JournalPage` before setting `PageFlags.Writeable` and `MakeDirty`;
   `JournalPage` skips pages already set in `_pInJournal` (`Bitvec`). See
   [rollback-journal.md](rollback-journal.md).
+- **The database size comes from the snapshot.** `Pager.PageCount` in state
+  `Open` re-reads it (`ReadDbSize`): the committed size of the WAL snapshot
+  when the snapshot has frames, otherwise the file size. Taking the file size
+  in WAL mode made `BTree.RefreshReadSnapshot` reset `NPage` to the
+  checkpointed size after another connection's commits grew the database, so
+  `PRAGMA page_count` and `integrity_check` (no `Transaction` opcode, so
+  `LockBtree` never corrected it) used the old size
+  (`WalCrossConnectionRefreshTests`).
 - **Page 1 carries the committed size.** Both commit paths stamp `_dbSize`
   into header bytes 28-31 of page 1 if page 1 is dirty (`WriteDirtyPages`,
   `WritePagesThroughWal`).

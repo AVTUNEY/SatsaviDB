@@ -213,6 +213,11 @@ internal sealed class Pager : IDisposable
     {
         if (_memDb) return;
         if (_fd == null) { _dbSize = 0; return; }
+        if (_wal is { DbSize: > 0 } wal)
+        {
+            _dbSize = wal.DbSize;
+            return;
+        }
 
         _fd.FileSize(out long sz);
         _dbSize = (uint)(sz / _pageSize);

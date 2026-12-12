@@ -241,7 +241,7 @@ concurrently.
 `TransactionTests.cs`, `RollbackModeChangeDetectionTests.cs`,
 `WriterRoleReleaseTests.cs`, `WalWriterCacheRefreshTests.cs`, `ConcurrentOpenTests.cs` (16 threads opening and
 writing a new or existing file), `WalOpenReconciliationRaceTests.cs`, `GroupCommitDurabilityBarrierTests.cs` and
-`GroupCommitFailureTests.cs` (interleavings forced through `WalHookVfs`), `WalSnapshotRetakeSchemaTests.cs` and
+`GroupCommitFailureTests.cs` (interleavings forced through `WalHookVfs`), `WalCrossConnectionRefreshTests.cs`, `WalSnapshotRetakeSchemaTests.cs` and
 `ScriptSnapshotRefreshTests.cs` (races forced through `SharedLockHookVfs`, a
 test VFS that runs an action before a chosen SHARED lock of the main file).
 
