@@ -142,8 +142,13 @@ leaf, cascades up through childless parents, and may `TryCollapseRoot` (copy
 the only child back into the root when it fits). Underfull non-empty pages are
 not merged.
 
-**Drop/clear.** `DropTable` is `ClearTable` (delete every row through a
-cursor); the root page itself is not freed (`moved` is always 0).
+**Drop/clear.** `BTree.TreeRelease.cs`. `ClearTable` walks the tree, frees every
+overflow chain and every page except the root, and leaves the root as an empty
+leaf. `DropTable` also frees the root; it returns `Locked` while a cursor of this
+connection is open on that root ("database table is locked"), because freed pages
+are zeroed. `ExecuteDestroy`/`ExecuteClear` forget the caches keyed by root page
+(`ForgetTree`), since a later `CREATE TABLE` may get the same page. An interior
+split moves the promoted cell with its overflow chain instead of rebuilding it.
 
 **Integrity check.** `BTree.IntegrityCheck(roots, ...)` walks each root,
 checking page range, depth, double references, header/cell-pointer bounds,
@@ -181,6 +186,5 @@ None in this folder. `BtCursorPool` instances are owned by execution objects
   and are not repaired on open ([ADR-0002](../../adr/0002-sqlite-nine-byte-varint.md)).
 - `IntegrityChecker` never walks the freelist, so leaked pages and freelist
   cycles are not detected.
-- `DropTable` leaves the root page allocated (`BTree.DropTable`).
 - Split policy never merges underfull pages, so delete-heavy workloads leave
   sparse pages until the leaf becomes completely empty.

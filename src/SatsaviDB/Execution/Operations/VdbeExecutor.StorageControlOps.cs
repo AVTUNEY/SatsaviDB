@@ -22,7 +22,10 @@ internal sealed partial class VdbeExecutor
         if (btree == null)
             return true;
 
-        btree.ClearTable((uint)op.P1, out long deletedCount);
+        var clearResult = btree.ClearTable((uint)op.P1, out long deletedCount);
+        if (clearResult != ResultCode.OK)
+            return ReportTreeFailure(clearResult);
+        ForgetTree((uint)op.P1);
         if (op.P3 == 0)
             return true;
         _v.NChange += deletedCount;
@@ -35,9 +38,25 @@ internal sealed partial class VdbeExecutor
     {
         if (!TryResolveDatabaseBtree(op.P4.Z, write: true, out BTree? btree))
             return false;
-        btree?.DropTable((uint)op.P1, out _);
+        var dropResult = btree?.DropTable((uint)op.P1, out _) ?? ResultCode.OK;
+        if (dropResult != ResultCode.OK)
+            return ReportTreeFailure(dropResult);
+        ForgetTree((uint)op.P1);
         registers[op.P2].SetInt64(0);
         return true;
+    }
+
+    private void ForgetTree(uint rootPage)
+    {
+        (_v.Db as SatsaviConnection)?.InvalidateRowidCache(rootPage);
+        ClearRowidExistsCaches(rootPage);
+    }
+
+    private bool ReportTreeFailure(ResultCode result)
+    {
+        _v.Rc = (int)result;
+        _v.ZErrMsg = result == ResultCode.Locked ? "database table is locked" : $"cannot release table pages: {result}";
+        return false;
     }
 
     private void ExecuteCheckpoint(in VdbeOp op, Mem[] registers)

@@ -332,14 +332,10 @@ internal sealed partial class BTree
         var parent = cur.ApPage[cur.IPage - 1]!;
         ushort idxInParent = cur.AiIdx[cur.IPage - 1];
 
-        long dividerKey = ParseCellKey(promotedDivider.Cell, isLeaf: false, isIntKey: page.IntKey);
-        byte[] keyBytes = page.IntKey ? Array.Empty<byte>() : promotedDivider.BlobKey!;
-        var dividerRc = BuildInteriorDividerCell(cur, parent, page.Pgno, dividerKey, keyBytes,
-            page.IntKey, out byte[] newDivider);
-        if (dividerRc != ResultCode.OK) return dividerRc;
-
+        byte[] newDivider = promotedDivider.Cell;
+        BinaryPrimitives.WriteUInt32BigEndian(newDivider.AsSpan(0, 4), page.Pgno);
         return InsertIntoInteriorPage(cur, parent, idxInParent, newDivider,
-            page.IntKey ? null : keyBytes, rightPgno, isInsertedLeftChild: true);
+            page.IntKey ? null : promotedDivider.BlobKey, rightPgno, isInsertedLeftChild: true);
     }
 
     private static long ParseCellKey(byte[] cell, bool isLeaf, bool isIntKey)

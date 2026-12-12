@@ -150,12 +150,12 @@ internal static partial class DdlCompiler
             CatalogWriter.DeleteRow(b, 0, CatalogWriter.RowidRuleRowType, CatalogWriter.NameOf(table), tableSchema);
         foreach (var index in indexes)
         {
-            if (index.IsAutoIndex)
-                continue;
-            CatalogWriter.DeleteRow(b, 0, "index", CatalogWriter.NameOf(index), tableSchema);
-            if (index.RootPage > 0)
-                SchemaRouting.EmitDatabaseOp(b, Opcode.Destroy, index.RootPage, b.AllocReg(1), 0, tableSchema);
+            if (!index.IsAutoIndex)
+                CatalogWriter.DeleteRow(b, 0, "index", CatalogWriter.NameOf(index), tableSchema);
+            EmitTreeRelease(index.RootPage, tableSchema, b);
         }
+        EmitTreeRelease(table.RootPage, tableSchema, b);
+        EmitTreeRelease(contentTable?.RootPage ?? 0, tableSchema, b);
 
         foreach (var trigger in triggers)
             CatalogWriter.DeleteRow(b, 0, "trigger", CatalogWriter.NameOf(trigger), trigger.Schema);
@@ -174,6 +174,12 @@ internal static partial class DdlCompiler
         if (contentTable != null)
             schema.RemoveTable(contentTable.Name, contentTable.Schema);
         schema.RemoveTable(table.Name, table.Schema);
+    }
+
+    private static void EmitTreeRelease(int rootPage, string schemaName, VdbeBuilder b)
+    {
+        if (rootPage > 0)
+            SchemaRouting.EmitDatabaseOp(b, Opcode.Destroy, rootPage, b.AllocReg(1), 0, schemaName);
     }
 
     private static string QualifiedObjectName(string? schemaName, string name)

@@ -1165,36 +1165,7 @@ internal static class BtCursorExt
     }
 
     private static ResultCode FreeCellOverflow(BtCursor cur, MemPage page, int idx)
-    {
-        int cellOffset = BTree.GetCellOffsetStatic(page, idx);
-        var cellInfo = BTree.ParseCellStatic(page, cellOffset);
-        if (cellInfo.NPayload <= cellInfo.NLocal)
-            return ResultCode.OK;
-
-        int overflowOffset = cellOffset + cellInfo.PayloadOffset + cellInfo.NLocal;
-        uint overflowPage = BinaryPrimitives.ReadUInt32BigEndian(
-            page.Data!.AsSpan(overflowOffset, 4));
-        var owner = cur.Pbtree!;
-        var bt = cur.Bt!;
-        uint remainingPages = bt.NPage;
-
-        while (overflowPage != 0)
-        {
-            if (remainingPages-- == 0 || overflowPage <= 1 || overflowPage > bt.NPage)
-                return ResultCode.Corrupt;
-
-            var rc = bt.Pager!.Get(overflowPage, out var overflowDbPage);
-            if (rc != ResultCode.OK) return rc;
-            uint next = BinaryPrimitives.ReadUInt32BigEndian(
-                Pager.GetData(overflowDbPage!).AsSpan(0, 4));
-            bt.Pager.Unref(overflowDbPage!);
-
-            rc = owner.FreePage(overflowPage);
-            if (rc != ResultCode.OK) return rc;
-            overflowPage = next;
-        }
-        return ResultCode.OK;
-    }
+        => cur.Pbtree!.FreeCellOverflow(page, BTree.GetCellOffsetStatic(page, idx));
 
     private static void CompactPage(MemPage page)
     {

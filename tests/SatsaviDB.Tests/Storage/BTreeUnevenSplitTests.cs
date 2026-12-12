@@ -87,8 +87,60 @@ public sealed class BTreeUnevenSplitTests
             DbHelper.Query(connection, "SELECT sum(length(c)) FROM t").Single()[0]);
         DbHelper.Exec(connection, "DELETE FROM t");
         Assert.Equal("ok", DbHelper.Query(connection, "PRAGMA integrity_check").Single()[0]);
-        if (!indexed)
+        Assert.Equal(pagesBefore, PagesInUse(connection));
+        DbHelper.Exec(connection, "DROP TABLE t");
+        Assert.Equal(1, PagesInUse(connection));
+    }
+
+    [Theory]
+    [InlineData(40)]
+    [InlineData(1500)]
+    [InlineData(9000)]
+    public void DroppedTablesAndIndexes_ReturnTheirPages(int length)
+    {
+        using SatsaviConnection connection = DbHelper.OpenTemporaryFile();
+        DbHelper.Exec(connection, "CREATE TABLE kept(id INTEGER PRIMARY KEY, c)");
+        DbHelper.Exec(connection, "INSERT INTO kept VALUES (1, 'kept')");
+        int pagesBefore = PagesInUse(connection);
+        for (int round = 0; round < 3; round++)
+        {
+            DbHelper.Exec(connection, "BEGIN");
+            DbHelper.Exec(connection, "CREATE TABLE t(id INTEGER PRIMARY KEY, c, d UNIQUE)");
+            for (int id = 1; id <= 300; id++)
+                DbHelper.Exec(connection, Invariant($"INSERT INTO t VALUES ({id * 37 % 301}, '{id % 9}{new string('c', length)}{id}', {id})"));
+            DbHelper.Exec(connection, "CREATE INDEX i ON t(c)");
+            DbHelper.Exec(connection, "COMMIT");
+            int withIndex = PagesInUse(connection);
+            DbHelper.Exec(connection, "DROP INDEX i");
+            Assert.True(PagesInUse(connection) < withIndex);
+            DbHelper.Exec(connection, "BEGIN");
+            DbHelper.Exec(connection, "DROP TABLE t");
+            DbHelper.Exec(connection, "ROLLBACK");
+            Assert.Equal("300", DbHelper.Scalar(connection, Invariant($"SELECT count(*) FROM t WHERE length(c) > {length}")));
+            DbHelper.Exec(connection, "DROP TABLE t");
             Assert.Equal(pagesBefore, PagesInUse(connection));
+            Assert.Equal("ok", DbHelper.Scalar(connection, "PRAGMA integrity_check"));
+            Assert.Equal("kept", DbHelper.Scalar(connection, "SELECT c FROM kept"));
+        }
+    }
+
+    [Fact]
+    public void TablesBeingRead_AreNotDropped()
+    {
+        using SatsaviConnection connection = DbHelper.OpenTemporaryFile();
+        DbHelper.Exec(connection, "CREATE TABLE t(id INTEGER PRIMARY KEY, c)");
+        DbHelper.Exec(connection, "INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+        using (SatsaviCommand command = connection.CreateCommand("SELECT c FROM t"))
+        using (SatsaviDataReader reader = command.ExecuteReader())
+        {
+            Assert.True(reader.Read());
+            Assert.ThrowsAny<Exception>(() => DbHelper.Exec(connection, "DROP TABLE t"));
+            Assert.True(reader.Read());
+            Assert.Equal("b", reader.GetString(0));
+        }
+        Assert.Equal("3", DbHelper.Scalar(connection, "SELECT count(*) FROM t"));
+        DbHelper.Exec(connection, "DROP TABLE t");
+        Assert.Equal(1, PagesInUse(connection));
     }
 
     private static int PagesInUse(SatsaviConnection connection)
