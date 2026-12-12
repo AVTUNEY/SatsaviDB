@@ -234,23 +234,23 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.BitAnd:
-                    aMem[op.P3].SetInt64(IntVal(aMem[op.P1]) & IntVal(aMem[op.P2]));
+                    BitwiseOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], Opcode.BitAnd);
                     break;
 
                 case Opcode.BitOr:
-                    aMem[op.P3].SetInt64(IntVal(aMem[op.P1]) | IntVal(aMem[op.P2]));
+                    BitwiseOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], Opcode.BitOr);
                     break;
 
                 case Opcode.BitNot:
-                    aMem[op.P2].SetInt64(~IntVal(aMem[op.P1]));
+                    BitNotOp(aMem[op.P1], ref aMem[op.P2]);
                     break;
 
                 case Opcode.ShiftLeft:
-                    aMem[op.P3].SetInt64(IntVal(aMem[op.P2]) << (int)(IntVal(aMem[op.P1]) & 63));
+                    BitwiseOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], Opcode.ShiftLeft);
                     break;
 
                 case Opcode.ShiftRight:
-                    aMem[op.P3].SetInt64(IntVal(aMem[op.P2]) >> (int)(IntVal(aMem[op.P1]) & 63));
+                    BitwiseOp(aMem[op.P1], aMem[op.P2], ref aMem[op.P3], Opcode.ShiftRight);
                     break;
 
                 case Opcode.And:
