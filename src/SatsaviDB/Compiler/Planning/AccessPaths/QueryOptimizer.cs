@@ -15,7 +15,7 @@ internal static class QueryOptimizer
 
         optimized = ExpandViewReferences(optimized, schema);
 
-        optimized = FlattenSimpleDerivedTables(optimized, caseSensitiveLike);
+        optimized = FlattenSimpleDerivedTables(optimized, schema, caseSensitiveLike);
 
         optimized = PushPredicatesIntoDerivedSubqueries(optimized, caseSensitiveLike);
 
@@ -616,7 +616,7 @@ internal static class QueryOptimizer
         => sub.Distinct || sub.GroupBy != null || sub.Having != null || sub.Limit != null || sub.Offset != null ||
            sub.WindowDefs != null || AggregatesOrWindows(sub);
 
-    private static Select FlattenSimpleDerivedTables(Select select, bool caseSensitiveLike)
+    private static Select FlattenSimpleDerivedTables(Select select, DatabaseSchema? schema, bool caseSensitiveLike)
     {
         if (select.From == null || select.From.Count == 0)
             return select;
@@ -634,7 +634,8 @@ internal static class QueryOptimizer
             bool expandStar = SelectsAllColumnsOf(select.Columns, from.Alias);
             if (!CanFlattenSimpleDerivedTable(from.SubSelect, out var outputMap))
                 continue;
-            if (allowUnqualified && ReadsOuterColumns(select, outputMap))
+            TableInfo? exposed = allowUnqualified ? null : ExposedTable(from.SubSelect.From[0], schema);
+            if (ReadsUnmappedColumns(select, outputMap, exposed))
                 continue;
             if (expandStar && (select.From.Count != 1 || outputMap.Count != from.SubSelect.Columns.Count))
                 continue;
@@ -669,33 +670,35 @@ internal static class QueryOptimizer
         return select;
     }
 
-    private static bool ReadsOuterColumns(Select select, Dictionary<string, Expr> outputMap)
-    {
-        foreach (ResultColumn column in select.Columns)
-        {
-            if (HasUnmappedColumn(column.Expression, outputMap))
-                return true;
-        }
+    private static TableInfo? ExposedTable(FromItem source, DatabaseSchema? schema)
+        => source.TableName == null ? null : schema?.FindTable(source.TableName, source.SchemaName ?? "main");
 
-        return HasUnmappedColumn(select.Where, outputMap) ||
-               HasUnmappedColumn(select.Having, outputMap) ||
-               select.GroupBy?.Exists(expr => HasUnmappedColumn(expr, outputMap) && !IsResultAlias(expr, select)) == true ||
-               select.OrderBy?.Exists(item => HasUnmappedColumn(item.Expr, outputMap) && !IsResultAlias(item.Expr, select)) == true;
+    private static bool ReadsUnmappedColumns(Select select, Dictionary<string, Expr> outputMap, TableInfo? exposed)
+    {
+        bool Reads(Expr? expr) => HasUnmappedColumn(expr, outputMap, exposed);
+
+        return select.Columns.Exists(column => Reads(column.Expression)) ||
+               select.From.Exists(item => Reads(item.JoinOn)) ||
+               Reads(select.Where) ||
+               Reads(select.Having) ||
+               select.GroupBy?.Exists(expr => Reads(expr) && !IsResultAlias(expr, select)) == true ||
+               select.OrderBy?.Exists(item => Reads(item.Expr) && !IsResultAlias(item.Expr, select)) == true;
     }
 
     private static bool IsResultAlias(Expr expr, Select select)
         => expr.Kind == ExprKind.Column && expr.TableName == null &&
            select.Columns.Exists(column => SqlIdentifier.Equals(column.Alias, expr.Name));
 
-    private static bool HasUnmappedColumn(Expr? expr, Dictionary<string, Expr> outputMap)
+    private static bool HasUnmappedColumn(Expr? expr, Dictionary<string, Expr> outputMap, TableInfo? exposed)
     {
         if (expr == null)
             return false;
         if (expr.Kind == ExprKind.Column)
-            return string.IsNullOrEmpty(expr.TableName) && !outputMap.ContainsKey(expr.Name ?? "");
-        return expr.Args?.Exists(arg => HasUnmappedColumn(arg, outputMap)) == true ||
-               HasUnmappedColumn(expr.LeftExpr, outputMap) ||
-               HasUnmappedColumn(expr.Filter, outputMap);
+            return string.IsNullOrEmpty(expr.TableName) &&
+                   (exposed == null ? !outputMap.ContainsKey(expr.Name ?? "") : exposed.ColumnIndex(expr.Name ?? "") >= 0);
+        return expr.Args?.Exists(arg => HasUnmappedColumn(arg, outputMap, exposed)) == true ||
+               HasUnmappedColumn(expr.LeftExpr, outputMap, exposed) ||
+               HasUnmappedColumn(expr.Filter, outputMap, exposed);
     }
 
     private static Select PushPredicatesIntoDerivedSubqueries(Select select, bool caseSensitiveLike)
