@@ -117,19 +117,27 @@ internal static partial class PhysicalSelectCompiler
         return fn is "SUM" or "COUNT" or "TOTAL";
     }
 
+    private static void EmitPeerKeyMismatchJump(int wSorterCur, int rowReg, int curKeyBase, int nSortKey,
+        int mismatchLabel, int scratchReg, VdbeBuilder b)
+    {
+        for (int k = 0; k < nSortKey; k++)
+        {
+            b.AddOp4Int(Opcode.SorterRow, wSorterCur, rowReg, scratchReg, -(k + 1));
+            b.AddOp3(Opcode.NeNull, curKeyBase + k, mismatchLabel, scratchReg);
+        }
+    }
+
     private static void EmitRangePeerGroupSum(
         int wSorterCur, int wAbsRowIdxReg, int wPartEndReg, int wTotalRowsReg,
-        int orderBySorterKeyIdx, int argDataCol, int groupEndReg, int accumulatorReg, int resultReg,
+        int curKeyBase, int nSortKey, int argDataCol, int groupEndReg, int accumulatorReg, int resultReg,
         string function, CompileContext ctx, VdbeBuilder b)
     {
         int done = b.MakeLabel();
         b.AddOp3(Opcode.Le, wAbsRowIdxReg, done, groupEndReg);
 
         int valueReg = ctx.AllocTemp();
-        int currentOrderReg = ctx.AllocTemp();
         int nextIdxReg = ctx.AllocTemp();
         int nextOrderReg = ctx.AllocTemp();
-        b.AddOp4Int(Opcode.SorterRow, wSorterCur, wAbsRowIdxReg, currentOrderReg, -(orderBySorterKeyIdx + 1));
         b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, groupEndReg);
         EmitFrameRowValue(wSorterCur, argDataCol, groupEndReg, valueReg, b);
         b.AddOp4Str(Opcode.AggStep, 1, valueReg, accumulatorReg, function);
@@ -149,9 +157,7 @@ internal static partial class PhysicalSelectCompiler
             b.AddOp2(Opcode.AddImm, maxIdxReg, -1);
             b.AddOp3(Opcode.Gt, nextIdxReg, scanDone, maxIdxReg);
         }
-        b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextIdxReg, nextOrderReg, -(orderBySorterKeyIdx + 1));
-        b.AddOp2(Opcode.IsNull, nextOrderReg, scanDone);
-        b.AddOp3(Opcode.NeNull, currentOrderReg, scanDone, nextOrderReg);
+        EmitPeerKeyMismatchJump(wSorterCur, nextIdxReg, curKeyBase, nSortKey, scanDone, nextOrderReg, b);
         b.AddOp2(Opcode.SCopy, nextIdxReg, groupEndReg);
         EmitFrameRowValue(wSorterCur, argDataCol, groupEndReg, valueReg, b);
         b.AddOp4Str(Opcode.AggStep, 1, valueReg, accumulatorReg, function);
@@ -163,14 +169,11 @@ internal static partial class PhysicalSelectCompiler
 
     internal static void EmitRangeForwardPeerScan(
         int wSorterCur, int wAbsRowIdxReg, int wPartEndReg, int wTotalRowsReg,
-        int orderBySorterKeyIdx, string aggFn, int argDataCol,
+        int curKeyBase, int nSortKey, string aggFn, int argDataCol,
         int peerExtraReg, CompileContext ctx, VdbeBuilder b)
     {
         var fn = aggFn.ToUpperInvariant();
         b.AddOp2(Opcode.Integer, 0, peerExtraReg);
-
-        int curOrdReg = ctx.AllocTemp();
-        b.AddOp4Int(Opcode.SorterRow, wSorterCur, wAbsRowIdxReg, curOrdReg, -(orderBySorterKeyIdx + 1));
 
         int scanIdxReg = ctx.AllocTemp();
         b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, scanIdxReg);
@@ -195,9 +198,7 @@ internal static partial class PhysicalSelectCompiler
         }
 
         int nextOrdReg = ctx.AllocTemp();
-        b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextIdxReg, nextOrdReg, -(orderBySorterKeyIdx + 1));
-        b.AddOp2(Opcode.IsNull, nextOrdReg, scanDone);
-        b.AddOp3(Opcode.NeNull, curOrdReg, scanDone, nextOrdReg);
+        EmitPeerKeyMismatchJump(wSorterCur, nextIdxReg, curKeyBase, nSortKey, scanDone, nextOrdReg, b);
 
         if (fn is "SUM" or "TOTAL" && argDataCol >= 0)
         {
@@ -309,28 +310,23 @@ internal static partial class PhysicalSelectCompiler
         b.AddOp2(Opcode.AddImm, wCumeDistNumReg, 1);
     }
 
-    private static void EmitFrameWindowAgg(
+    private static (int Start, int End) EmitFrameBounds(
         int wSorterCur,
         int wAbsRowIdxReg,
         int wPartStartReg,
         int wTotalRowsReg,
         int wPartEndReg,
-        string aggFn,
-        int argDataCol,
         Expr? frameStartOffsetExpr,
         Expr? frameEndOffsetExpr,
         WindowFrameBound frameStartBound,
         WindowFrameBound frameEndBound,
         WindowFrameType frameType,
         int orderBySorterKeyIdx,
-        int aggResultReg,
-        int sumAccumulatorReg,
-        int frameStateReg,
+        int curKeyBase,
+        int nSortKey,
         CompileContext ctx,
         VdbeBuilder b)
     {
-        var fn = aggFn.ToUpperInvariant();
-
         int frameStartReg = ctx.AllocTemp();
         int frameEndReg = ctx.AllocTemp();
 
@@ -383,22 +379,22 @@ internal static partial class PhysicalSelectCompiler
 
             case WindowFrameBound.CurrentRow:
                 b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, frameStartReg);
-                if (frameType == WindowFrameType.Range && orderBySorterKeyIdx >= 0)
+                if (frameType != WindowFrameType.Rows && nSortKey == 0)
                 {
-                    var curOrdR2 = ctx.AllocTemp();
+                    b.AddOp2(Opcode.SCopy, wPartStartReg, frameStartReg);
+                }
+                else if (frameType != WindowFrameType.Rows)
+                {
                     var peerIdxR2 = ctx.AllocTemp();
                     var prevIdxR2 = ctx.AllocTemp();
                     var prevOrdR2 = ctx.AllocTemp();
-                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, wAbsRowIdxReg, curOrdR2, -(orderBySorterKeyIdx + 1));
                     b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, peerIdxR2);
                     int bpTop = b.Vdbe.NOp;
                     int bpDone = b.MakeLabel();
                     b.AddOp2(Opcode.SCopy, peerIdxR2, prevIdxR2);
                     b.AddOp2(Opcode.AddImm, prevIdxR2, -1);
                     b.AddOp3(Opcode.Lt, prevIdxR2, bpDone, wPartStartReg);
-                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, prevIdxR2, prevOrdR2, -(orderBySorterKeyIdx + 1));
-                    b.AddOp2(Opcode.IsNull, prevOrdR2, bpDone);
-                    b.AddOp3(Opcode.NeNull, curOrdR2, bpDone, prevOrdR2);
+                    EmitPeerKeyMismatchJump(wSorterCur, prevIdxR2, curKeyBase, nSortKey, bpDone, prevOrdR2, b);
                     b.AddOp2(Opcode.SCopy, prevIdxR2, peerIdxR2);
                     b.AddOp2(Opcode.SCopy, prevIdxR2, frameStartReg);
                     b.AddOp2(Opcode.Goto, 0, bpTop);
@@ -491,22 +487,22 @@ internal static partial class PhysicalSelectCompiler
 
             case WindowFrameBound.CurrentRow:
                 b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, frameEndReg);
-                if (frameType == WindowFrameType.Range && orderBySorterKeyIdx >= 0)
+                if (frameType != WindowFrameType.Rows && nSortKey == 0)
                 {
-                    int curOrdR = ctx.AllocTemp();
+                    b.AddOp2(Opcode.SCopy, maxEndReg, frameEndReg);
+                }
+                else if (frameType != WindowFrameType.Rows)
+                {
                     int peerIdxR = ctx.AllocTemp();
                     int nextIdxR = ctx.AllocTemp();
                     int nextOrdR = ctx.AllocTemp();
-                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, wAbsRowIdxReg, curOrdR, -(orderBySorterKeyIdx + 1));
                     b.AddOp2(Opcode.SCopy, wAbsRowIdxReg, peerIdxR);
                     int peerTop = b.Vdbe.NOp;
                     int peerDone = b.MakeLabel();
                     b.AddOp2(Opcode.SCopy, peerIdxR, nextIdxR);
                     b.AddOp2(Opcode.AddImm, nextIdxR, 1);
                     b.AddOp3(Opcode.Gt, nextIdxR, peerDone, maxEndReg);
-                    b.AddOp4Int(Opcode.SorterRow, wSorterCur, nextIdxR, nextOrdR, -(orderBySorterKeyIdx + 1));
-                    b.AddOp2(Opcode.IsNull, nextOrdR, peerDone);
-                    b.AddOp3(Opcode.NeNull, curOrdR, peerDone, nextOrdR);
+                    EmitPeerKeyMismatchJump(wSorterCur, nextIdxR, curKeyBase, nSortKey, peerDone, nextOrdR, b);
                     b.AddOp2(Opcode.SCopy, nextIdxR, peerIdxR);
                     b.AddOp2(Opcode.SCopy, nextIdxR, frameEndReg);
                     b.AddOp2(Opcode.Goto, 0, peerTop);
@@ -559,6 +555,36 @@ internal static partial class PhysicalSelectCompiler
                 b.AddOp2(Opcode.SCopy, maxEndReg, frameEndReg);
                 break;
         }
+
+        return (frameStartReg, frameEndReg);
+    }
+
+    private static void EmitFrameWindowAgg(
+        int wSorterCur,
+        int wAbsRowIdxReg,
+        int wPartStartReg,
+        int wTotalRowsReg,
+        int wPartEndReg,
+        string aggFn,
+        int argDataCol,
+        Expr? frameStartOffsetExpr,
+        Expr? frameEndOffsetExpr,
+        WindowFrameBound frameStartBound,
+        WindowFrameBound frameEndBound,
+        WindowFrameType frameType,
+        int orderBySorterKeyIdx,
+        int curKeyBase,
+        int nSortKey,
+        int aggResultReg,
+        int sumAccumulatorReg,
+        int frameStateReg,
+        CompileContext ctx,
+        VdbeBuilder b)
+    {
+        var fn = aggFn.ToUpperInvariant();
+        var (frameStartReg, frameEndReg) = EmitFrameBounds(wSorterCur, wAbsRowIdxReg, wPartStartReg, wTotalRowsReg,
+            wPartEndReg, frameStartOffsetExpr, frameEndOffsetExpr, frameStartBound, frameEndBound, frameType,
+            orderBySorterKeyIdx, curKeyBase, nSortKey, ctx, b);
 
         if (fn == "COUNT")
         {

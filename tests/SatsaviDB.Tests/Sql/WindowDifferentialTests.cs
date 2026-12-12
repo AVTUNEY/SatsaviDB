@@ -42,12 +42,11 @@ public sealed class WindowDifferentialTests : IDisposable
     }
 
     [Theory]
-    [InlineData("SELECT id, row_number() OVER (ORDER BY v, id), row_number() OVER (ORDER BY id DESC) FROM wd")]
-    [InlineData("SELECT id, sum(v) OVER (PARTITION BY g), row_number() OVER (ORDER BY id) FROM wd")]
-    [InlineData("SELECT id, lag(v) OVER (ORDER BY id), sum(v) OVER () FROM wd")]
-    public void DifferentWindowOrderings_FailInsteadOfReturningWrongValues(string sql)
+    [InlineData("SELECT id, row_number() OVER (ORDER BY v, id), row_number() OVER (ORDER BY id DESC) FROM wd ORDER BY id")]
+    [InlineData("SELECT id, sum(v) OVER (PARTITION BY g), row_number() OVER (ORDER BY id) FROM wd ORDER BY id")]
+    [InlineData("SELECT id, lag(v) OVER (ORDER BY id), sum(v) OVER () FROM wd ORDER BY id")]
+    public void DifferentWindowOrderings_MatchSqlite(string sql)
     {
-        var error = Assert.ThrowsAny<SatsaviException>(() => _pair.QuerySatsavi(sql));
-        Assert.Contains("window functions", error.Message, StringComparison.Ordinal);
+        _pair.AssertSameRows(sql);
     }
 }

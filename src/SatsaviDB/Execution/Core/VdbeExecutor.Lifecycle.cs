@@ -41,6 +41,8 @@ internal sealed partial class VdbeExecutor
     {
         CompleteStatementScope();
         ReleaseExecutionState();
+        foreach (var statement in _frame.PreparedStatements.Values)
+            statement.ResetNestedExecution();
         _frame.ResetProgram();
     }
 

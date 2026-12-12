@@ -269,7 +269,8 @@ internal static partial class PhysicalSelectCompiler
             nStoredData += outerOBStoredExprs.Count;
         }
 
-        bool needsTotalRows = needsTotalRowsFromExprs;
+        bool needsTotalRows = needsTotalRowsFromExprs || (nSortKey > 0 && aggWinFuncs.Count > 0) ||
+                              lagLeadArgExprs.Count > 0 || firstLastNthArgExprs.Count > 0;
         if (!needsTotalRows)
             foreach (var f in aggWinFuncs)
             {
@@ -485,28 +486,20 @@ internal static partial class PhysicalSelectCompiler
         }
 
         bool needsPartEnd = nPartitionBy > 0 && wTotalRowsReg >= 0;
-        if (needsPartEnd)
-        {
-            needsPartEnd = false;
-            foreach (var f in aggWinFuncs)
-            {
-                var over = f.expr.Over;
-                var ft = over?.FrameType ?? WindowFrameType.Rows;
-                if (over?.FrameEnd == WindowFrameBound.UnboundedFollowing ||
-                    (ft == WindowFrameType.Range &&
-                     (over?.FrameEnd == WindowFrameBound.Following ||
-                      over?.FrameEnd == WindowFrameBound.CurrentRow ||
-                      over?.FrameStart == WindowFrameBound.Preceding ||
-                      over?.FrameStart == WindowFrameBound.Following)))
-                { needsPartEnd = true; break; }
-            }
-        }
         int wPartEndReg = -1;
         if (needsPartEnd)
         {
             wPartEndReg = ctx.AllocTemp();
             b.AddOp2(Opcode.Integer, 0, wPartEndReg);
+            ctx.WindowPartLastReg = wPartEndReg;
         }
+        else if (wTotalRowsReg >= 0)
+        {
+            ctx.WindowPartLastReg = ctx.AllocTemp();
+            b.AddOp2(Opcode.SCopy, wTotalRowsReg, ctx.WindowPartLastReg);
+            b.AddOp2(Opcode.AddImm, ctx.WindowPartLastReg, -1);
+        }
+        ctx.WindowRowReg = wTotalRowsReg >= 0 ? wAbsRowIdxReg : -1;
 
         int orderBySorterKeyIdx = nPartitionBy;
 
@@ -766,7 +759,7 @@ internal static partial class PhysicalSelectCompiler
                     else if (fn is "SUM" or "TOTAL")
                     {
                         EmitRangePeerGroupSum(wSorterCur, wAbsRowIdxReg, wPartEndReg, wTotalRowsReg,
-                            orderBySorterKeyIdx, argDataCol, frameSumStates[aggExpr] + 1, sumAccumulators[aggExpr],
+                            curKeyBase, nSortKey, argDataCol, frameSumStates[aggExpr] + 1, sumAccumulators[aggExpr],
                             resultReg, SumAccumulatorFunction(fn), ctx, b);
                         continue;
                     }
@@ -774,7 +767,7 @@ internal static partial class PhysicalSelectCompiler
                     int peerExtraReg = ctx.AllocTemp();
                     EmitRangeForwardPeerScan(
                         wSorterCur, wAbsRowIdxReg, wPartEndReg, wTotalRowsReg,
-                        orderBySorterKeyIdx, fn, argDataCol,
+                        curKeyBase, nSortKey, fn, argDataCol,
                         peerExtraReg, ctx, b);
 
                     b.AddOp3(Opcode.Add, rangeRunReg, peerExtraReg, resultReg);
@@ -792,7 +785,7 @@ internal static partial class PhysicalSelectCompiler
                 aggFn, argDataCol,
                 spec.FrameStartOffset, spec.FrameEndOffset,
                 spec.FrameStart, spec.FrameEnd,
-                spec.FrameType, orderBySorterKeyIdx,
+                spec.FrameType, orderBySorterKeyIdx, curKeyBase, nSortKey,
                 windowAggRegs[aggExpr],
                 sumAccumulators.TryGetValue(aggExpr, out int frameAccumulator) ? frameAccumulator : -1,
                 frameSumStates.TryGetValue(aggExpr, out int frameState) ? frameState : -1,
@@ -800,6 +793,19 @@ internal static partial class PhysicalSelectCompiler
         }
 
 
+
+        if (firstLastNthSorterCols.Count > 0)
+        {
+            var valueFrames = new Dictionary<Expr, (int Start, int End)>(ReferenceEqualityComparer.Instance);
+            foreach (var valueExpr in firstLastNthSorterCols.Keys)
+            {
+                var spec = valueExpr.Over!;
+                valueFrames[valueExpr] = EmitFrameBounds(wSorterCur, wAbsRowIdxReg, wPartStartReg, wTotalRowsReg,
+                    wPartEndReg, spec.FrameStartOffset, spec.FrameEndOffset, spec.FrameStart, spec.FrameEnd,
+                    spec.FrameType, orderBySorterKeyIdx, curKeyBase, nSortKey, ctx, b);
+            }
+            ctx.WindowValueFrames = valueFrames;
+        }
 
         var winResultMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var winResultExprMap = new Dictionary<Expr, int>();
