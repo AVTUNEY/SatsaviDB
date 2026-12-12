@@ -26,14 +26,7 @@ internal static partial class ExprCompiler
         Compile(lhs, lReg, ctx);
         Compile(rhs, rReg, ctx);
 
-        string? lColl = GetCollation(lhs, ctx);
-        string? rColl = GetCollation(rhs, ctx);
-        if (string.Equals(lColl, "NOCASE", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(rColl, "NOCASE", StringComparison.OrdinalIgnoreCase))
-        {
-            b.AddOp4Str(Opcode.Function, 1, lReg, lReg, "lower");
-            b.AddOp4Str(Opcode.Function, 1, rReg, rReg, "lower");
-        }
+        string? comparisonCollation = ComparisonCollation(lhs, rhs, ctx);
 
         switch (op)
         {
@@ -52,23 +45,23 @@ internal static partial class ExprCompiler
 
             case "=":
             case "==":
-                EmitComparison(Opcode.Eq, lReg, rReg, targetReg, ctx); break;
+                EmitComparison(Opcode.Eq, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case "!=":
             case "<>":
-                EmitComparison(Opcode.Ne, lReg, rReg, targetReg, ctx); break;
+                EmitComparison(Opcode.Ne, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case "<":
-                EmitComparison(Opcode.Lt, lReg, rReg, targetReg, ctx); break;
+                EmitComparison(Opcode.Lt, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case "<=":
-                EmitComparison(Opcode.Le, lReg, rReg, targetReg, ctx); break;
+                EmitComparison(Opcode.Le, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case ">":
-                EmitComparison(Opcode.Gt, lReg, rReg, targetReg, ctx); break;
+                EmitComparison(Opcode.Gt, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case ">=":
-                EmitComparison(Opcode.Ge, lReg, rReg, targetReg, ctx); break;
+                EmitComparison(Opcode.Ge, lReg, rReg, targetReg, ctx, comparisonCollation); break;
 
             case "IS":
-                EmitIsComparison(false, lReg, rReg, targetReg, ctx); break;
+                EmitIsComparison(false, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case "IS NOT":
-                EmitIsComparison(true, lReg, rReg, targetReg, ctx); break;
+                EmitIsComparison(true, lReg, rReg, targetReg, ctx, comparisonCollation); break;
 
             case "->":
                 b.AddOp4Str(Opcode.Function, 2, lReg, targetReg, "json_extract_json");
@@ -111,7 +104,26 @@ internal static partial class ExprCompiler
         }
     }
 
-    private static void EmitComparison(Opcode cmpOp, int lReg, int rReg, int targetReg, CompileContext ctx)
+    internal static string? ComparisonCollation(Expr lhs, Expr rhs, CompileContext ctx)
+    {
+        string? collation = lhs.Collation ?? rhs.Collation ?? ColumnCollation(lhs, ctx) ?? ColumnCollation(rhs, ctx);
+        return IndexInfo.IsBinaryCollation(collation) ? null : collation!.ToUpperInvariant();
+    }
+
+    private static string? ColumnCollation(Expr e, CompileContext ctx)
+    {
+        if (e.Kind != ExprKind.Column)
+            return null;
+        var info = ctx.ResolveColumnFull(e.TableName, e.Name ?? "").colInfo;
+        return info == null ? null : info.Collation ?? "BINARY";
+    }
+
+    internal static int EmitCompareJump(VdbeBuilder b, Opcode cmpOp, int lReg, int label, int rReg, string? collation)
+        => collation == null
+            ? b.AddOp3(cmpOp, lReg, label, rReg)
+            : b.AddOp4(cmpOp, lReg, label, rReg, new P4Union { Z = collation }, P4Type.Static);
+
+    private static void EmitComparison(Opcode cmpOp, int lReg, int rReg, int targetReg, CompileContext ctx, string? collation = null)
     {
         var b = ctx.Builder;
         int nullL = b.MakeLabel();
@@ -120,7 +132,7 @@ internal static partial class ExprCompiler
 
         b.AddOp2(Opcode.IsNull, lReg, nullL);
         b.AddOp2(Opcode.IsNull, rReg, nullL);
-        b.AddOp3(cmpOp, lReg, trueL, rReg);
+        EmitCompareJump(b, cmpOp, lReg, trueL, rReg, collation);
         b.AddOp2(Opcode.Integer, 0, targetReg);
         b.AddOp2(Opcode.Goto, 0, doneL);
         b.ResolveLabel(trueL);
@@ -202,13 +214,7 @@ internal static partial class ExprCompiler
         int rReg = ctx.AllocTemp();
         CompileForPredicate(expr.Args[0], lReg, ctx, columnRegs);
         CompileForPredicate(expr.Args[1], rReg, ctx, columnRegs);
-        if (UsesNoCaseCollation(expr.Args[0], expr.Args[1], ctx))
-        {
-            ctx.Builder.AddOp4Str(Opcode.Function, 1, lReg, lReg, "lower");
-            ctx.Builder.AddOp4Str(Opcode.Function, 1, rReg, rReg, "lower");
-        }
-
-        int addr = ctx.Builder.AddOp3(falseOp, lReg, falseLabel, rReg);
+        int addr = EmitCompareJump(ctx.Builder, falseOp, lReg, falseLabel, rReg, ComparisonCollation(expr.Args[0], expr.Args[1], ctx));
         ctx.Builder.Vdbe.AOp[addr].P5 = 0x10;
         return true;
     }
@@ -403,18 +409,26 @@ internal static partial class ExprCompiler
         int rReg = ctx.AllocTemp();
         CompileForPredicate(expr.Args[0], lReg, ctx, columnRegs);
         CompileForPredicate(expr.Args[1], rReg, ctx, columnRegs);
-        if (UsesNoCaseCollation(expr.Args[0], expr.Args[1], ctx))
-        {
-            ctx.Builder.AddOp4Str(Opcode.Function, 1, lReg, lReg, "lower");
-            ctx.Builder.AddOp4Str(Opcode.Function, 1, rReg, rReg, "lower");
-        }
-        ctx.Builder.AddOp3(trueOp, lReg, trueLabel, rReg);
+        EmitCompareJump(ctx.Builder, trueOp, lReg, trueLabel, rReg, ComparisonCollation(expr.Args[0], expr.Args[1], ctx));
         return true;
     }
 
-    private static bool UsesNoCaseCollation(Expr lhs, Expr rhs, CompileContext ctx)
-        => string.Equals(GetCollation(lhs, ctx), "NOCASE", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(GetCollation(rhs, ctx), "NOCASE", StringComparison.OrdinalIgnoreCase);
+    private static bool InListNeedsCollation(Expr expr, CompileContext ctx)
+    {
+        for (int i = 1; i < expr.Args!.Count; i++)
+            if (InListCollation(expr, i, ctx) != null)
+                return true;
+        return false;
+    }
+
+    internal static string? InListCollation(Expr expr, int element, CompileContext ctx)
+    {
+        var lhs = expr.Args![0];
+        if (expr.Args.Count == 2)
+            return ComparisonCollation(lhs, expr.Args[element], ctx);
+        string? collation = lhs.Collation ?? ColumnCollation(lhs, ctx);
+        return IndexInfo.IsBinaryCollation(collation) ? null : collation!.ToUpperInvariant();
+    }
 
     private static void CompileForPredicate(
         Expr expr,
@@ -510,14 +524,7 @@ internal static partial class ExprCompiler
         CompileWithColumnCache(lhs, lReg, ctx, columnRegs);
         CompileWithColumnCache(rhs, rReg, ctx, columnRegs);
 
-        string? lColl = GetCollation(lhs, ctx);
-        string? rColl = GetCollation(rhs, ctx);
-        if (string.Equals(lColl, "NOCASE", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(rColl, "NOCASE", StringComparison.OrdinalIgnoreCase))
-        {
-            b.AddOp4Str(Opcode.Function, 1, lReg, lReg, "lower");
-            b.AddOp4Str(Opcode.Function, 1, rReg, rReg, "lower");
-        }
+        string? comparisonCollation = ComparisonCollation(lhs, rhs, ctx);
 
         switch (op)
         {
@@ -533,22 +540,22 @@ internal static partial class ExprCompiler
             case ">>": b.AddOp3(Opcode.ShiftRight, lReg, rReg, targetReg); break;
             case "=":
             case "==":
-                EmitComparison(Opcode.Eq, lReg, rReg, targetReg, ctx); break;
+                EmitComparison(Opcode.Eq, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case "!=":
             case "<>":
-                EmitComparison(Opcode.Ne, lReg, rReg, targetReg, ctx); break;
+                EmitComparison(Opcode.Ne, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case "<":
-                EmitComparison(Opcode.Lt, lReg, rReg, targetReg, ctx); break;
+                EmitComparison(Opcode.Lt, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case "<=":
-                EmitComparison(Opcode.Le, lReg, rReg, targetReg, ctx); break;
+                EmitComparison(Opcode.Le, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case ">":
-                EmitComparison(Opcode.Gt, lReg, rReg, targetReg, ctx); break;
+                EmitComparison(Opcode.Gt, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case ">=":
-                EmitComparison(Opcode.Ge, lReg, rReg, targetReg, ctx); break;
+                EmitComparison(Opcode.Ge, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case "IS":
-                EmitIsComparison(false, lReg, rReg, targetReg, ctx); break;
+                EmitIsComparison(false, lReg, rReg, targetReg, ctx, comparisonCollation); break;
             case "IS NOT":
-                EmitIsComparison(true, lReg, rReg, targetReg, ctx); break;
+                EmitIsComparison(true, lReg, rReg, targetReg, ctx, comparisonCollation); break;
         }
     }
 
@@ -561,7 +568,7 @@ internal static partial class ExprCompiler
         var args = expr.Args!;
         var b = ctx.Builder;
         int nVals = args.Count - 1;
-        bool allConst = nVals >= 4;
+        bool allConst = nVals >= 4 && !InListNeedsCollation(expr, ctx);
         if (allConst)
         {
             for (int i = 1; i <= nVals; i++)
@@ -641,7 +648,7 @@ internal static partial class ExprCompiler
             b.AddOp2(Opcode.Integer, 1, hasNullReg2);
             b.AddOp2(Opcode.Goto, 0, valueDone);
             b.ResolveLabel(nonNullValue);
-            b.AddOp3(Opcode.Eq, lhsReg2, foundLabel2, valReg);
+            EmitCompareJump(b, Opcode.Eq, lhsReg2, foundLabel2, valReg, InListCollation(expr, i, ctx));
             b.ResolveLabel(valueDone);
         }
 
@@ -689,7 +696,7 @@ internal static partial class ExprCompiler
         return true;
     }
 
-    private static void EmitIsComparison(bool isNot, int lReg, int rReg, int targetReg, CompileContext ctx)
+    private static void EmitIsComparison(bool isNot, int lReg, int rReg, int targetReg, CompileContext ctx, string? collation = null)
     {
         var b = ctx.Builder;
         int lNullL = b.MakeLabel();
@@ -701,7 +708,7 @@ internal static partial class ExprCompiler
 
         b.AddOp2(Opcode.IsNull, rReg, oneNullL);
 
-        b.AddOp3(Opcode.Eq, lReg, sameL, rReg);
+        EmitCompareJump(b, Opcode.Eq, lReg, sameL, rReg, collation);
 
         b.ResolveLabel(oneNullL);
         b.AddOp2(Opcode.Integer, isNot ? 1 : 0, targetReg);
@@ -746,7 +753,7 @@ internal static partial class ExprCompiler
             {
                 b.AddOp2(Opcode.IsNull, condReg, nextCaseL);
                 b.AddOp2(Opcode.IsNull, whenReg, nextCaseL);
-                b.AddOp3(Opcode.Ne, condReg, nextCaseL, whenReg);
+                EmitCompareJump(b, Opcode.Ne, condReg, nextCaseL, whenReg, ComparisonCollation(expr.LeftExpr!, args[i], ctx));
             }
             else
             {
@@ -770,29 +777,20 @@ internal static partial class ExprCompiler
     {
         if (e.Collation != null) return e.Collation;
         if (e.Kind == ExprKind.Column)
-        {
-            foreach (var (_, table, _) in ctx.Tables)
-            {
-                int col = table.ColumnIndex(e.Name ?? "");
-                if (col >= 0) return table.Columns[col].Collation;
-            }
-        }
+            return ctx.ResolveColumnFull(e.TableName, e.Name ?? "").colInfo?.Collation;
         return null;
     }
 
     internal static string? GetOrderByCollation(Expr e, CompileContext ctx) => GetCollation(e, ctx);
 
-    private static string TypeNameToAffinity(string typeName) =>
-        typeName.ToUpperInvariant() switch
-        {
-            "INTEGER" or "INT" or "TINYINT" or "SMALLINT" or "MEDIUMINT" or
-            "BIGINT" or "INT2" or "INT8" => "D",
-            "REAL" or "DOUBLE" or "FLOAT" or "NUMERIC" or "DECIMAL" => "E",
-            "TEXT" or "CLOB" or "VARCHAR" or "CHAR" or "NCHAR" or
-            "NVARCHAR" or "CHARACTER" => "B",
-            "BLOB" or "NONE" => "A",
-            _ => "B",
-        };
+    private static string TypeNameToAffinity(string typeName) => DeclaredTypeAffinity(typeName) switch
+    {
+        Affinity.Integer => "D",
+        Affinity.Real => "E",
+        Affinity.Text => "B",
+        Affinity.Blob => "A",
+        _ => "C",
+    };
 
     private static byte[] HexDecode(string hex)
     {

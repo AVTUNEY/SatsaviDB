@@ -25,7 +25,7 @@
 ### Tier 1 (single base table, in order inside `TryCompile`)
 1. Grouped: GROUP BY present, no HAVING, no DISTINCT, no LIMIT/OFFSET, physical root `Project <- [Sort] <- Aggregate <- table`. Emits a full table scan with WHERE filter, `GroupAggStep` per row, and a sorter if ORDER BY maps to result columns.
 2. `count(*)` with no WHERE/ORDER/LIMIT: `Count` opcode on the table or the first non-partial index.
-3. Table aggregate with no WHERE: one `TableAgg` opcode.
+3. Table aggregate with no WHERE: one `TableAgg` opcode. `TableAgg` reads raw records, so a column with a missing-field default (added by `ALTER TABLE ADD COLUMN ... DEFAULT`) disables it.
 4. Filtered scalar aggregate (WHERE, no ORDER/LIMIT): optionally swap to a covering index; for `count(*)` try `TryEmitIndexedCountStar` (table-scan `TableAgg` with an int64 count spec, or `IndexCountRange` over an index seek/range); otherwise `FilteredAggregateEmitter.Emit` per access kind. The int64 count spec is only built for a column that can hold nothing but integers and NULL (rowid alias, or INTEGER/INT in a STRICT table; `ColumnHoldsOnlyIntegers`): when the runtime meets any other value it falls back to an unfiltered `TableAgg`, which counted every row.
 
 ### Tier 2 (`CompilePhysicalAggregateSelect`)
@@ -41,7 +41,7 @@ The earlier tier-2 fast-path chain also handles `TryCompileSimpleCountStar`, `Tr
 
 ## Invariants
 
-- `TryEmitIndexedCountStar` requires `RemainingTerms.Count == 0` before using `IndexCountRange`, i.e. it trusts the index bounds to be the whole WHERE. Other `FilteredAggregateEmitter` paths evaluate the full `select.Where` per row (`EmitWherePredicate`).
+- `TryEmitIndexedCountStar` uses `IndexCountRange` only when every WHERE conjunct is a term of the access path (`WhereFullyCoveredByAccessPath`; `RemainingTerms` lists only sargable terms, so an expression conjunct such as `amount * 1 < 30` used to be dropped). The only remaining terms it accepts are both range bounds given as parameters (`OnlyParameterRangeBoundsRemain`, the `category = ?1 AND amount >= ?2 AND amount < ?3` shape): it then applies the indexed columns' comparison affinity to the seek and stop keys (`Opcode.Affinity`) and exits with count 0 when a bound is NULL, and it declines unless every key column has numeric affinity, so the result matches the per-row comparison of the general path. Other `FilteredAggregateEmitter` paths evaluate the full `select.Where` per row (`EmitWherePredicate`).
 - A GROUP BY with no aggregates reaches this area only when some group key is not projected; otherwise `QueryOptimizer.NormalizeGroupByWithoutAggregates` turns it into DISTINCT first ([access-paths.md](access-paths.md)).
 - Group boundaries in the sorter-based and streaming emitters (`EmitGroupedSorterDrainLoop`, `StreamingAggregateCompilation`) compare keys with `NeNull`, so NULL keys form their own group and NULL to non-NULL is a change.
 - OFFSET in `EmitHavingAndResult` (`ResultEmission.cs`) skips only the current group's row; LIMIT exhaustion jumps to the caller's end label.

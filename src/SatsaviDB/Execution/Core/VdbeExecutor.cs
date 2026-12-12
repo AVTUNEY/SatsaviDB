@@ -839,18 +839,8 @@ internal sealed partial class VdbeExecutor
                         string? affStr = op.P4.Z;
                         if (srcReg != dstReg)
                             ShallowCopy(aMem[srcReg], ref aMem[dstReg]);
-                        if (!string.IsNullOrEmpty(affStr) && (aMem[dstReg].Flags & MemFlags.Null) == 0)
-                        {
-                            var aff = affStr[0] switch
-                            {
-                                'I' or 'D' or 'd' => Affinity.Integer,
-                                'R' or 'E' or 'e' => Affinity.Real,
-                                'N' or 'C' or 'c' => Affinity.Numeric,
-                                'T' or 'B' or 'b' => Affinity.Text,
-                                _ => Affinity.Blob,
-                            };
-                            VdbeMem.ApplyAffinity(ref aMem[dstReg], aff, TextEncoding.Utf8);
-                        }
+                        if (!string.IsNullOrEmpty(affStr))
+                            CastValue(ref aMem[dstReg], char.ToUpperInvariant(affStr[0]));
 
                         break;
                     }

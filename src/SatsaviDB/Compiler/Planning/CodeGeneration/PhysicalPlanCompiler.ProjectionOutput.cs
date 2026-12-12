@@ -58,12 +58,30 @@ internal static partial class PhysicalPlanCompiler
         {
             int distinctSetReg = b.AllocReg(1);
             int distinctKeyReg = b.AllocReg(1);
-            b.AddOp3(Opcode.MakeRecord, resultBase, projectedColumns.Count, distinctKeyReg);
+            DistinctKeyEmission.EmitKeyRecord(b, resultBase, projectedColumns.Count, distinctKeyReg,
+                ProjectedDistinctCollations(select, projectedColumns, ctx));
             b.AddOp3(Opcode.EphHas, distinctSetReg, skipRowLabel, distinctKeyReg);
             b.AddOp3(Opcode.EphAdd, distinctSetReg, 0, distinctKeyReg);
         }
 
         b.AddOp2(Opcode.ResultRow, resultBase, projectedColumns.Count);
+    }
+
+    private static int[]? ProjectedDistinctCollations(Select select, IReadOnlyList<ColumnInfo> projectedColumns, CompileContext? ctx)
+    {
+        if (ctx != null && select.Columns.Count == projectedColumns.Count)
+            return DistinctKeyEmission.Collations(select.Columns, projectedColumns.Count, ctx);
+
+        int[]? codes = null;
+        for (int i = 0; i < projectedColumns.Count; i++)
+        {
+            int code = DistinctKeyEmission.CollationCode(projectedColumns[i].Collation);
+            if (code == 0)
+                continue;
+            codes ??= new int[projectedColumns.Count];
+            codes[i] = code;
+        }
+        return codes;
     }
 
     private static void EmitProjectedColumnValue(

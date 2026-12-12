@@ -49,7 +49,7 @@ internal sealed partial class VdbeExecutor
             runtime.Eof = !MoveNextTableCursor(current);
         }
 
-        if (runtime.Count == 0)
+        if (runtime.Count == 0 || runtime.OutputIndex >= runtime.NextReadIndex)
         {
             _v.Pc = nextPc;
             return StepResult.Done;

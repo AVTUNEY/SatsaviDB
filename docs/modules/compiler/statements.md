@@ -217,12 +217,13 @@ All "observed" items were reproduced with the built library.
   or ADD CHECK can leave rows that violate the stored definition.
 - ALTER TABLE and CREATE INDEX on virtual tables, and RENAME of an attached
   table, are rejected or unsupported.
-- `REINDEX` rebuilds expression and partial indexes correctly, but any
-  `REINDEX` leaves the persistent index unloadable: the next
-  `PRAGMA integrity_check` fails with "Cannot materialize persistent index"
-  (observed for a plain one-column index; `MetadataCompiler.Compile(ReindexStmt)`
-  writes record-form `IdxInsert`s after `EphClear`). Unverified which step
-  is wrong.
+- `REINDEX` (`MetadataCompiler.EmitIndexRebuild`) empties each persistent
+  index b-tree with `Opcode.Clear` and re-inserts every row with the
+  register-form `IdxInsert` that CREATE INDEX uses (column defaults,
+  expression columns and partial predicates included). In-memory
+  autoindexes (no root page) are skipped; `REINDEX collation-name` is a
+  no-op. The `Clear` adds the removed entries to the statement's change
+  count.
 - `DELETE ... RETURNING *` returns only the first column (observed).
 - `DROP TABLE` never frees the table b-tree (only its index b-trees are
   destroyed).

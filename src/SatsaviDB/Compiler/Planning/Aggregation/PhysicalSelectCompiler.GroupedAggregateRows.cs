@@ -3,7 +3,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void EmitGroupedAggregateRow(GroupedAggregateRowEmissionContext emission)
@@ -15,6 +14,7 @@ internal static partial class PhysicalSelectCompiler
 
         if (emission.IsOuterKeyStreamingGroupBy)
         {
+            b.AddOp2(Opcode.Integer, 1, emission.StreamingGroupRowsReg);
             foreach (var (ci, fn, na, star, _) in emission.AggInfoList)
             {
                 int actualArgCount = star ? 0 : na;

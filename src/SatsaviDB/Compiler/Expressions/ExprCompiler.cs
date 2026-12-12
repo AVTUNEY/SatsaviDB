@@ -13,9 +13,9 @@ internal partial class CompileContext
 
     public (int cursor, int col) ResolveColumn(string? tbl, string colName)
     {
-        foreach (var (alias, table, cursor) in Tables)
+        for (int n = 0; n < Tables.Count; n++)
         {
-
+            var (alias, table, cursor) = Tables[ScopeOrderIndex(n)];
             if (tbl != null)
             {
                 bool matchAlias = alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase);
@@ -31,8 +31,9 @@ internal partial class CompileContext
 
     public (int cursor, int col, ColumnInfo? colInfo) ResolveColumnFull(string? tbl, string colName)
     {
-        foreach (var (alias, table, cursor) in Tables)
+        for (int n = 0; n < Tables.Count; n++)
         {
+            var (alias, table, cursor) = Tables[ScopeOrderIndex(n)];
             if (tbl != null)
             {
                 bool matchAlias = alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase);
@@ -45,10 +46,31 @@ internal partial class CompileContext
         return (0, 0, null);
     }
 
+    public int InlineScopeDepth;
+
+    private int ScopeOrderIndex(int n)
+    {
+        int depth = Math.Min(InlineScopeDepth, Tables.Count);
+        return n < depth ? Tables.Count - 1 - n : n - depth;
+    }
+
+    public void PushInlineScope((string? Alias, TableInfo Table, int Cursor) entry)
+    {
+        Tables.Add(entry);
+        InlineScopeDepth++;
+    }
+
+    public void PopInlineScope()
+    {
+        Tables.RemoveAt(Tables.Count - 1);
+        InlineScopeDepth--;
+    }
+
     public int AllocTemp(int n = 1) => Builder.AllocReg(n);
 
     public Dictionary<string, (int cursor, TableInfo ti)> CteDefs = new(StringComparer.OrdinalIgnoreCase);
     public string CtePrefix = "";
+    public List<CteDefinition>? VisibleCtes;
     public int RowBaseReg = -1;
     public TableInfo? RowTable;
     public string? RowTableName;
@@ -80,8 +102,10 @@ internal partial class CompileContext
         Builder = parent.Builder;
         Schema = parent.Schema;
         Tables = parent.Tables;
+        InlineScopeDepth = parent.InlineScopeDepth;
         CteDefs = parent.CteDefs;
         CtePrefix = parent.CtePrefix;
+        VisibleCtes = parent.VisibleCtes;
         RowBaseReg = parent.RowBaseReg;
         RowTable = parent.RowTable;
         RowTableName = parent.RowTableName;
@@ -339,21 +363,8 @@ internal static partial class ExprCompiler
                     Compile(lo, loReg, ctx);
                     Compile(hi, hiReg, ctx);
 
-                    string? xColl = GetCollation(x, ctx);
-                    string? loColl = GetCollation(lo, ctx);
-                    string? hiColl = GetCollation(hi, ctx);
-                    bool isNocase = string.Equals(xColl, "NOCASE", StringComparison.OrdinalIgnoreCase)
-                                 || string.Equals(loColl, "NOCASE", StringComparison.OrdinalIgnoreCase)
-                                 || string.Equals(hiColl, "NOCASE", StringComparison.OrdinalIgnoreCase);
-                    if (isNocase)
-                    {
-                        b.AddOp4Str(Opcode.Function, 1, xReg, xReg, "lower");
-                        b.AddOp4Str(Opcode.Function, 1, loReg, loReg, "lower");
-                        b.AddOp4Str(Opcode.Function, 1, hiReg, hiReg, "lower");
-                    }
-
-                    EmitComparison(Opcode.Ge, xReg, loReg, geReg, ctx);
-                    EmitComparison(Opcode.Le, xReg, hiReg, leReg, ctx);
+                    EmitComparison(Opcode.Ge, xReg, loReg, geReg, ctx, ComparisonCollation(x, lo, ctx));
+                    EmitComparison(Opcode.Le, xReg, hiReg, leReg, ctx, ComparisonCollation(x, hi, ctx));
                     b.AddOp3(Opcode.And, geReg, leReg, targetReg);
                     if (expr.Negated)
                         b.AddOp2(Opcode.Not, targetReg, targetReg);
@@ -364,7 +375,7 @@ internal static partial class ExprCompiler
                 {
 
                     int nVals = expr.Args!.Count - 1;
-                    bool allConst = nVals >= 4;
+                    bool allConst = nVals >= 4 && !InListNeedsCollation(expr, ctx);
                     if (allConst)
                     {
                         for (int i = 1; i <= nVals; i++)
@@ -440,7 +451,7 @@ internal static partial class ExprCompiler
                         b.AddOp2(Opcode.Integer, 1, hasNullReg2);
                         b.AddOp2(Opcode.Goto, 0, valueDone);
                         b.ResolveLabel(nonNullValue);
-                        b.AddOp3(Opcode.Eq, lhsReg2, foundLabel2, valReg);
+                        EmitCompareJump(b, Opcode.Eq, lhsReg2, foundLabel2, valReg, InListCollation(expr, i, ctx));
                         b.ResolveLabel(valueDone);
                     }
 
@@ -464,8 +475,7 @@ internal static partial class ExprCompiler
 
                     int setReg = ctx.AllocTemp();
                     b.AddOp2(Opcode.Null, 0, setReg);
-                    string inSql = ctx.CtePrefix + StatementSerializer.SelectToSql(expr.SubSelect!);
-                    b.AddOp4Str(Opcode.SubQueryEval, setReg, 4, 0, inSql);
+                    EmitSubqueryEval(expr.SubSelect!, setReg, 4, ctx);
 
                     int lhsReg = ctx.AllocTemp();
                     Compile(expr.Args![0], lhsReg, ctx);
@@ -833,8 +843,7 @@ internal static partial class ExprCompiler
                                          TryCompileScalarCountInline(innerSel, targetReg, ctx);
                     if (!inlinedScalar)
                     {
-                        string scalarSql = ctx.CtePrefix + StatementSerializer.SelectToSql(innerSel);
-                        b.AddOp4Str(Opcode.SubQueryEval, targetReg, 2, 0, scalarSql);
+                        EmitSubqueryEval(innerSel, targetReg, 2, ctx);
                     }
                     break;
                 }
@@ -846,8 +855,7 @@ internal static partial class ExprCompiler
                     if (!inlined)
                     {
 
-                        string existsSql = ctx.CtePrefix + StatementSerializer.SelectToSql(innerSel);
-                        b.AddOp4Str(Opcode.SubQueryEval, targetReg, 3, 0, existsSql);
+                        EmitSubqueryEval(innerSel, targetReg, 3, ctx);
                         if (expr.Negated)
                         {
                             int tmpReg = ctx.AllocTemp();

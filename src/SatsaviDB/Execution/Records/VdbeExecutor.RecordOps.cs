@@ -8,10 +8,80 @@ internal sealed partial class VdbeExecutor
 {
     private void ExecuteMakeRecord(in VdbeOp op, Mem[] aMem)
     {
+        if ((op.P5 & VdbeOpFlags.DistinctKeyRecord) != 0)
+        {
+            ExecuteDistinctKeyRecord(in op, aMem);
+            return;
+        }
+
+        BuildRecord(aMem, op.P1, op.P2, ref aMem[op.P3]);
+    }
+
+    private static void ExecuteDistinctKeyRecord(in VdbeOp op, Mem[] aMem)
+    {
+        int nField = op.P2;
+        int[]? collations = op.P4Type == P4Type.IntArray ? op.P4.Ai : null;
+        Mem[] keys = MemArrayPool.Rent(nField);
+        Span<bool> owned = nField <= 64 ? stackalloc bool[nField] : new bool[nField];
+        try
+        {
+            for (int i = 0; i < nField; i++)
+            {
+                ref Mem source = ref aMem[op.P1 + i];
+                int collation = collations != null && i < collations.Length ? collations[i] : VdbeOpFlags.DistinctKeyBinary;
+                if ((source.Flags & MemFlags.Real) != 0 && (source.Flags & (MemFlags.Int | MemFlags.Str | MemFlags.Blob)) == 0 &&
+                    TryIntegralReal(source.R, out long integral))
+                {
+                    keys[i] = default;
+                    keys[i].SetInt64(integral);
+                }
+                else if ((source.Flags & MemFlags.Str) != 0 && source.Z != null && collation != VdbeOpFlags.DistinctKeyBinary)
+                {
+                    ReadOnlySpan<byte> text = source.Z.AsSpan(0, source.N);
+                    if (collation == VdbeOpFlags.DistinctKeyRtrim)
+                        text = text.TrimEnd((byte)' ');
+                    keys[i] = default;
+                    Span<byte> folded = keys[i].PrepareTextWrite(text.Length);
+                    text.CopyTo(folded);
+                    if (collation == VdbeOpFlags.DistinctKeyNoCase)
+                        for (int k = 0; k < folded.Length; k++)
+                            if (folded[k] >= (byte)'A' && folded[k] <= (byte)'Z')
+                                folded[k] = (byte)(folded[k] + 32);
+                    owned[i] = true;
+                }
+                else
+                {
+                    keys[i] = source;
+                }
+            }
+
+            BuildRecord(keys, 0, nField, ref aMem[op.P3]);
+        }
+        finally
+        {
+            for (int i = 0; i < nField; i++)
+            {
+                if (owned[i])
+                    keys[i].Release();
+                keys[i] = default;
+            }
+            MemArrayPool.Return(keys, clearBuffer: false);
+        }
+    }
+
+    private static bool TryIntegralReal(double value, out long integral)
+    {
+        integral = 0;
+        if (value < -9223372036854775808.0 || value >= 9223372036854775808.0 || Math.Floor(value) != value)
+            return false;
+        integral = (long)value;
+        return true;
+    }
+
+    private static void BuildRecord(Mem[] aMem, int regBase, int nField, ref Mem recordMem)
+    {
         do
         {
-            int nField = op.P2;
-            int regBase = op.P1;
 
             uint[]? rentedTypes = null;
             Span<uint> types = nField <= 32
@@ -34,7 +104,6 @@ internal sealed partial class VdbeExecutor
                 hdrTotal = hdrLen + hdrSizeVarintLen;
             int recordSize = hdrTotal + total;
 
-            ref Mem recordMem = ref aMem[op.P3];
             bool aliased = false;
             for (int i = 0; i < nField; i++)
             {
@@ -107,9 +176,6 @@ internal sealed partial class VdbeExecutor
                             checked((int)cur.AOffset[column]), written);
                         if (currentBytes.SequenceEqual(replacementBytes))
                         {
-                            // SQLite-compatible change counting does not require
-                            // rewriting a value whose encoded representation is
-                            // already identical. Avoid rollback/page dirtiness.
                             long unchangedRowid = cur.PBtCursor.IntegerKey();
                             _v.NChange++;
                             if (_v.Db is SatsaviConnection unchangedConnection)

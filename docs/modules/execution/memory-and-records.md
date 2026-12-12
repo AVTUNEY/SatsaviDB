@@ -43,6 +43,8 @@ Only `Dyn` grants write access. `Mem.PrepareOwnedBuffer` is the single path that
 ## Record format
 SQLite-compatible: varint header size, varint serial types, then values (`VdbeExecutor.ExecuteMakeRecord`, `VdbeMem.SerialPut`). `VdbeMem.SerialType` uses types 0 (NULL), 8/9 (0/1, file format 4), 1–6 (ints; values outside ±2^39 use type 6, 8 bytes, so type 5 is never emitted for 40–48-bit values), 7 (double), `N*2+13` (text), `N*2+12` (blob).
 - `MakeRecord` writes into `aMem[P3]` through `PrepareBlobWrite`, or through a temporary rented array when an input register aliases the output buffer.
+- `MakeRecord` with `P5 = VdbeOpFlags.DistinctKeyRecord` builds a DISTINCT key, not a stored record (`ExecuteDistinctKeyRecord`): an integral REAL is encoded as the equal INTEGER (`12.0` and `12` give one key, as SQLite compares them numerically), and text is folded per field by the `P4` int array (`DistinctKeyNoCase`: ASCII A-Z lowered; `DistinctKeyRtrim`: trailing spaces removed). The result row keeps the original values. Normalised copies live in a rented `MemArrayPool` array and are released before return.
+- `PatchRecord` with `PatchInPlaceAndSkipInsert` does not rewrite a value whose encoding is already identical (no rollback entry, no dirty page) but still counts the change, as SQLite does.
 - Decoding: `ParseRowHeader(cur, data)` fills `cur.AType` / `cur.AOffset` / `cur.NField` and sets `cur.ARow = data`. `TryCacheRecordHeader` does the same from a stack-copied payload prefix (128 bytes). `TryReadColumnFast` and friends (`RecordCodec.cs`) decode single columns directly from `BtCursor.PayloadPrefix` / `Payload` without materialising the row.
 - `SerialGet` decodes one value. Text of 64 bytes or less goes through the short-text cache (`SetDecodedText`).
 

@@ -4,7 +4,6 @@ using SatsaviDB.Infrastructure.Caching;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool IsLiteralOrParam(Expr e) => QueryPlanningHelpers.IsLiteralOrParam(e);
@@ -106,6 +105,7 @@ internal static partial class PhysicalSelectCompiler
 
             var L = cj.Args[0];
             var R = cj.Args[1];
+            if (ExprCompiler.ComparisonCollation(L, R, ctx) != null) continue;
             string? innerColName;
             Expr? outerExpr = null;
             if (TryInnerCol(L, out innerColName) && ExprRefsOnlyOuterCursors(R, innerCursor, ctx))
@@ -213,6 +213,7 @@ internal static partial class PhysicalSelectCompiler
                 || cj.Args == null || cj.Args.Count != 2) continue;
             var L = cj.Args[0];
             var R = cj.Args[1];
+            if (ExprCompiler.ComparisonCollation(L, R, ctx) != null) continue;
             if (TryInnerCol(L, out var innerExpr) && ExprRefsOnlyOuterCursors(R, innerCursor, ctx))
                 return (innerExpr!, R);
             if (TryInnerCol(R, out innerExpr) && ExprRefsOnlyOuterCursors(L, innerCursor, ctx))

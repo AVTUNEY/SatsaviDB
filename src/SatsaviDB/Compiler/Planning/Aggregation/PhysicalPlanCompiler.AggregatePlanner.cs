@@ -274,7 +274,7 @@ internal static partial class PhysicalPlanCompiler
                     }
 
                     var column = table.FindColumn(colExpr.Name ?? "");
-                    if (column == null)
+                    if (column == null || ExprCompiler.HasMissingFieldDefault(column))
                         return false;
 
                     columnIndex = column.Index;

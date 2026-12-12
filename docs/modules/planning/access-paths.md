@@ -28,7 +28,7 @@
 3. `FlattenSimpleDerivedTables` (derived table without DISTINCT/GROUP BY/ORDER BY/LIMIT/CTEs/windows; `CanFlattenSimpleDerivedTable`). An outer `*` or `alias.*` over the derived table is replaced by the derived table's own result columns (`ExpandStarToDerivedColumns`); when that is not possible (several FROM items, or derived columns that are stars or duplicate names) the derived table is not flattened (`SelectsAllColumnsOf`). `CollapseSingleDerivedWrappers` never collapses a wrapper whose columns include a star.
 4. `PushPredicatesIntoDerivedSubqueries`.
 5. `FlattenAggregateDerivedJoins`.
-6. `CollapseSingleDerivedWrappers`.
+6. `CollapseSingleDerivedWrappers`: merges `SELECT cols FROM (sub)` into `sub`. Declined when the wrapper aggregates or uses windows and `sub` reshapes rows (DISTINCT, GROUP BY, HAVING, LIMIT/OFFSET, aggregates, windows; `AggregatesOrWindows`, `ReshapesRows`), because `count(*)` would then count the base rows.
 7. `FlattenNonCorrelatedSubqueries` -> `OptimizeWhereExpr`: strips DISTINCT from `IN (SELECT DISTINCT ...)` without LIMIT. LIKE is never rewritten into a range (the old `'pre~'` upper bound lost rows and numbers); LIKE-prefix index plans are built by the planners, only for columns with TEXT affinity (`QueryPlanningHelpers.HasTextAffinity`), with `IncrementString` upper bounds under `case_sensitive_like` and ASCII case variants otherwise.
 8. `HoistScalarSubqueries`: renames uncorrelated scalar subqueries in WHERE to `_hoisted_scalar_N`.
 9. `OptimizeInSubqueries`: single-table outer query; rewrites one `IN (SELECT unique_col ...)` or `EXISTS` on a unique column into an extra FROM item.
@@ -83,7 +83,7 @@ None.
 
 ## Known issues and risks
 
-- **Collation outside planning.** With or without an index, `r = 'x'` on a `COLLATE RTRIM` column ignores trailing spaces only partly, `name IN ('abc')` on a NOCASE column compares BINARY, and DISTINCT / GROUP BY on a NOCASE column keep case variants apart (expression evaluation and de-duplication, not planning). A UNIQUE index on a NOCASE column enforces BINARY uniqueness.
+- **Collation.** Comparisons, IN lists and DISTINCT follow column and explicit collations ([expressions.md](../compiler/expressions.md)). GROUP BY, `count(DISTINCT)`, `min`/`max` and `IN (SELECT)` still compare BINARY. Persistent index order is BINARY (`PersistentIndexStore.CompareRecords`), so NOCASE/RTRIM indexes are never used for seeks or order, and a UNIQUE index on a NOCASE/RTRIM column enforces BINARY uniqueness; fixing either needs a collation-aware index order (index format change, needs an ADR).
 
 All reproduced with the Release build unless marked.
 
@@ -92,4 +92,3 @@ All reproduced with the Release build unless marked.
 - **`IsIntegerPrimaryKey` accepts `INT PRIMARY KEY`.** SQLite treats only `INTEGER PRIMARY KEY` as a rowid alias. Probing `CREATE TABLE ip(id INT PRIMARY KEY, v)` showed rowid equal to `id`, so storage is consistent with the planner here; the divergence is from SQLite, not internal.
 - **Rowid paths win unconditionally.** `id > 5 AND email = 'x'` takes `RowidRange` even when a unique index on `email` exists (`AccessPathPlanner.Plan`). Performance only.
 - **`OptimizeInSubqueries` and self-joins.** `TryRewriteUniqueInSubqueryToJoin` / `TryRewriteUniqueExistsSubqueryToJoin` decline when the subquery's table name or alias is already used in the outer FROM: `WHERE id IN (SELECT id FROM t WHERE id > 3)` over `t` returned the cross product.
-- **CTE referenced from a subquery.** `WITH x AS (...) SELECT a FROM x WHERE a IN (SELECT a FROM x)` still fails with "no such table: x" although `InlineSingleUseCtes` no longer inlines it: subqueries are compiled as separate statements that do not see the outer CTEs (Sources area).

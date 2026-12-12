@@ -11,7 +11,7 @@ internal sealed partial class VdbeExecutor
             (registers[op.P3].Flags & MemFlags.Null) != 0;
         if (anyNull) return (op.P5 & 0x10) != 0;
 
-        int comparison = VdbeMem.Compare(registers[op.P1], registers[op.P3], null);
+        int comparison = VdbeMem.Compare(registers[op.P1], registers[op.P3], ComparisonCollation(in op));
         return op.Opcode switch
         {
             Opcode.Eq => comparison == 0,
@@ -30,8 +30,12 @@ internal sealed partial class VdbeExecutor
         bool leftNull = (registers[op.P1].Flags & MemFlags.Null) != 0;
         bool rightNull = (registers[op.P3].Flags & MemFlags.Null) != 0;
         if (leftNull || rightNull) return leftNull != rightNull;
-        return VdbeMem.Compare(registers[op.P1], registers[op.P3], null) != 0;
+        return VdbeMem.Compare(registers[op.P1], registers[op.P3], ComparisonCollation(in op)) != 0;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static string? ComparisonCollation(in VdbeOp op)
+        => op.P4Type == P4Type.Static ? op.P4.Z : null;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool ShouldJumpIntegerComparison(in VdbeOp op, Mem[] registers)

@@ -3,7 +3,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool TryCompileRecursiveCounterMax(Select sel, VdbeBuilder b, CompileContext ctx, int initAddr)
@@ -40,7 +39,8 @@ internal static partial class PhysicalSelectCompiler
         if (!TryGetRecursiveCounterSpec(cte, cteColumnName, out long seed, out long step, out long bound, out bool inclusive))
             return false;
 
-        long max = ComputeRecursiveCounterMax(seed, step, bound, inclusive);
+        if (!TryComputeRecursiveCounterMax(seed, step, bound, inclusive, out long max))
+            return false;
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 0, 0);
         int resultReg = ctx.AllocTemp();
@@ -183,7 +183,8 @@ internal static partial class PhysicalSelectCompiler
         if (!hasSquare)
             return false;
 
-        long last = ComputeRecursiveCounterMax(seed, step, bound, inclusive);
+        if (!TryComputeRecursiveCounterMax(seed, step, bound, inclusive, out long last))
+            return false;
         if (hasSquare)
         {
             BigInteger magnitude = BigInteger.Max(
@@ -395,18 +396,18 @@ internal static partial class PhysicalSelectCompiler
         => expr.Kind == ExprKind.Column &&
            string.Equals(expr.Name, columnName, StringComparison.OrdinalIgnoreCase);
 
-    private static long ComputeRecursiveCounterMax(long seed, long step, long bound, bool inclusive)
+    private static bool TryComputeRecursiveCounterMax(long seed, long step, long bound, bool inclusive, out long max)
     {
+        max = seed;
+        Int128 last;
         if (inclusive)
-        {
-            if (seed > bound)
-                return seed;
-            return seed + (((bound - seed) / step) + 1) * step;
-        }
-
-        if (seed >= bound)
-            return seed;
-        return seed + (((bound - seed - 1) / step) + 1) * step;
+            last = seed > bound ? seed : seed + ((((Int128)bound - seed) / step) + 1) * step;
+        else
+            last = seed >= bound ? seed : seed + ((((Int128)bound - seed - 1) / step) + 1) * step;
+        if (last > long.MaxValue || last < long.MinValue)
+            return false;
+        max = (long)last;
+        return true;
     }
 
     private static void EmitRecursiveCounterInteger(VdbeBuilder b, int targetReg, long value)

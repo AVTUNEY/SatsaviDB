@@ -4,7 +4,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool TryCompilePhysicalDistinctIndexShortcut(
@@ -42,6 +41,8 @@ internal static partial class PhysicalSelectCompiler
         foreach (var rc in resultExprs)
         {
             if (rc.Expression?.Kind != ExprKind.Column || rc.Expression.Name == null)
+                return false;
+            if (!IndexInfo.IsBinaryCollation(ExprCompiler.GetOrderByCollation(rc.Expression, ctx)))
                 return false;
 
             distinctColNames.Add(rc.Expression.Name);

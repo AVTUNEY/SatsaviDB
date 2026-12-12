@@ -114,6 +114,21 @@ internal static partial class PhysicalPlanCompiler
         return false;
     }
 
+    private static bool HasOrdinalOverStar(Select select)
+    {
+        if (select.OrderBy == null)
+            return false;
+        bool hasStar = false;
+        foreach (var column in select.Columns)
+            hasStar |= column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star;
+        if (!hasStar)
+            return false;
+        foreach (var item in select.OrderBy)
+            if (item.Expr.Kind == ExprKind.Lit_Int)
+                return true;
+        return false;
+    }
+
     private static Select ResolveOrderByOutputReferences(Select select)
     {
         if (select.OrderBy == null || select.OrderBy.Count == 0)

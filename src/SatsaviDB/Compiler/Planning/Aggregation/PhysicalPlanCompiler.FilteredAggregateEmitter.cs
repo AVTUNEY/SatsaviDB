@@ -91,11 +91,18 @@ internal static partial class PhysicalPlanCompiler
             if (accessKind is not (AccessKind.IndexSeek or AccessKind.IndexRangeScan) ||
                 accessNode.AccessPath is not { } accessPath ||
                 accessPath.IndexName == null ||
-                accessPath.RemainingTerms.Count != 0 ||
+                !OnlyParameterRangeBoundsRemain(accessPath) ||
+                !WhereFullyCoveredByAccessPath(select.Where, accessPath) ||
                 _session.Schema.FindIndex(accessPath.IndexName) is not { } countIndex)
             {
                 return false;
             }
+
+            string? keyAffinity = accessPath.RemainingTerms.Count > 0
+                ? IndexKeyAffinity(countIndex, table, IndexSeekKeyColumnCount(accessPath))
+                : null;
+            if (keyAffinity != null && keyAffinity.Trim((char)Affinity.Numeric).Length != 0)
+                return false;
 
             int rangeColumn = accessPath.IndexPrefixTerms?.Count ?? 0;
             if (accessPath.Type == QueryPlan.PlanType.IndexRange &&
@@ -136,6 +143,11 @@ internal static partial class PhysicalPlanCompiler
                 CompileIndexPrefix(accessPath, keyReg, ctx);
                 EmitJumpIfAnyNull(keyReg, prefixKeyCols, exitLabel);
                 ExprCompiler.Compile(accessPath.LowerBound.Value.ValueExpr, keyReg + prefixKeyCols, ctx);
+                if (keyAffinity != null)
+                {
+                    Builder.AddOp4Str(Opcode.Affinity, keyReg, keyCols, 0, keyAffinity);
+                    Builder.AddOp2(Opcode.IsNull, keyReg + prefixKeyCols, exitLabel);
+                }
                 var seekOp = accessPath.LowerOp == ">=" ? Opcode.SeekGE : Opcode.SeekGT;
                 Builder.AddOp4Int(seekOp, indexCursor, exitLabel, keyReg, keyCols);
             }
@@ -151,6 +163,11 @@ internal static partial class PhysicalPlanCompiler
             }
 
             var stopSpec = BuildIndexCountRangeStopSpec(accessPath, keyReg, keyCols, prefixKeyCols, ctx);
+            if (keyAffinity != null)
+            {
+                Builder.AddOp4Str(Opcode.Affinity, stopSpec[0], stopSpec[1], 0, keyAffinity);
+                Builder.AddOp2(Opcode.IsNull, stopSpec[0] + prefixKeyCols, exitLabel);
+            }
             Builder.AddOp4(Opcode.IndexCountRange, indexCursor, countReg, 0,
                 new P4Union { Ai = stopSpec },
                 P4Type.IntArray);
@@ -161,6 +178,96 @@ internal static partial class PhysicalPlanCompiler
             Builder.SetNumCols(1);
             Builder.SetColName(0, 0, select.Columns[0].Alias ?? "COUNT(*)");
             return true;
+        }
+
+        private static bool OnlyParameterRangeBoundsRemain(QueryPlan accessPath)
+        {
+            if (accessPath.RemainingTerms.Count == 0)
+                return true;
+            if (accessPath.Type != QueryPlan.PlanType.IndexRange ||
+                accessPath.LowerBound is not { } lower ||
+                accessPath.UpperBound is not { } upper ||
+                lower.ValueExpr.Kind != ExprKind.Variable ||
+                upper.ValueExpr.Kind != ExprKind.Variable ||
+                lower.ValueExpr.Collation != null ||
+                upper.ValueExpr.Collation != null)
+            {
+                return false;
+            }
+
+            foreach (var term in accessPath.RemainingTerms)
+            {
+                if (!SameTerm(term, lower) && !SameTerm(term, upper))
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool WhereFullyCoveredByAccessPath(Expr? where, QueryPlan accessPath)
+        {
+            var conjuncts = new List<Expr>();
+            CollectConjuncts(where, conjuncts);
+            foreach (var conjunct in conjuncts)
+            {
+                var terms = QueryPlanningHelpers.CollectWhereTerms(conjunct);
+                if (terms.Count != 1 || !IsAccessPathTerm(terms[0], accessPath))
+                    return false;
+            }
+            return true;
+        }
+
+        private static void CollectConjuncts(Expr? expr, List<Expr> conjuncts)
+        {
+            if (expr == null)
+                return;
+            if (expr.Kind == ExprKind.Binary && string.Equals(expr.Name, "AND", StringComparison.OrdinalIgnoreCase) &&
+                expr.Args is { Count: 2 })
+            {
+                CollectConjuncts(expr.Args[0], conjuncts);
+                CollectConjuncts(expr.Args[1], conjuncts);
+                return;
+            }
+            conjuncts.Add(expr);
+        }
+
+        private static bool IsAccessPathTerm(WhereTerm term, QueryPlan accessPath)
+        {
+            foreach (var used in accessPath.UsedTerms)
+                if (SameWhereTerm(term, used))
+                    return true;
+            foreach (var remaining in accessPath.RemainingTerms)
+                if (SameWhereTerm(term, remaining))
+                    return true;
+            return false;
+        }
+
+        private static bool SameWhereTerm(WhereTerm left, WhereTerm right)
+            => string.Equals(left.ColName, right.ColName, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(left.Op, right.Op, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(left.ExprSql ?? "", right.ExprSql ?? "", StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(StatementSerializer.ExprToSql(left.ValueExpr), StatementSerializer.ExprToSql(right.ValueExpr),
+                   StringComparison.OrdinalIgnoreCase);
+
+        private static bool SameTerm(WhereTerm term, WhereTerm bound)
+            => string.Equals(term.ColName, bound.ColName, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(term.Op, bound.Op, StringComparison.Ordinal) &&
+               term.Reversed == bound.Reversed &&
+               term.ExprSql == null && bound.ExprSql == null &&
+               term.ValueExpr.Kind == ExprKind.Variable &&
+               term.ValueExpr.VarNumber == bound.ValueExpr.VarNumber &&
+               string.Equals(term.ValueExpr.VarName, bound.ValueExpr.VarName, StringComparison.Ordinal);
+
+        private static string IndexKeyAffinity(IndexInfo index, TableInfo table, int keyCols)
+        {
+            var letters = new char[keyCols];
+            for (int i = 0; i < keyCols; i++)
+            {
+                int column = i < index.ColumnIndexes.Count ? index.ColumnIndexes[i] : -1;
+                letters[i] = column >= 0 && column < table.Columns.Count
+                    ? (char)ExprCompiler.ColumnComparisonAffinity(table.Columns[column])
+                    : (char)Affinity.Blob;
+            }
+            return new string(letters);
         }
 
         private static bool ColumnHoldsOnlyIntegers(TableInfo table, ColumnInfo column)
@@ -191,7 +298,7 @@ internal static partial class PhysicalPlanCompiler
 
             var term = terms[0];
             var column = table.FindColumn(term.ColName);
-            if (column == null || !ColumnHoldsOnlyIntegers(table, column))
+            if (column == null || !ColumnHoldsOnlyIntegers(table, column) || ExprCompiler.HasMissingFieldDefault(column))
                 return false;
 
             string op = term.Reversed ? QueryPlanningHelpers.FlipOp(term.Op) : term.Op;

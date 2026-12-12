@@ -22,7 +22,8 @@ Conventions follow SQLite loosely: `P2` is usually a jump target or destination 
 | File | Ops (examples) |
 |---|---|
 | `Memory/VdbeExecutor.RegisterOps.cs` | `String`, `Null`, `Blob`, `Move` |
-| `Memory/VdbeExecutor.MemOps.cs` | `Copy`, `SCopy`, arithmetic, `Concat`, logic |
+| `Memory/VdbeExecutor.MemOps.cs` | `Copy`, `SCopy`, `Concat`, logic |
+| `Memory/VdbeExecutor.Arithmetic.cs` | `Add`/`Subtract`/`Multiply`/`Divide`/`Remainder`, `Negative`, `Cast` value conversion (SQLite numeric rules, overflow to REAL; see [compiler/expressions.md](../compiler/expressions.md)) |
 | `Operations/VdbeExecutor.ComparisonOps.cs`, `ValueFilterOps.cs` | comparisons, filters |
 | `Operations/VdbeExecutor.ResultOps.cs`, `FastResultOps.cs` | `ResultRow*`, fused result paths |
 | `Operations/VdbeExecutor.FunctionOps.cs` | `Function`, `PureFunc*`, `AggStep`, `AggFinal` |
