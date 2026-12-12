@@ -60,10 +60,20 @@ cross-connection refresh), `PersistentIndexStore` and the executor
   the object's catalog row (`null` for autoindexes and R-tree tables).
   `CatalogName` is set when the catalog `name` differs from the parsed name
   (case); catalog row updates and deletes match on `CatalogWriter.NameOf`.
-- UNIQUE column and table constraints are in-memory `IndexInfo`s with
-  `IsAutoIndex = true` and `RootPage = 0`. They are not stored; `LoadSchema`
-  recreates them from the table definition and rebuilds their entries with a
-  table scan. They cannot be dropped with DROP INDEX.
+- UNIQUE column and table constraints, and every PRIMARY KEY that is not the
+  rowid alias (`SchemaObjectFactory.NeedsPrimaryKeyIndex`: TEXT, composite,
+  table-constraint and WITHOUT ROWID keys), are in-memory `IndexInfo`s with
+  `IsAutoIndex = true` and `RootPage = 0` (`CreateAutoIndexes`; the key index
+  comes first, has `IsPrimaryKey = true` so a duplicate fails with code 1555, and
+  an identical UNIQUE constraint is folded into it). They are not stored;
+  `LoadSchema` recreates them from the table definition and rebuilds their
+  entries with a table scan (`LoadTableRow` skips the simple-table fast path
+  for such tables). They cannot be dropped with DROP INDEX. Files written by
+  builds that had no key index may hold duplicate keys: they open unchanged and
+  `PRAGMA integrity_check` reports `non-unique entry in index <name>`.
+- The rowid alias is `SchemaObjectFactory.RowidAliasColumn`: the first column
+  flagged PRIMARY KEY when its type starts with `INT`, for rowid and WITHOUT
+  ROWID tables alike (ADR-0022 explains why `INT` stays an alias).
 
 ## Key types
 
@@ -146,6 +156,10 @@ schema refresh in `tests/SatsaviDB.Tests/Concurrency/`.
   databases.
 - `AddTrigger` does not check for duplicates; `TriggerCompiler` and
   `LoadSchema` reject a duplicate name before calling it.
-- Opening a file rescans every table that has a UNIQUE constraint to rebuild
-  its autoindex, and a cross-connection schema reload repeats that scan.
+- Opening a file rescans every table that has a UNIQUE constraint or a
+  non-alias PRIMARY KEY to rebuild its autoindex, and a cross-connection schema
+  reload repeats that scan; the whole key set is held in memory.
+- WITHOUT ROWID tables are stored as rowid tables: the key is enforced by the
+  autoindex and rows get ordinary rowids, so `SELECT *` without ORDER BY returns
+  insertion order, not key order.
 - `RTreeIndex.QueryRange` is a linear scan over a dictionary.

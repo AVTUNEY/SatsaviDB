@@ -41,6 +41,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0017](0017-temp-schema-design.md) | TEMP schema: design and blocking issues | proposed (blocked) |
 | [0018](0018-statement-level-rollback.md) | Statement-level rollback of a failed statement | accepted |
 | [0019](0019-autoincrement-sequence-table.md) | AUTOINCREMENT keeps its high-water mark in `satsavi_sequence` | accepted |
+| [0022](0022-int-primary-key-rowid-alias.md) | `INT PRIMARY KEY` stays a rowid alias until a per-table marker exists | proposed (blocked) |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 

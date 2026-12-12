@@ -91,6 +91,8 @@ internal static partial class DmlCompiler
 
         private void EmitNewRowid()
         {
+            if (_sequence != null)
+                EmitSequenceExhaustedCheck();
             _b.AddOp3(Opcode.NewRowid, InsertTableCursor, _rowidReg, 0);
             if (_sequence == null)
                 return;
@@ -99,6 +101,19 @@ internal static partial class DmlCompiler
             _b.AddOp2(Opcode.SCopy, SequenceValueReg, _rowidReg);
             _b.AddOp2(Opcode.AddImm, _rowidReg, 1);
             _b.ResolveLabel(above);
+        }
+
+        private void EmitSequenceExhaustedCheck()
+        {
+            int maxRowidReg = Context.AllocTemp();
+            int exhausted = _b.MakeLabel();
+            int available = _b.MakeLabel();
+            _b.AddOp4(Opcode.Int64, 0, maxRowidReg, 0, new P4Union { I64 = long.MaxValue }, P4Type.Int64);
+            _b.AddOp3(Opcode.Ge, SequenceValueReg, exhausted, maxRowidReg);
+            _b.AddOp2(Opcode.Goto, 0, available);
+            _b.ResolveLabel(exhausted);
+            _b.AddOp4Str(Opcode.Halt, (int)ResultCode.Full, 0, 0, "database or disk is full");
+            _b.ResolveLabel(available);
         }
 
         private void EmitSequenceAdvance()
@@ -198,12 +213,6 @@ internal static partial class DmlCompiler
 
         private void EmitRowid()
         {
-            if (_table.WithoutRowid && _table.PkColumnIndex >= 0 && _table.PkColumnIndex < _columnCount)
-            {
-                _b.AddOp2(Opcode.SCopy, _baseReg + _table.PkColumnIndex, _rowidReg);
-                return;
-            }
-
             if (!RowidComesFromValue)
             {
                 EmitNewRowid();
@@ -366,7 +375,7 @@ internal static partial class DmlCompiler
                 }
                 else
                 {
-                    _b.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintUnique, HaltAction(), 0,
+                    _b.AddOp4Str(Opcode.Halt, VdbeExecutor.UniqueConstraintCode(index), HaltAction(), 0,
                         VdbeExecutor.UniqueConstraintMessage(index));
                 }
                 _b.ResolveLabel(next);

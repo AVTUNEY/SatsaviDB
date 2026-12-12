@@ -37,6 +37,8 @@ internal static class JsonFunctions
         R("json_type", -1, JsonType);
         R("json_extract", -1, JsonExtract);
         R("json_extract_json", -1, JsonExtractJson);
+        R("->", 2, JsonArrowJson);
+        R("->>", 2, JsonArrowValue);
         R("json_object", -1, JsonObject);
         R("json_array", -1, JsonArray);
         R("json_array_length", -1, JsonArrayLength);
@@ -128,17 +130,22 @@ internal static class JsonFunctions
 
     private static JsonElement? NavigatePath(JsonElement root, string path)
     {
-        if (path.Length == 0 || path[0] != '$') return null;
         var parts = GetPathParts(path);
+        return parts == null ? null : NavigateParts(root, parts);
+    }
+
+    private static JsonElement? NavigateParts(JsonElement root, (bool isIndex, string? key, int index)[] parts)
+    {
         var cur = root;
         foreach (var part in parts)
         {
             if (part.isIndex)
             {
                 if (cur.ValueKind != JsonValueKind.Array) return null;
-                int idx = part.index;
-                if (idx < 0 || idx >= cur.GetArrayLength()) return null;
-                cur = cur[idx];
+                int length = cur.GetArrayLength();
+                long idx = part.index >= 0 ? part.index : length - (-(long)part.index - 1);
+                if (idx < 0 || idx >= length) return null;
+                cur = cur[(int)idx];
             }
             else
             {
@@ -149,15 +156,138 @@ internal static class JsonFunctions
         return cur;
     }
 
-    private static (bool isIndex, string? key, int index)[] GetPathParts(string path)
+    private static (bool isIndex, string? key, int index)[]? GetPathParts(string path)
     {
         if (s_pathCache.TryGetValue(path, out var cached))
             return cached;
 
-        var parsed = ParsePath(path[1..]).ToArray();
-        if (s_pathCache.Count < 256)
+        var parsed = ParseLookupPath(path);
+        if (parsed != null && s_pathCache.Count < 256)
             s_pathCache.TryAdd(path, parsed);
         return parsed;
+    }
+
+    private static (bool isIndex, string? key, int index)[]? ParseLookupPath(string path)
+    {
+        if (path.Length == 0 || path[0] != '$')
+            return null;
+        var parts = new List<(bool isIndex, string? key, int index)>();
+        int i = 1;
+        while (i < path.Length)
+        {
+            if (path[i] == '.')
+            {
+                i++;
+                string key;
+                if (i < path.Length && path[i] == '"')
+                {
+                    int close = path.IndexOf('"', i + 1);
+                    if (close < 0)
+                        return null;
+                    key = path[(i + 1)..close];
+                    i = close + 1;
+                }
+                else
+                {
+                    int start = i;
+                    while (i < path.Length && path[i] != '.' && path[i] != '[') i++;
+                    if (i == start)
+                        return null;
+                    key = path[start..i];
+                }
+                parts.Add((false, key, 0));
+            }
+            else if (path[i] == '[')
+            {
+                i++;
+                int index;
+                if (i < path.Length && path[i] == '#')
+                {
+                    i++;
+                    long fromEnd = 0;
+                    if (i < path.Length && path[i] == '-')
+                    {
+                        i++;
+                        if (!TryReadPathDigits(path, ref i, out fromEnd))
+                            return null;
+                    }
+                    index = -(int)Math.Min(fromEnd, int.MaxValue - 1) - 1;
+                }
+                else
+                {
+                    if (!TryReadPathDigits(path, ref i, out long position))
+                        return null;
+                    index = (int)Math.Min(position, int.MaxValue);
+                }
+                if (i >= path.Length || path[i] != ']')
+                    return null;
+                i++;
+                parts.Add((true, null, index));
+            }
+            else
+            {
+                return null;
+            }
+        }
+        return parts.ToArray();
+    }
+
+    private static bool TryReadPathDigits(string path, ref int i, out long value)
+    {
+        value = 0;
+        int start = i;
+        while (i < path.Length && path[i] >= '0' && path[i] <= '9')
+        {
+            if (value < int.MaxValue)
+                value = value * 10 + (path[i] - '0');
+            i++;
+        }
+        return i > start;
+    }
+
+    private static bool HasIndexFromEnd((bool isIndex, string? key, int index)[] parts)
+    {
+        foreach (var part in parts)
+        {
+            if (part.isIndex && part.index < 0)
+                return true;
+        }
+        return false;
+    }
+
+    private static (bool isIndex, string? key, int index)[]? LookupParts(SatsaviContext ctx, in Mem pathArgument, out bool isNull)
+    {
+        isNull = (pathArgument.Flags & MemFlags.Null) != 0;
+        if (isNull)
+            return null;
+        string path = PathStr(in pathArgument) ?? string.Empty;
+        var parts = GetPathParts(path);
+        if (parts == null)
+            ctx.SetError($"bad JSON path: '{path}'");
+        return parts;
+    }
+
+    private static string AbbreviatedPath(in Mem pathArgument)
+    {
+        string path = PathStr(in pathArgument) ?? string.Empty;
+        if (path.Length > 0 && path[0] == '$')
+            return path;
+        if ((pathArgument.Flags & MemFlags.Int) != 0)
+            return path.StartsWith('-') ? "$[#" + path + "]" : "$[" + path + "]";
+        bool alphanumeric = true;
+        foreach (char c in path)
+        {
+            if (!(char.IsAsciiLetterOrDigit(c) || c == '_'))
+            {
+                alphanumeric = false;
+                break;
+            }
+        }
+        if (alphanumeric)
+            return "$." + path;
+        if (path.Length >= 3 && path[0] == '[' && path[^1] == ']')
+            return "$" + path;
+        return "$.\"" + path + "\"";
     }
 
     private static List<(bool isIndex, string? key, int index)> ParsePath(string path)
@@ -338,7 +468,7 @@ internal static class JsonFunctions
         if (depth == path.Length)
         {
             if (reader.TokenType != JsonTokenType.StartArray)
-                return false;
+                return true;
             while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
             {
                 length++;
@@ -419,17 +549,23 @@ internal static class JsonFunctions
     private static void JsonType(SatsaviContext ctx, Mem[] args)
     {
         string? text = MemStr(args[0]);
+        if (text == null) { ctx.SetNull(); return; }
+        var parts = Array.Empty<(bool isIndex, string? key, int index)>();
+        if (ctx.ArgCount > 1)
+        {
+            parts = LookupParts(ctx, in args[1], out bool isNull);
+            if (parts == null)
+            {
+                if (isNull) ctx.SetNull();
+                return;
+            }
+        }
         if (!TryParseJson(text, out var doc)) { ctx.SetNull(); return; }
         using (doc)
         {
-            JsonElement el = doc!.RootElement;
-            if (ctx.ArgCount > 1)
-            {
-                string? path = PathStr(in args[1]);
-                var nav = path != null ? NavigatePath(el, path) : (JsonElement?)el;
-                if (nav == null) { ctx.SetNull(); return; }
-                el = nav.Value;
-            }
+            var nav = NavigateParts(doc!.RootElement, parts);
+            if (nav == null) { ctx.SetNull(); return; }
+            JsonElement el = nav.Value;
             ctx.SetText(el.ValueKind switch
             {
                 JsonValueKind.Object => "object",
@@ -446,19 +582,46 @@ internal static class JsonFunctions
 
     private static void JsonExtract(SatsaviContext ctx, Mem[] args)
     {
-        if (ctx.ArgCount < 2) { ctx.SetNull(); return; }
-        if (ctx.ArgCount == 2 &&
-            (args[0].Flags & MemFlags.Str) != 0 && args[0].Z != null)
+        if (ctx.ArgCount < 2 || (args[0].Flags & MemFlags.Null) != 0) { ctx.SetNull(); return; }
+        var paths = new (bool isIndex, string? key, int index)[ctx.ArgCount - 1][];
+        for (int i = 1; i < ctx.ArgCount; i++)
         {
-            string? directPath = PathStr(in args[1]);
-            if (directPath != null && directPath.Length > 0 && directPath[0] == '$')
+            var parts = LookupParts(ctx, in args[i], out bool isNull);
+            if (parts == null)
             {
-                TryExtractWithReader(
-                    ctx,
-                    args[0].Z.AsSpan(0, args[0].N),
-                    GetPathParts(directPath));
+                if (isNull) ctx.SetNull();
                 return;
             }
+            paths[i - 1] = parts;
+        }
+
+        ExtractParts(ctx, args, paths, asJson: false);
+    }
+
+    private static void JsonArrowJson(SatsaviContext ctx, Mem[] args) => JsonArrow(ctx, args, asJson: true);
+
+    private static void JsonArrowValue(SatsaviContext ctx, Mem[] args) => JsonArrow(ctx, args, asJson: false);
+
+    private static void JsonArrow(SatsaviContext ctx, Mem[] args, bool asJson)
+    {
+        if ((args[0].Flags & MemFlags.Null) != 0 || (args[1].Flags & MemFlags.Null) != 0) { ctx.SetNull(); return; }
+        var parts = GetPathParts(AbbreviatedPath(in args[1]));
+        if (parts == null)
+        {
+            ctx.SetError($"bad JSON path: '{PathStr(in args[1])}'");
+            return;
+        }
+
+        ExtractParts(ctx, args, new[] { parts }, asJson);
+    }
+
+    private static void ExtractParts(SatsaviContext ctx, Mem[] args, (bool isIndex, string? key, int index)[][] paths, bool asJson)
+    {
+        if (paths.Length == 1 && !asJson && !HasIndexFromEnd(paths[0]) &&
+            (args[0].Flags & MemFlags.Str) != 0 && args[0].Z != null)
+        {
+            TryExtractWithReader(ctx, args[0].Z.AsSpan(0, args[0].N), paths[0]);
+            return;
         }
 
         JsonDocument? ownedDocument = null;
@@ -486,24 +649,22 @@ internal static class JsonFunctions
 
         try
         {
-            if (ctx.ArgCount == 2)
+            if (paths.Length == 1)
             {
-                string? path = PathStr(in args[1]);
-                var el = path != null ? NavigatePath(doc!.RootElement, path) : null;
+                var el = NavigateParts(doc!.RootElement, paths[0]);
                 if (el == null) ctx.SetNull();
+                else if (asJson) SetFromJsonElementAsJson(ctx, el.Value);
                 else SetFromJsonElement(ctx, el.Value);
             }
             else
             {
-
                 var sb = _jsonSb ??= new StringBuilder(256);
                 sb.Clear();
                 sb.Append('[');
-                for (int i = 1; i < ctx.ArgCount; i++)
+                for (int i = 0; i < paths.Length; i++)
                 {
-                    if (i > 1) sb.Append(',');
-                    string? path = PathStr(in args[i]);
-                    var el = path != null ? NavigatePath(doc!.RootElement, path) : null;
+                    if (i > 0) sb.Append(',');
+                    var el = NavigateParts(doc!.RootElement, paths[i]);
                     sb.Append(el.HasValue ? el.Value.GetRawText() : "null");
                 }
                 sb.Append(']');
@@ -550,20 +711,25 @@ internal static class JsonFunctions
 
     private static void JsonArrayLength(SatsaviContext ctx, Mem[] args)
     {
-        if ((args[0].Flags & MemFlags.Str) != 0 && args[0].Z != null)
+        if ((args[0].Flags & MemFlags.Null) != 0) { ctx.SetNull(); return; }
+        var parts = Array.Empty<(bool isIndex, string? key, int index)>();
+        if (ctx.ArgCount > 1)
         {
-            string? directPath = ctx.ArgCount > 1 ? PathStr(in args[1]) : "$";
-            if (directPath != null && directPath.Length > 0 && directPath[0] == '$')
+            parts = LookupParts(ctx, in args[1], out bool isNull);
+            if (parts == null)
             {
-                if (TryGetArrayLengthWithReader(
-                    args[0].Z.AsSpan(0, args[0].N),
-                    GetPathParts(directPath),
-                    out int directLength))
-                    ctx.SetInt64(directLength);
-                else
-                    ctx.SetNull();
+                if (isNull) ctx.SetNull();
                 return;
             }
+        }
+
+        if ((args[0].Flags & MemFlags.Str) != 0 && args[0].Z != null && !HasIndexFromEnd(parts))
+        {
+            if (TryGetArrayLengthWithReader(args[0].Z.AsSpan(0, args[0].N), parts, out int directLength))
+                ctx.SetInt64(directLength);
+            else
+                ctx.SetNull();
+            return;
         }
 
         JsonDocument? ownedDocument = null;
@@ -591,16 +757,9 @@ internal static class JsonFunctions
 
         try
         {
-            JsonElement el = doc!.RootElement;
-            if (ctx.ArgCount > 1)
-            {
-                string? path = PathStr(in args[1]);
-                var nav = path != null ? NavigatePath(el, path) : (JsonElement?)el;
-                if (nav == null) { ctx.SetNull(); return; }
-                el = nav.Value;
-            }
-            if (el.ValueKind != JsonValueKind.Array) { ctx.SetNull(); return; }
-            ctx.SetInt64(el.GetArrayLength());
+            var el = NavigateParts(doc!.RootElement, parts);
+            if (el == null) { ctx.SetNull(); return; }
+            ctx.SetInt64(el.Value.ValueKind == JsonValueKind.Array ? el.Value.GetArrayLength() : 0);
         }
         finally
         {

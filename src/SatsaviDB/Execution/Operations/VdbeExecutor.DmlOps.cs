@@ -119,9 +119,16 @@ internal sealed partial class VdbeExecutor
                 else
                 {
                     if (_v.Db is SatsaviConnection rowidConn)
-                        rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
+                    {
+                        if (cur.HasAllocatedRowid && cur.AllocatedRowid == rowid)
+                            rowidConn.NoteInsertedRowid(cur.PgnoRoot, rowid);
+                        else
+                            rowidConn.InvalidateRowidCache(cur.PgnoRoot);
+                    }
                     ClearRowidExistsCaches(cur.PgnoRoot);
                 }
+
+                cur.HasAllocatedRowid = false;
             }
 
             InvalidateCursorRowCache(cur);
@@ -314,7 +321,10 @@ internal sealed partial class VdbeExecutor
     }
 
     internal static SatsaviException UniqueConstraintFailure(IndexInfo index)
-        => new(UniqueConstraintMessage(index), (int)ResultCode.Constraint, ExtendedResultCode.ConstraintUnique);
+        => new(UniqueConstraintMessage(index), (int)ResultCode.Constraint, UniqueConstraintCode(index));
+
+    internal static int UniqueConstraintCode(IndexInfo index)
+        => index.IsPrimaryKey ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintUnique;
 
     internal static string UniqueConstraintMessage(IndexInfo index)
     {

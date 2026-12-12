@@ -64,10 +64,8 @@ internal static partial class ExprCompiler
                 EmitIsComparison(true, lReg, rReg, targetReg, ctx, comparisonCollation); break;
 
             case "->":
-                b.AddOp4Str(Opcode.Function, 2, lReg, targetReg, "json_extract_json");
-                break;
             case "->>":
-                b.AddOp4Str(Opcode.Function, 2, lReg, targetReg, "json_extract");
+                b.AddOp4Str(Opcode.Function, 2, lReg, targetReg, op);
                 break;
 
             case "MATCH":

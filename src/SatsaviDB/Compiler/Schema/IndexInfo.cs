@@ -18,6 +18,7 @@ internal class IndexInfo
     public string? Sql;
     public string? CatalogName;
     public bool IsAutoIndex;
+    public bool IsPrimaryKey;
     public IndexStatistics? Statistics;
     internal bool StorageCurrent { get; private set; } = true;
     private Dictionary<ExactIntKey, ExactIntKeyRange>? _exactIntKeyPositions;
@@ -86,6 +87,30 @@ internal class IndexInfo
     }
 
     internal void MarkStorageCurrent() => StorageCurrent = true;
+
+    internal bool HasDuplicateKey()
+    {
+        int keyCount = Columns.Count;
+        for (int i = 1; i < Entries.Count; i++)
+        {
+            var previous = Entries[i - 1].Keys;
+            if (!KeyHasNull(previous, keyCount) && CompareKeys(previous, Entries[i].Keys, keyCount) == 0)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool KeyHasNull(SatsaviDB.Execution.Mem[] keys, int keyCount)
+    {
+        for (int i = 0; i < keyCount && i < keys.Length; i++)
+        {
+            if ((keys[i].Flags & SatsaviDB.Execution.MemFlags.Null) != 0)
+                return true;
+        }
+
+        return false;
+    }
 
     public int FindFirstGE(SatsaviDB.Execution.Mem[] searchKeys, int nSearch)
     {

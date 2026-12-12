@@ -98,7 +98,8 @@ public sealed partial class SatsaviConnection
             throw new SatsaviException(
                 $"Malformed schema row for table '{row.Name}': invalid root page {row.RootPage}.", ResultCode.Corrupt);
 
-        if (!TryParseSimpleCreateTable(row.Sql, row.Name, row.RootPage, ref schemaStrings, out TableInfo? table))
+        if (!TryParseSimpleCreateTable(row.Sql, row.Name, row.RootPage, ref schemaStrings, out TableInfo? table) ||
+            SchemaObjectFactory.NeedsPrimaryKeyIndex(table!))
             table = ParseCreateTable(row.Sql, row.Name, row.RootPage, autoIndexes);
         if (table == null)
             throw new SatsaviException($"Malformed schema row for table '{row.Name}'.", ResultCode.Corrupt);

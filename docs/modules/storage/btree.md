@@ -38,6 +38,14 @@ Used by the VDBE cursor opcodes, `PersistentIndexStore`, and
 - **Snapshot change trips every cursor.** `BTree.RefreshReadSnapshot` and
   `RefreshWriterSnapshot` call `TripAllCursors(Abort)` and drop page 1 when the
   WAL snapshot changes (see [concurrency-and-locking.md](concurrency-and-locking.md)).
+- **The cursor path names the child it is in.** Interior dividers are copies of
+  the first key of the right child, so a seek whose key equals a divider descends
+  into child `mid + 1`. `TableMoveto` and `BlobMoveto` store that child index in
+  `cur.Ix` before `MoveToChild` saves it to `AiIdx`; `Next` and the split code
+  (`InsertIntoInteriorPage` at `AiIdx`) depend on it. Storing `mid` made an
+  insert that replaced such a key and split its leaf put the new divider one
+  slot early, which left unordered interior keys and duplicate rows (upsert or
+  OR REPLACE of rows that grow, `BTreeDividerSeekTests`).
 - **In-memory databases never clear the page cache on refresh**
   (`RefreshReadSnapshot` returns early when `Pager.IsMemdb`): the cache is the
   database.
@@ -124,7 +132,7 @@ None in this folder. `BtCursorPool` instances are owned by execution objects
 
 ## Tests
 
-`tests/SatsaviDB.Tests/Storage/`: `BTreeIntegrityCheckTests`,
+`tests/SatsaviDB.Tests/Storage/`: `BTreeIntegrityCheckTests`, `BTreeDividerSeekTests`,
 `BTreeSeekTests`, `BlobKeyBTreeTests`, `BulkInsertTests`,
 `CompositeIndexAndBatchSeekTests`, `FreeSpaceReclamationTests`,
 `LargeRecordOverflowTests`, `MemoryDatabaseStorageTests`,

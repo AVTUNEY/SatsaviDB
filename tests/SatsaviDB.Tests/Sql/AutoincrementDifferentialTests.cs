@@ -94,4 +94,21 @@ public sealed class AutoincrementDifferentialTests
             DbHelper.DeleteDirectoryRecursive(directory);
         }
     }
+
+    [Fact]
+    public void ExhaustedSequence_FailsWithDatabaseFull()
+    {
+        SqliteScriptDifferential.AssertSameTranscript(
+            "CREATE TABLE a(id INTEGER PRIMARY KEY AUTOINCREMENT, v)",
+            "INSERT INTO a VALUES(9223372036854775806, 'm1')",
+            "INSERT INTO a(v) VALUES('m')",
+            "INSERT INTO a(v) VALUES('over')",
+            "INSERT INTO a(v) VALUES('x'), ('y')",
+            "INSERT INTO a VALUES(NULL, 'null key')",
+            "SELECT * FROM a ORDER BY id",
+            "DELETE FROM a",
+            "INSERT INTO a(v) VALUES('after delete')",
+            "INSERT INTO a VALUES(5, 'explicit')",
+            "SELECT * FROM a ORDER BY id");
+    }
 }

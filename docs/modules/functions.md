@@ -36,6 +36,10 @@ the public API.
   through `FunctionRegistry.CheckCall`: SQLite's "no such function: X",
   "wrong number of arguments to function X()" and "misuse of window function
   X()" (window-only functions are listed in `s_windowFunctions`).
+  `NameResolver.CheckFunctionCall` also rejects `likelihood(X, Y)` unless Y is
+  a REAL literal in [0.0, 1.0] (not an integer, a negative, a parameter or an
+  expression): "second argument to likelihood() must be a constant between 0.0
+  and 1.0", as SQLite's `exprProbability`.
 - `max`/`min` with two or more arguments and no OVER are renamed by
   `NameResolver` to `__scalar_max`/`__scalar_min`, so the planner, which
   classifies aggregates by name (`SqlCompilerUtilities.AggNames`), does not
@@ -84,8 +88,25 @@ the public API.
   19-digit integer, at most 16 significant digits, 26 with `!`). The format
   text ends at its first NUL byte; an empty result with nothing appended is NULL.
 
-- `like` and `glob` return NULL when the pattern, the subject or the ESCAPE
-  argument is NULL (`LikeFunc`, `GlobFunc`).
+- `like` and `glob` (operators and `like(Y, X[, Z])`/`glob(Y, X)` calls, which
+  `Parser.IsPatternFunctionCall` parses although LIKE/GLOB/REGEXP are keywords)
+  return 0 when the pattern or the subject is a BLOB (SQLite's
+  `SQLITE_LIKE_DOESNT_MATCH_BLOBS` build, as in the reference library), then fail
+  with "ESCAPE expression must be a single character" for an ESCAPE that is not
+  one UTF-8 character, then return NULL when the pattern, the subject or the
+  ESCAPE argument is NULL (`LikeFunc`, `GlobFunc`).
+- JSON lookup paths (`json_extract`, `json_type`, `json_array_length`, `->`, `->>`)
+  follow SQLite's grammar (`JsonFunctions.ParseLookupPath`): `$` then `.key`,
+  `."quoted key"`, `[N]`, `[#]` or `[#-N]` (parts with `index < 0` count from the
+  end: `-(N + 1)`). Anything else fails with "bad JSON path: 'P'"; a NULL JSON
+  argument returns NULL before paths are checked and a NULL path returns NULL.
+  Only valid paths enter `s_pathCache`. `->` and `->>` are the functions `"->"`
+  and `"->>"` (`JsonArrow`), which first expand SQLite's abbreviated paths
+  (`AbbreviatedPath`: integer `N` to `$[N]` or `$[#N]`, an alphanumeric label to
+  `$.label`, `[N]` to `$[N]`, any other text to `$."text"`). `json_array_length`
+  returns 0 for JSON that is not an array (numbers included) and NULL when the
+  path finds nothing. `json_set`/`json_insert`/`json_replace`/`json_remove`/
+  `json_array_insert` still use the older lenient `ParsePath`.
 - Most scalar functions return NULL when the first argument is NULL
   (`IsNull(args[0])` check at the top, for example `Abs`, `Sign`, `Math*`,
   `Length`, `Soundex`). Exceptions: `coalesce`, `ifnull`, `nullif`, `iif`,
@@ -118,18 +139,35 @@ the public API.
 - `MemCompare` orders NULL < numeric < text < blob, compares text as raw
   UTF-8 bytes (binary collation) and blobs bytewise. It is used by
   `nullif`, `min`/`max` and DISTINCT sets.
-- `sum` (`AggregateFunctions.StepSum`, shared by the executor fast paths)
-  keeps an exact `long` while every value is an integer (text that is an
-  integer counts as one). An integer overflow in that phase sets the overflow
-  flag; a later non-integer value clears it, as in SQLite's `sumStep`. The
-  final step fails with "integer overflow" while the flag is set
-  (`VdbeExecutor.SumIntegerOverflow` in the fused, rowid-join and group fast
-  paths). `total` and `avg` never fail and return REAL.
+- `sum`, `total` and `avg` share `SumAccumulator` (`SumAccumulator.cs`, the
+  `SatsaviAggContext.Sum` field, also used by every executor fast path:
+  fused, rowid-join and group aggregates), a port of SQLite 3.43+ `SumCtx`:
+  an exact `long` while every value is an integer (text that is an integer
+  counts as one), then Kahan-Babuska-Neumaier compensated summation
+  (`Step`; integers of magnitude 2^52 or more are added in two parts, as
+  `kahanBabuskaNeumaierStepInt64` does). An integer overflow switches to the
+  compensated sum and sets `Overflow`; a later non-integer value clears it.
+  `sum` fails with "integer overflow" while it is set (`SumIntegerOverflow` in
+  the fast paths), otherwise returns the integer or `RealSum + Error` (the error
+  term is dropped when it is not finite). `total` and `avg` never fail and use
+  the same value as a REAL; `avg` divides by the non-NULL count. `Remove` is the
+  window inverse (`sumInverse`).
   Aggregates over zero non-NULL rows: `sum` returns NULL, `total` 0.0,
   `count` 0.
-- Date/time functions use UTC (`DateTime.UtcNow` for `now`,
-  `current_date`, `current_time`, `current_timestamp`). The `localtime`
-  modifier converts with the machine time zone.
+- Date/time functions are a port of SQLite's `date.c` (`SqliteDateTime`):
+  the value is `IJD`, milliseconds since Julian day 0, valid from
+  -4713-11-24 to 9999-12-31 23:59:59.999. A numeric argument (INTEGER, REAL or
+  text that is a whole number) is a Julian day number when it is in
+  [0, 5373484.5), otherwise only `unixepoch`/`auto` (first modifier only) can
+  give it a meaning; `julianday` keeps it a Julian day. Text follows
+  `parseYyyyMmDd`/`parseHhMmSs` (out-of-range days such as 2023-02-31 are
+  normalised, `T`, `Z` and `+HH:MM` accepted; `today` is not a value), and the
+  modifiers are SQLite's: `NNN unit[s]`, `+/-HH:MM[:SS.SSS]`,
+  `+/-YYYY-MM-DD[ HH:MM]`, `start of day|month|year`, `weekday N`, `floor`,
+  `ceiling`, `subsec`, `localtime`, `utc`. An unknown modifier makes the result
+  NULL. `now` is `DateTimeOffset.UtcNow` at each call (SQLite fixes it per
+  statement). `localtime`/`utc` use `TimeZoneInfo.Local` for years 1-9999
+  (`TryLocalOffset`); SQLite maps other years onto a nearby one.
 - LIKE/GLOB patterns longer than `SatsaviLimits.MaxLikePatternLength`
   (50 000) fail with "LIKE or GLOB pattern too complex"
   (`EnsurePatternLength`).
@@ -144,11 +182,12 @@ the public API.
 | `SatsaviAggContext` | `FunctionRegistry.cs` | Aggregate accumulator |
 | `BuiltinFunctions` (partial) | `BuiltinFunctions*.cs` | Core, string, math, utility, pattern and FTS scalars |
 | `AggregateFunctions` | `AggregateFunctions.cs` | count/sum/total/avg/min/max, group_concat/string_agg, json_group_*, median/percentile*, first/last |
-| `DateTimeFunctions` | `DateTimeFunctions.cs` | date, time, datetime, julianday, unixepoch, strftime, timediff, current_* |
+| `DateTimeFunctions`, `SqliteDateTime` | `DateTimeFunctions.cs`, `SqliteDateTime.cs` | date, time, datetime, julianday, unixepoch, strftime, timediff, current_* over SQLite's date.c algorithms |
 | `JsonFunctions` | `JsonFunctions.cs` | json/jsonb families (jsonb names alias the text-JSON implementations) |
 | `JsonValueWriter` | `JsonValueWriter.cs` | `Utf8JsonWriter`-based serialisation helpers |
 | `SqlNumericText` | `SqlNumericText.cs` | SQLite text-to-number rules for function arguments |
 | `SqlPrintf` | `SqlPrintf.cs` | SQLite `printf` formatter over UTF-8 bytes |
+| `SumAccumulator` | `SumAccumulator.cs` | sum/total/avg state: exact integer sum, then compensated REAL sum |
 
 ## Flow
 
@@ -167,10 +206,10 @@ enabling specialised count/sum/total/avg/min/max paths.
 | `FunctionRegistry._funcs` | `FunctionRegistry.cs` | All `FuncDef` overloads (arg ranges set once in the static constructor) | never | yes; code only |
 | `FunctionRegistry.s_windowFunctions`, `s_variadicArgRanges` | `FunctionRegistry.cs` | Window-only names and SQLite argument ranges | never | yes; read-only |
 | `BuiltinFunctions._rng` | `BuiltinFunctions.cs` | Shared `System.Random` for `random()`/`randomblob()` | never | yes; not thread-safe (see risks) |
-| `[ThreadStatic] _utilitySb`, `_ftsSnippetSb`, `_jsonObjSb`, `_jsonSb`, `_strftimeSb` | `BuiltinFunctions.Utility.cs`, `.Pattern.cs`, `AggregateFunctions.cs`, `JsonFunctions.cs`, `DateTimeFunctions.cs` | Scratch `StringBuilder`s | reused per call | per thread; may briefly hold text from any DB |
+| `[ThreadStatic] _utilitySb`, `_ftsSnippetSb`, `_jsonObjSb`, `_jsonSb` | `BuiltinFunctions.Utility.cs`, `.Pattern.cs`, `AggregateFunctions.cs`, `JsonFunctions.cs` | Scratch `StringBuilder`s | reused per call | per thread; may briefly hold text from any DB |
 | `[ThreadStatic] _pathStringCache`, `_pathStringCacheNext` | `JsonFunctions.cs` | UTF-8 JSON path bytes to string | ring overwrite | per thread; path strings only |
 | `JsonFunctions.s_pathCache` | `JsonFunctions.cs` | Parsed JSON paths, first 256 distinct paths only, never evicted | never | yes; paths only |
-| `DateTimeFunctions._epoch` | `DateTimeFunctions.cs` | Constant | n/a | n/a |
+| `SqliteDateTime.s_digitLimits`, `s_units` | `SqliteDateTime.cs` | Read-only parse tables | never | yes; constants |
 
 Per-connection (not static): the last parsed `JsonDocument`
 (`SatsaviConnection.TryGetCachedJsonDocument`) and the last FTS match set
@@ -212,20 +251,13 @@ Per-connection (not static): the last parsed `JsonDocument`
 
 - **Duplicate registration.** `sign` is registered twice with the same
   arity in `BuiltinFunctions.RegisterAll` (the second replaces the first).
-- **Function-call syntax for keyword operators.** `like(a, b)`, `glob(a, b)`
-  fail to parse (`LIKE`/`GLOB` are keyword tokens); SQLite accepts them.
 - Functions that SQLite does not have (`first`, `last`, `char_length`,
   `soundex`, `charindex`, `lpad`, ...) are accepted as extensions.
 - **SQLite divergences found by `ScalarFunctionDifferentialTests` and not yet
-  fixed.** `like(a, b)`/`glob(a, b)` call syntax does not parse;
-  `likelihood` does not check its constant; `json_extract` accepts malformed
-  paths; `json_array_length(number)` is NULL (SQLite 0); date functions reject
-  Julian day numbers below 1,000,000 and years before 1; `sum`/`total`/`avg`
-  over reals add naively (SQLite uses Kahan-Babuska-Neumaier summation).
+  fixed.** Malformed JSON gives NULL (SQLite: "malformed JSON"; it also
+  accepts JSON5, which `System.Text.Json` rejects). Window frames
+  computed by the planner (not through `AggInverse`) still add naively.
 - `round` clamps digits to 0..30 (as SQLite does).
 - **Shared `Random`.** `BuiltinFunctions._rng` is a static `System.Random`
   used from any thread (`FnRandom`, `RandomBlob`); `System.Random` instances
   are not thread-safe.
-- **Culture.** `CurrentDate`/`CurrentTime`/`CurrentTimestamp` call
-  `DateTime.ToString("yyyy-MM-dd...")` without `CultureInfo.InvariantCulture`.
-  Unverified: output under cultures with non-Gregorian default calendars.

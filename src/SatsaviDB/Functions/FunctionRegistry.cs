@@ -56,6 +56,7 @@ internal sealed class SatsaviAggContext
     public bool Bool0;
     public bool Bool1;
     public bool Bool2;
+    public SumAccumulator Sum;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Reset()
@@ -70,6 +71,7 @@ internal sealed class SatsaviAggContext
         Bool0 = false;
         Bool1 = false;
         Bool2 = false;
+        Sum = default;
     }
 }
 

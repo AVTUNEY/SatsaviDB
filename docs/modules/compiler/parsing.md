@@ -147,7 +147,8 @@ compound's CTEs to a single branch.
 - New keyword: add to `Tokenizer.Keywords` and `TokenType`; if it can still
   be a column/table name, add it to `Parser.IsKeywordUsedAsId`. Several
   parser paths compare `TokenType.Id` text instead of keyword token types;
-  check both (see known issues).
+  check both (see known issues). `LIKE`, `GLOB` and `REGEXP` followed by `(`
+  parse as function calls (`Parser.IsPatternFunctionCall`), as in SQLite.
 - New syntax inside expressions: extend `GetBinaryOp`/`ParsePrimary`, then
   `ExprCompiler.Compile`, `Binder.BindExpression` (or let it throw so the
   fallback path is used), and `StatementSerializer.ExprToSql`, or the syntax

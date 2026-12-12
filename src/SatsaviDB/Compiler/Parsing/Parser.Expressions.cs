@@ -393,7 +393,7 @@ internal sealed partial class Parser
             return new Expr { Kind = ExprKind.Raise, RaiseHow = raiseHow, StrVal = raiseMsg };
         }
 
-        if (t.Type == TokenType.Id || IsKeywordUsedAsId(t.Type))
+        if (t.Type == TokenType.Id || IsKeywordUsedAsId(t.Type) || IsPatternFunctionCall(t))
         {
             _tok.Next();
             string name = t.Value;
@@ -470,6 +470,10 @@ internal sealed partial class Parser
 
         throw new SatsaviParseException($"Unexpected token {t.Type} ('{t.Value}') in expression", t.Pos);
     }
+
+    private bool IsPatternFunctionCall(Token t)
+        => t.Type is TokenType.Like or TokenType.Glob or TokenType.Regexp &&
+           _tok.LookAhead(1)?.Type == TokenType.LParen;
 
     private static Expr ParseIntegerLiteral(Token t)
     {

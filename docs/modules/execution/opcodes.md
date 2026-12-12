@@ -58,8 +58,12 @@ Several handlers inspect the *following* ops and, when they match a fixed shape,
   database and records the root page on the table of that schema
   (`DatabaseSchema.FindTable(name, schema)`), never on a main table of the same
   name (`AttachedSchemaNameResolutionTests`).
-- `IntegrityCk`: a table whose foreign-key probe throws is skipped, so the check
-  reports the remaining problems instead of failing.
+- `IntegrityCk`: index entry counts and mismatches
+  (`SatsaviConnection.AppendIndexIntegrityErrors`), duplicate unique keys and
+  b-tree structure. Like SQLite it does not check foreign keys (that is
+  `PRAGMA foreign_key_check`); it used to report them. A unique index whose loaded
+  entries hold two equal keys without NULLs adds `non-unique entry in index <name>`
+  (`AppendUniqueIndexErrors`, `IndexInfo.HasDuplicateKey`), as SQLite does.
 - `LoadAnalysis` and `ParseSchema` are markers: statistics are loaded by the
   connection and compiler, and DDL execution updates the schema itself.
 
