@@ -1274,8 +1274,6 @@ internal sealed class Vdbe
 
     public SubProgram? PProgram;
 
-    public int FkViolations;
-    public int FkImmViolations;
 
     public Mem[]? TriggerParams;
     internal BtCursorPool CursorPool = new(capacity: 64);
@@ -1351,8 +1349,6 @@ internal sealed class Vdbe
         clone.PDelFrame = null;
         clone.NFrame = 0;
         clone.PProgram = PProgram;
-        clone.FkViolations = 0;
-        clone.FkImmViolations = 0;
         clone.TriggerParams = null;
         clone.SortMetadata = SortMetadata;
         clone.RegPool = RegPool;

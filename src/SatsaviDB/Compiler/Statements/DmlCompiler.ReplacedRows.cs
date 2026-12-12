@@ -54,7 +54,7 @@ internal static partial class DmlCompiler
             int columnCount = _table.Columns.Count;
             int done = _b.MakeLabel();
             _b.AddOp2(Opcode.SCopy, rowidReg, row.RowidReg);
-            EmitStoredRowRead(row);
+            EmitStoredRowRead(_table, _tableName, _tableCursor, row.RowidReg, row.RowBase, _ctx);
             if (_firesDeleteTriggers)
             {
                 TriggerCompiler.EmitTriggers(_table, TriggerEvent.Delete, TriggerTiming.Before, _schema, _b, done,
@@ -63,7 +63,7 @@ internal static partial class DmlCompiler
             }
 
             _foreignKeys?.EmitParentRestrictChecks(_table, row.RowBase, 0, restrictOnly: true, onDelete: true, null);
-            _deleteIndexEntries(row.RowBase, row.RowidReg);
+            _deleteIndexEntries(EmitCurrentRow(row), row.RowidReg);
             _b.AddOp2(Opcode.Delete, _tableCursor, 0);
             if (_foreignKeys != null)
             {
@@ -94,19 +94,28 @@ internal static partial class DmlCompiler
             _rows.Clear();
         }
 
-        private void EmitStoredRowRead(ReplacedRow row)
+        private int EmitCurrentRow(ReplacedRow row)
         {
-            int rowidAlias = RowidAliasColumn(_table);
-            for (int i = 0; i < _table.Columns.Count; i++)
-            {
-                if (i == rowidAlias)
-                    _b.AddOp2(Opcode.SCopy, row.RowidReg, row.RowBase + i);
-                else
-                    ExprCompiler.EmitTableColumnRead(_b, _tableCursor, i, _table, row.RowBase + i);
-            }
-
-            EmitGeneratedColumns(_table, row.RowBase, _tableName, _ctx, virtualOnly: true);
+            if (!_firesDeleteTriggers)
+                return row.RowBase;
+            int currentBase = _ctx.AllocTemp(Math.Max(_table.Columns.Count, 1));
+            EmitStoredRowRead(_table, _tableName, _tableCursor, row.RowidReg, currentBase, _ctx);
+            return currentBase;
         }
+    }
+
+    private static void EmitStoredRowRead(TableInfo table, string tableName, int cursor, int rowidReg, int rowBase, CompileContext ctx)
+    {
+        int rowidAlias = RowidAliasColumn(table);
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            if (i == rowidAlias)
+                ctx.Builder.AddOp2(Opcode.SCopy, rowidReg, rowBase + i);
+            else
+                ExprCompiler.EmitTableColumnRead(ctx.Builder, cursor, i, table, rowBase + i);
+        }
+
+        EmitGeneratedColumns(table, rowBase, tableName, ctx, virtualOnly: true);
     }
 
     private readonly record struct ReplacedRow(int RowidReg, int RowBase, int DeletedReg);

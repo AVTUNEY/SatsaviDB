@@ -226,7 +226,7 @@ internal static partial class DdlCompiler
             KnownCollations.Require(indexedColumn.Collation ?? indexedColumn.Expr.Collation);
         var table = schema.FindTable(ci.Table, targetSchema);
         if (table == null)
-            throw new SatsaviDB.SatsaviException($"no such table: {QualifiedObjectName(ci.Schema, ci.Table)}", ResultCode.Error);
+            throw new SatsaviDB.SatsaviException($"no such table: {targetSchema}.{ci.Table}", ResultCode.Error);
         if (table.IsView)
             throw new SatsaviException("views may not be indexed", ResultCode.Error);
         if (DmlCompiler.IsCatalogTable(table))
@@ -284,14 +284,7 @@ internal static partial class DdlCompiler
         int colsBase = ctx2.AllocTemp(nCols + 1);
         int rowidReg = colsBase + nCols;
 
-        for (int ci2 = 0; ci2 < nCols; ci2++)
-        {
-            var columnExpr = idx.ColumnExprs[ci2];
-            if (columnExpr != null)
-                ExprCompiler.Compile(columnExpr, colsBase + ci2, ctx2);
-            else
-                ExprCompiler.EmitTableColumnRead(b, tblCsr, idx.ColumnIndexes[ci2], table, colsBase + ci2);
-        }
+        MetadataCompiler.EmitStoredIndexKey(idx, table, tblCsr, colsBase, ctx2);
         b.AddOp2(Opcode.Rowid, tblCsr, rowidReg);
 
         int skipIdxInsert = -1;

@@ -90,7 +90,6 @@ public sealed partial class SatsaviConnection : IDisposable
     public long Changes { get; internal set; }
     public long TotalChanges { get; internal set; }
     public bool InExplicitTransaction { get; internal set; }
-    public int DeferredFkViolations { get; internal set; }
 
     public bool VdbeTrace { get; internal set; }
     public bool VdbeListing { get; internal set; }

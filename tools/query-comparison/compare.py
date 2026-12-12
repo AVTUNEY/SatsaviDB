@@ -21,12 +21,13 @@ class G:
         k=kind or g.ch("i","i","i","f","t","n","t2")
         return {"i":lambda:str(g.r.randint(-1,5)),"f":lambda:g.ch("0.5","1.5","2.0","3.0"),"t":lambda:g.ch("'a'","'A'","'b'","'ab'","'1'","'2'","''"),"n":lambda:"NULL","t2":lambda:g.ch("'2.0'","'B'","'3'")}[k]()
     def schema(g):
-        out=[]; g.tables=[]
+        out=[]; g.tables=[]; g.without_rowid=set(); g.plain=set()
         for t in ["t","u","w"][:g.ch(2,3,3)]:
             cols=[("id","INTEGER PRIMARY KEY")] if g.p(.8) else [("id","INTEGER")]
             cols+=[c for c in COLS if g.p(.7)] or [COLS[0]]
             wr=cols[0][1]!="INTEGER" and g.p(.12)
             out.append(f"CREATE TABLE {t}({', '.join((c+' '+ty).strip() for c,ty in cols)}){' WITHOUT ROWID' if wr else ''};")
+            if wr: g.without_rowid.add(t)
             names=[c for c,_ in cols]; rows=[]
             for i in range(g.ch(0,3,6,8,12)):
                 rows.append("("+", ".join([str(i+1)]+[("NULL" if g.p(.2) else g.lit(g.ch("i","i","f") if ty in("INTEGER","REAL") else g.ch("t","t","i") if ty else None)) for c,ty in cols[1:]])+")")
@@ -40,7 +41,9 @@ class G:
         if g.p(.3): out.append("ANALYZE;")
         return out
     def col(g,sc):
-        a,cs=g.r.choice(sc); return f"{a}.{g.r.choice(cs)}"
+        a,cs=g.r.choice(sc)
+        if g.p(.04) and (a in g.plain or False): return f"{a}.rowid"
+        return f"{a}.{g.r.choice(cs)}"
     def num(g,sc,d=0):
         k=g.r.random()
         if d>1 or k<.6: return g.col(sc) if g.p(.75) else g.lit()
@@ -77,6 +80,7 @@ class G:
             if a in [x for x in g.used]: a=g.alias()
             g.used.append(a); return f"({q}) {a}",(a,cs)
         t,cs=g.r.choice(g.tables); a=g.alias()
+        if t not in g.without_rowid: g.plain.add(a)
         return f"{t} {a}",(a,cs)
     def src(g,d=0):
         f,s=g.item(d); sc=[s]

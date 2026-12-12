@@ -82,13 +82,6 @@ internal sealed partial class VdbeExecutor
 
                 case Opcode.Halt:
                     _v.Pc = pc;
-                    if (op.P1 != 0 && (op.P4.Z?.Contains("FOREIGN KEY") == true) &&
-                        _v.Db is global::SatsaviDB.SatsaviConnection hfkConn && hfkConn.DeferForeignKeys)
-                    {
-                        hfkConn.DeferredFkViolations += 1;
-                        break;
-                    }
-
                     _v.EVdbeState = VdbeState.Halt;
                     _v.Rc = op.P1;
                     _haltConstraintAction = op.P1 != 0 ? op.P2 : ConstraintAction.Abort;
@@ -97,15 +90,17 @@ internal sealed partial class VdbeExecutor
                     {
                         if (op.P2 == ConstraintAction.IgnoreRow)
                             (_v.Db as global::SatsaviDB.SatsaviConnection)?.RequestRowIgnore();
+                        if (!ForeignKeysHoldAtStatementEnd())
+                        {
+                            ReportForeignKeyFailure();
+                            return StepResult.Error;
+                        }
                         bool inExplicit = _v.Db is global::SatsaviDB.SatsaviConnection hc && hc.InExplicitTransaction;
                         if (!_v.NoAutoCommit && !inExplicit && !_statementJoinedWriteTransaction)
                         {
-                            if (_v.Db is global::SatsaviDB.SatsaviConnection fkConnection &&
-                                !fkConnection.ResolveDeferredForeignKeyViolations())
+                            if (_v.Db is global::SatsaviDB.SatsaviConnection fkConnection && !fkConnection.DeferredForeignKeysHold())
                             {
-                                fkConnection.DeferredFkViolations = 0;
-                                _v.Rc = ExtendedResultCode.ConstraintForeignKey;
-                                _v.ZErrMsg = "FOREIGN KEY constraint failed";
+                                ReportForeignKeyFailure();
                                 return StepResult.Error;
                             }
                             bool wasWrite = _v.Btree?.TxnState() == (int)TransactionStatePublic.Write;
@@ -1543,16 +1538,9 @@ internal sealed partial class VdbeExecutor
                     ExecuteTriggerParameter(in op, aMem);
                     break;
 
-                case Opcode.FkCounter:
-                    ExecuteForeignKeyCounter(in op);
-                    break;
-
-                case Opcode.FkIfZero:
-                    if (ShouldJumpForeignKeyIfZero(in op))
-                        nextPc = op.P2;
-                    break;
-
                 case Opcode.FkCheck:
+                    if (!PassesForeignKeyCheck(in op, aMem))
+                        return StepResult.Error;
                     break;
 
                 case Opcode.Pagecount:

@@ -57,6 +57,7 @@ internal static partial class DmlCompiler
 
         var ctx = new CompileContext { Builder = b, Schema = schema };
         ctx.Tables.Add((upd.Alias ?? upd.Table, table, cursor));
+        PrepareUpdateSources(upd, schema);
         var row = new UpdateRowCompilation(upd, table, b, ctx, schema, updatedColNames);
         var allIndexes = schema.IndexesForTable(table);
         var updIndexes = row.MaintainedIndexes;
@@ -65,28 +66,7 @@ internal static partial class DmlCompiler
         if (upd.Ctes != null && upd.Ctes.Count > 0)
             SetupDmlCtes(upd.Ctes, ctx, b, schema, 200);
 
-        int fromCursorBase = 50;
-        var fromActualCursors = new List<int>();
-        if (upd.From != null && upd.From.Count > 0)
-        {
-            for (int fi = 0; fi < upd.From.Count; fi++)
-            {
-                var fromItem = upd.From[fi];
-                if (fromItem.TableName == null) continue;
-                if (ctx.CteDefs.TryGetValue(fromItem.TableName, out var cteDef))
-                {
-                    ctx.Tables.Add((fromItem.Alias ?? fromItem.TableName, cteDef.ti, cteDef.cursor));
-                    fromActualCursors.Add(cteDef.cursor);
-                    continue;
-                }
-                var fromTi = schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main") ?? MetadataCompiler.MakeStubTable(fromItem.TableName);
-                int fromRp = fromTi.RootPage > 0 ? fromTi.RootPage : 1;
-                int fCur = fromCursorBase + fi;
-                SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, fCur, fromRp, fromTi);
-                ctx.Tables.Add((fromItem.Alias ?? fromItem.TableName, fromTi, fCur));
-                fromActualCursors.Add(fCur);
-            }
-        }
+        List<int> fromActualCursors = OpenUpdateSources(upd, ctx, b, schema);
 
         bool needsSort = upd.OrderBy != null && upd.OrderBy.Count > 0;
         var limit = EmitLimitSetup(upd.Limit, upd.Offset, ctx, b);
@@ -622,7 +602,7 @@ internal static partial class DmlCompiler
         }
 
         var ctx = new CompileContext { Builder = b, Schema = schema };
-        ctx.Tables.Add((upd.Alias ?? upd.Table, view, viewCursor));
+        ctx.Tables.Add((upd.Alias ?? upd.Table, ViewRows(view, schema), viewCursor));
         int columnCount = view.Columns.Count;
         int oldBase = ctx.AllocTemp(columnCount);
         int newBase = ctx.AllocTemp(columnCount);

@@ -198,8 +198,6 @@ internal enum Opcode
     Param = 211,
 
     FkCheck = 220,
-    FkCounter = 221,
-    FkIfZero = 222,
 
     AggStep = 230,
     AggInverse = 231,

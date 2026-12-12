@@ -23,7 +23,7 @@ internal partial class CompileContext
         if (TryFindColumn(tbl, colName, matchTableName: false, out var found) ||
             (tbl != null && TryFindColumn(tbl, colName, matchTableName: true, out found)))
             return found;
-        return (0, 0, null);
+        return IsRowidName(colName) && TryResolveRowidCursor(tbl, out int rowidCursor) ? (rowidCursor, -1, null) : (0, 0, null);
     }
 
     private bool TryFindColumn(

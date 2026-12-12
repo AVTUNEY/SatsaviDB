@@ -133,7 +133,6 @@ internal static class VdbeInvariantValidator
             case Opcode.SorterCheck:
             case Opcode.SorterCheckColumnProduct:
             case Opcode.SorterCompare:
-            case Opcode.FkIfZero:
             case Opcode.NeNull:
             case Opcode.EqInt:
             case Opcode.NeInt:

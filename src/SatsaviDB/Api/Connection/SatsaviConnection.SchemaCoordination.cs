@@ -184,6 +184,8 @@ public sealed partial class SatsaviConnection
     {
         if (_btree == null || IsPoisoned)
             return;
+        if (InExplicitTransaction)
+            _schemaChangedInTransaction = true;
         ReloadMainSchema();
         ObserveOwnSchemaCookie();
         RestoreAttachedSchemasAfterFailedDdl();

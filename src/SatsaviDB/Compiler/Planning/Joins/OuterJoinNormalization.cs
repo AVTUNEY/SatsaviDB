@@ -56,7 +56,7 @@ internal static class OuterJoinNormalization
         select.From[1] = first;
     }
 
-    private static void MoveIntoDerivedTable(Select select, int count, DatabaseSchema schema)
+    internal static void MoveIntoDerivedTable(Select select, int count, DatabaseSchema schema)
     {
         var lifted = new bool[select.From.Count];
         for (int i = 0; i < count; i++)

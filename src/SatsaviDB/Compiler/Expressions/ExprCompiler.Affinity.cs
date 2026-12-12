@@ -11,8 +11,12 @@ internal static partial class ExprCompiler
         {
             case ExprKind.Column:
                 {
+                    if (TriggerRowColumn(expr, ctx) is { } rowColumn)
+                        return QueryPlanningHelpers.IsIntegerPrimaryKey(rowColumn) ? Affinity.Integer : Affinity.None;
                     ColumnInfo? column = ResolveAffinityColumn(expr, ctx);
-                    return column == null ? Affinity.None : ColumnComparisonAffinity(column);
+                    if (column == null)
+                        return SqlIdentifier.IsRowidName(expr.Name) ? Affinity.Integer : Affinity.None;
+                    return ColumnComparisonAffinity(column);
                 }
             case ExprKind.Rowid:
                 return Affinity.Integer;
@@ -161,17 +165,19 @@ internal static partial class ExprCompiler
         return ExpressionAffinity(result, scope);
     }
 
+    private static ColumnInfo? TriggerRowColumn(Expr expr, CompileContext ctx)
+    {
+        TableInfo? table = ctx.Schema?.TriggerTableInfo;
+        if (table == null || (!SqlIdentifier.Equals(expr.TableName, "NEW") && !SqlIdentifier.Equals(expr.TableName, "OLD")))
+            return null;
+        int index = table.ColumnIndex(expr.Name ?? "");
+        return index >= 0 ? table.Columns[index] : null;
+    }
+
     private static ColumnInfo? ResolveAffinityColumn(Expr expr, CompileContext ctx)
     {
-        var schema = ctx.Schema;
-        if (expr.TableName != null && schema?.TriggerTableInfo != null &&
-            (SqlIdentifier.Equals(expr.TableName, "NEW") ||
-             SqlIdentifier.Equals(expr.TableName, "OLD")))
-        {
-            int index = schema.TriggerTableInfo.ColumnIndex(expr.Name ?? "");
-            if (index >= 0)
-                return schema.TriggerTableInfo.Columns[index];
-        }
+        if (TriggerRowColumn(expr, ctx) is { } rowColumn)
+            return rowColumn;
 
         if (ctx.RowBaseReg >= 0 && ctx.RowTable != null &&
             ((expr.TableName == null && !ctx.RowRequiresQualifier) ||

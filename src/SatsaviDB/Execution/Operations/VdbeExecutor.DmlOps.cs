@@ -304,10 +304,15 @@ internal sealed partial class VdbeExecutor
 
     private SatsaviException UniqueConstraintFailure(IndexInfo index)
     {
+        RestoreLastInsertRowid();
+        return UniqueConstraintException(index);
+    }
+
+    private void RestoreLastInsertRowid()
+    {
         if (_insertedRowSetLastRowid && _v.Db is SatsaviConnection connection)
             connection.LastInsertRowid = _lastInsertRowidBeforeRow;
         _insertedRowSetLastRowid = false;
-        return UniqueConstraintException(index);
     }
 
     internal static SatsaviException UniqueConstraintException(IndexInfo index)

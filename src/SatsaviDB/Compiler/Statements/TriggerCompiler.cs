@@ -81,7 +81,7 @@ internal static class TriggerCompiler
     internal static void EmitTriggers(TableInfo table, TriggerEvent evt, TriggerTiming timing,
         DatabaseSchema schema, VdbeBuilder b, int ignoredRowLabel,
         int newRowBase = 0, int nCols = 0, int oldRowBase = 0,
-        IReadOnlyList<string>? updatedCols = null)
+        IReadOnlyList<string>? updatedCols = null, ConflictClause conflict = ConflictClause.None)
     {
         foreach (var trig in schema.TriggersForTable(table, evt, timing, updatedCols))
         {
@@ -90,7 +90,7 @@ internal static class TriggerCompiler
             bool mayIgnoreRow = false;
             for (int i = 0; i < trig.Body.Count; i++)
             {
-                string sql = StatementSerializer.ToSql(trig.Body[i]);
+                string sql = SqlWithConflict(trig.Body[i], conflict);
                 mayIgnoreRow |= sql.Contains(IgnoreRowCall, StringComparison.Ordinal);
                 string encoded = programKey + DatabaseSchema.KeyOf(table) + "\x01" + whenSql + "\x02" + sql;
                 int addr = b.AddOp4Str(Opcode.VCallStmt, newRowBase, nCols, oldRowBase, encoded);
@@ -100,6 +100,31 @@ internal static class TriggerCompiler
             if (mayIgnoreRow)
                 b.AddOp2(Opcode.IfTriggerIgnoredRow, 0, ignoredRowLabel);
         }
+    }
+
+    private static string SqlWithConflict(Statement statement, ConflictClause conflict)
+    {
+        if (conflict == ConflictClause.None || statement is not (InsertStmt or UpdateStmt))
+            return StatementSerializer.ToSql(statement);
+        ConflictClause own = ConflictOf(statement, conflict);
+        try
+        {
+            return StatementSerializer.ToSql(statement);
+        }
+        finally
+        {
+            ConflictOf(statement, own);
+        }
+    }
+
+    private static ConflictClause ConflictOf(Statement statement, ConflictClause replacement)
+    {
+        ConflictClause previous;
+        if (statement is InsertStmt insert)
+            (previous, insert.OnConflict) = (insert.OnConflict, replacement);
+        else
+            (previous, ((UpdateStmt)statement).OnConflict) = (((UpdateStmt)statement).OnConflict, replacement);
+        return previous;
     }
 
     private static ushort TriggerStatementFlags(int index, int count)

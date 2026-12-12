@@ -122,10 +122,7 @@ internal static partial class PhysicalSelectCompiler
             return false;
         if (expr.Kind == ExprKind.Rowid)
         {
-            if (expr.TableName == null)
-                return false;
-            var (rowidCursor, _) = ctx.ResolveColumn(expr.TableName, "rowid");
-            return rowidCursor == cursor;
+            return ctx.ResolveColumn(expr.TableName, "rowid").cursor == cursor;
         }
         if (expr.Kind != ExprKind.Column)
             return false;
@@ -145,10 +142,7 @@ internal static partial class PhysicalSelectCompiler
         }
         if (expr.Kind == ExprKind.Rowid)
         {
-            if (expr.TableName == null)
-                return false;
-            var (rowidCursor, _) = ctx.ResolveColumn(expr.TableName, "rowid");
-            return rowidCursor == cursor;
+            return ctx.ResolveColumn(expr.TableName, "rowid").cursor == cursor;
         }
         if (expr.SubSelect != null || ExprRefsCursor(expr.LeftExpr, cursor, ctx) || ExprRefsCursor(expr.Filter, cursor, ctx))
             return true;

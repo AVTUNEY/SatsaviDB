@@ -205,6 +205,8 @@ internal static partial class PhysicalSelectCompiler
                 return false;
 
         int prefixCount = plan.IndexPrefixTerms?.Count ?? 0;
+        if (prefixCount > index.Columns.Count)
+            return false;
         for (int i = 0; i < prefixCount; i++)
             if (!TermMatchesIndexColumn(plan.IndexPrefixTerms![i], index.Columns[i]))
                 return false;
@@ -259,15 +261,7 @@ internal static partial class PhysicalSelectCompiler
 
         if (expr.Kind == ExprKind.Rowid)
         {
-            if (expr.TableName == null)
-                return false;
-            var (rowidCursor, _, _) = ctx.ResolveColumnFull(expr.TableName, "rowid");
-            if (rowidCursor != cursor)
-                return true;
-            for (int i = 0; i < table.Columns.Count; i++)
-                if (IsIntegerPrimaryKey(table.Columns[i]))
-                    return true;
-            return false;
+            return ctx.ResolveColumnFull(expr.TableName, "rowid").cursor != cursor;
         }
 
         if (expr.Kind == ExprKind.Subquery || expr.Kind == ExprKind.In_Select || expr.Kind == ExprKind.Exists)

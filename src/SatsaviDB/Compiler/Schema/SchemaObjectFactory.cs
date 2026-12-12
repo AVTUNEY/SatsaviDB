@@ -76,6 +76,8 @@ internal static class SchemaObjectFactory
             ValidateStrictColumnTypes(ct);
 
         AssignPrimaryKey(table, ct);
+        if (table.WithoutRowid)
+            table.PrimaryKeyColumns.ForEach(column => table.Columns[column].NotNull = true);
         int alias = RowidAliasColumn(ct, rowidRule);
         if (alias >= 0 && alias < table.Columns.Count)
             table.Columns[alias].IsRowidAlias = true;

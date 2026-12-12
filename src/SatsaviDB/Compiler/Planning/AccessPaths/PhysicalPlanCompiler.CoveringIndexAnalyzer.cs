@@ -69,6 +69,8 @@ internal static partial class PhysicalPlanCompiler
                     return false;
 
             int prefixCount = plan.IndexPrefixTerms?.Count ?? 0;
+            if (prefixCount > index.Columns.Count)
+                return false;
             for (int i = 0; i < prefixCount; i++)
                 if (!TermMatchesIndexColumn(plan.IndexPrefixTerms![i], index.Columns[i]))
                     return false;

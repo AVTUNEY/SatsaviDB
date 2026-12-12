@@ -252,7 +252,7 @@ internal static partial class DmlCompiler
             EmitGeneratedColumns(_table, _newBase, _upd.Table, _ctx, virtualOnly: false);
             ExprCompiler.EmitStorageAffinity(_b, _table, _newBase, _columnCount);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.Before, _schema, _b, skipLabel,
-                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns);
+                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns, conflict: _upd.OnConflict);
             if (_hasBeforeTriggers)
             {
                 _b.AddOp3(Opcode.NotExists, _tableCursor, skipLabel, _oldRowid);
@@ -284,7 +284,7 @@ internal static partial class DmlCompiler
             }
 
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.After, _schema, _b, skipLabel,
-                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns);
+                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns, conflict: _upd.OnConflict);
             if (_upd.Returning is { Count: > 0 })
                 EmitReturningFromRegs(_upd.Returning, _newBase, _columnCount, _newRowid, _table, _ctx, _b);
         }
@@ -431,15 +431,7 @@ internal static partial class DmlCompiler
                 return _oldBase;
 
             int currentBase = _ctx.AllocTemp(Math.Max(_columnCount, 1));
-            for (int i = 0; i < _columnCount; i++)
-            {
-                if (i == _rowidAlias)
-                    _b.AddOp2(Opcode.SCopy, _oldRowid, currentBase + i);
-                else
-                    ExprCompiler.EmitTableColumnRead(_b, _tableCursor, i, _table, currentBase + i);
-            }
-
-            EmitGeneratedColumns(_table, currentBase, _upd.Table, _ctx, virtualOnly: true);
+            EmitStoredRowRead(_table, _upd.Table, _tableCursor, _oldRowid, currentBase, _ctx);
             return currentBase;
         }
 

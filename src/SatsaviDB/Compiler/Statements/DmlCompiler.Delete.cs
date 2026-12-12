@@ -34,7 +34,7 @@ internal static partial class DmlCompiler
                 int oldReg = ctx2.AllocTemp(nCols2);
                 for (int ci = 0; ci < nCols2; ci++)
                     b.AddOp3(Opcode.Column, viewCur, ci, oldReg + ci);
-                ctx2.Tables.Add((del.Alias ?? del.Table, table, viewCur));
+                ctx2.Tables.Add((del.Alias ?? del.Table, ViewRows(table, schema), viewCur));
                 int rowDone = b.MakeLabel();
                 if (del.Where != null)
                 {
@@ -110,10 +110,16 @@ internal static partial class DmlCompiler
                 ? new ForeignKeyEmitter(b, ctx, schema)
                 : null;
             foreignKeys?.EmitParentRestrictChecks(table!, delOldBase, 0, restrictOnly: true, onDelete: true, null);
+            int storedBase = delOldBase;
+            if (delIndexes.Count > 0 && schema.TriggersForTable(ti, TriggerEvent.Delete, TriggerTiming.Before).Any())
+            {
+                storedBase = ctx.AllocTemp(nOldCols);
+                EmitStoredRowRead(ti, del.Table, rowCursor, rowidForFk2, storedBase, ctx);
+            }
             if (delIndexes.Count > 0)
             {
                 for (int ii2 = 0; ii2 < delIndexes.Count; ii2++)
-                    EmitIndexEntryWrite(Opcode.IdxDelete, delIdxBase + ii2, delIndexes[ii2], delOldBase, nOldCols, rowidForFk2, ctx, table, del.Table);
+                    EmitIndexEntryWrite(Opcode.IdxDelete, delIdxBase + ii2, delIndexes[ii2], storedBase, nOldCols, rowidForFk2, ctx, table, del.Table);
             }
             b.AddOp1(Opcode.Delete, rowCursor);
             foreignKeys?.EmitParentActions(table!, delOldBase, 0, onDelete: true, null);
@@ -301,7 +307,9 @@ internal static partial class DmlCompiler
 
                 EmitRowidListDrain(indexDeleteRowidsReg, cursor, limit, ctx, b, _ => EmitDeleteRow(cursor));
             }
-            else if (!table.IsFts5 && !table.IsRTree && DerivedTableMerge.ContainsSubquery(del.Where))
+            else if (!table.IsFts5 && !table.IsRTree &&
+                     (DerivedTableMerge.ContainsSubquery(del.Where) || schema.HasTriggerForTable(table, TriggerEvent.Delete) ||
+                      (schema.ForeignKeysEnabled && IsReferencedByForeignKey(del.Table, schema))))
             {
                 int scanRowidsReg = ctx.AllocTemp();
                 int scanEnd = b.MakeLabel();
@@ -360,6 +368,11 @@ internal static partial class DmlCompiler
         b.AddOp0(Opcode.Halt);
         SetReturningColumnNames(b, del.Returning, table);
     }
+
+    private static TableInfo ViewRows(TableInfo view, DatabaseSchema schema)
+        => DerivedTableColumns.ViewSelect(view) is { } select
+            ? MetadataCompiler.MakeSubSelectTableInfo(view.Name, select, null, schema)
+            : view;
 
     private static bool CanUseRowidDeleteFastPath(DeleteStmt del, TableInfo table, DatabaseSchema schema, IReadOnlyList<IndexInfo> indexes)
     {

@@ -57,6 +57,13 @@ internal sealed partial class VdbeExecutor
     private void EndFailedStatementScope()
     {
         int action = TakeFailureAction();
+        if (action == ConstraintAction.Fail &&
+            (!ForeignKeysHoldAtStatementEnd() || (OwnsAutocommitTransaction() && _v.Db is SatsaviConnection { IsRunningNestedStatement: false } owner && !owner.DeferredForeignKeysHold())))
+        {
+            ReportForeignKeyFailure();
+            action = ConstraintAction.Abort;
+        }
+        ForgetForeignKeysOfFailedStatement();
         if (action == ConstraintAction.Fail)
             KeepFailedStatementChanges();
         else if (action == ConstraintAction.Rollback)
@@ -88,8 +95,15 @@ internal sealed partial class VdbeExecutor
             return;
         }
 
+        ForgetForeignKeysOfFailedStatement();
         AbortStatementScopeAfterException();
         PublishRowChanges(0);
+    }
+
+    private void ForgetForeignKeysOfFailedStatement()
+    {
+        if (_v.Db is SatsaviConnection { IsRunningNestedStatement: false } connection)
+            connection.ForgetStatementForeignKeys();
     }
 
     private void KeepFailedStatementChanges()

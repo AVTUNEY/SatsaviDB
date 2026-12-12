@@ -162,15 +162,19 @@ internal static partial class DmlCompiler
                 EmitStrictTypeChecks(_table, _baseReg, _b);
             EmitBeforeTriggers(rowDone);
             EmitRowid();
+            EmitSequenceAdvance();
             EmitGeneratedColumns(_table, _baseReg, _ins.Table, Context, virtualOnly: false);
             EmitNotNullAndCheckConstraints(rowDone);
+            bool targetsIndex = HasUpsert && HasUpsertTarget(_ins) && Indexes.Any(index => index.Unique && UpsertCovers(index));
+            if (targetsIndex)
+                EmitUniqueConflicts(rowDone, upsertLabel, coveredByUpsert: true);
             EmitPrimaryKeyConflict(rowDone, upsertLabel);
-            EmitUniqueConflicts(rowDone, upsertLabel);
+            EmitUniqueConflicts(rowDone, upsertLabel, coveredByUpsert: targetsIndex ? false : null);
 
             EmitStoredRecord(_table, _baseReg, _columnCount, _recordReg, Context);
             int insertAddr = _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
-            _b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertSetsLastRowid;
-            EmitSequenceAdvance();
+            if (!_table.WithoutRowid)
+                _b.Vdbe.AOp[insertAddr].P5 = VdbeOpFlags.InsertSetsLastRowid;
             EmitIndexWrites(Opcode.IdxInsert, _baseReg, _rowidReg);
             if (_schema.ForeignKeysEnabled && _table.ForeignKeys.Count > 0)
                 new ForeignKeyEmitter(_b, Context, _schema).EmitChildChecks(_table, _baseReg, null);
@@ -178,7 +182,7 @@ internal static partial class DmlCompiler
             if (_ins.Returning is { Count: > 0 })
                 EmitReturningFromRegs(_ins.Returning, _baseReg, _columnCount, _rowidReg, _table, Context, _b);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.After, _schema, _b, rowDone,
-                newRowBase: _baseReg, nCols: _columnCount);
+                newRowBase: _baseReg, nCols: _columnCount, conflict: _ins.OnConflict);
 
             if (HasUpsertUpdate)
             {
@@ -226,7 +230,7 @@ internal static partial class DmlCompiler
                 EmitTriggerRowid(triggerRow + _rowidAlias);
             EmitGeneratedColumns(_table, triggerRow, _ins.Table, Context, virtualOnly: false);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.Before, _schema, _b, rowDone,
-                newRowBase: triggerRow, nCols: _columnCount);
+                newRowBase: triggerRow, nCols: _columnCount, conflict: _ins.OnConflict);
         }
 
         private void EmitTriggerRowid(int aliasReg)
@@ -344,7 +348,7 @@ internal static partial class DmlCompiler
             _b.ResolveLabel(noConflict);
         }
 
-        private void EmitUniqueConflicts(int rowDone, int upsertLabel)
+        private void EmitUniqueConflicts(int rowDone, int upsertLabel, bool? coveredByUpsert)
         {
             for (int i = 0; i < Indexes.Count; i++)
             {
@@ -352,6 +356,8 @@ internal static partial class DmlCompiler
                 if (!index.Unique)
                     continue;
                 bool covered = UpsertCovers(index);
+                if (coveredByUpsert != null && covered != coveredByUpsert)
+                    continue;
                 if (!covered && Mode is not (ConflictClause.Ignore or ConflictClause.Replace or ConflictClause.Fail or ConflictClause.Rollback))
                     continue;
 
