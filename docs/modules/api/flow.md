@@ -27,7 +27,12 @@ wrapped as `ResultCode.IoErr` with `Operation = "open"`.
 connection's `PlanGeneration` moved since the command was prepared (`ClearQueryPlanCache` increments it
 after this connection's own DDL, schema reloads and maintenance ops);
 `Prepare` uses the per-connection plan cache unless the statement writes data
-(`SatsaviConnection.Preparation.cs`, `PrepareWithPlanCache`). `ExecuteNonQuery`
+(`SatsaviConnection.Preparation.cs`, `PrepareWithPlanCache`). The public
+`SatsaviCommand.Prepare` first takes an operation lease and runs the same
+`RefreshReadSnapshot` (`RefreshSnapshotForCompilation`), so it compiles against
+another connection's newer schema instead of failing with `no such table`
+(SQLite re-reads the schema the same way); `ExitOperation` releases the idle
+snapshot it acquired (`WalCrossConnectionRefreshTests.Prepare_*`). `ExecuteNonQuery`
 first tries three shortcuts: TCL (`TryExecuteTclDirectNonQuery`),
 `PRAGMA cache_size` (`TryExecutePragmaDirectNonQuery`) and multi-statement
 scripts (`TryExecuteScriptNonQuery`). After success,
@@ -96,7 +101,7 @@ raw slot numbering).
 Cross-connection schema refresh (`SatsaviConnection.SchemaCoordination.cs`) and
 writer admission (`SatsaviConnection.WriterCoordination.cs`) are described with
 the storage locks they drive in
-[storage/concurrency-and-locking.md](../storage/concurrency-and-locking.md#connection-coordination).
+[storage/connection-coordination.md](../storage/connection-coordination.md).
 
 **Schema load** (`SatsaviConnection.SchemaLoad.cs`, `LoadSchema(schemaName)`; attached databases load
 into the same `DatabaseSchema` under their name, [attached-databases.md](attached-databases.md)): reads all

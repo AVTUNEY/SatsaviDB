@@ -375,11 +375,14 @@ public sealed class ConfirmedPerformanceRegressionTests
             Assert.Equal(320, CountRows(command));
 
         const int iterations = 20;
+        long rows = 0;
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < iterations; i++)
-            Assert.Equal(320, CountRows(command));
+            rows += CountRows(command);
         long allocatedPerExecution =
             (GC.GetAllocatedBytesForCurrentThread() - before) / iterations;
+
+        Assert.Equal(320L * iterations, rows);
 
         Assert.True(allocatedPerExecution < 1_024,
             $"Computed GROUP BY allocated {allocatedPerExecution:N0} bytes per execution.");
@@ -538,11 +541,14 @@ public sealed class ConfirmedPerformanceRegressionTests
             Assert.Equal(999, ExecuteAndCountRows(connection, sql));
 
         const int iterations = 100;
+        long rows = 0;
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < iterations; i++)
-            Assert.Equal(999, ExecuteAndCountRows(connection, sql));
+            rows += ExecuteAndCountRows(connection, sql);
         long allocatedPerExecution =
             (GC.GetAllocatedBytesForCurrentThread() - before) / iterations;
+
+        Assert.Equal(999L * iterations, rows);
 
         Assert.True(allocatedPerExecution < 1_024,
             $"Unprepared self join allocated {allocatedPerExecution:N0} bytes per execution.");
@@ -563,11 +569,14 @@ public sealed class ConfirmedPerformanceRegressionTests
             Assert.Equal(5, ExecuteAndCountRows(connection, sql));
 
         const int iterations = 100;
+        long rows = 0;
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < iterations; i++)
-            Assert.Equal(5, ExecuteAndCountRows(connection, sql));
+            rows += ExecuteAndCountRows(connection, sql);
         long allocatedPerExecution =
             (GC.GetAllocatedBytesForCurrentThread() - before) / iterations;
+
+        Assert.Equal(5L * iterations, rows);
 
         Assert.True(allocatedPerExecution < 2_048,
             $"Unprepared pragma_table_info allocated {allocatedPerExecution:N0} bytes per execution.");

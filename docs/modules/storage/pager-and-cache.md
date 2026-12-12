@@ -29,6 +29,14 @@ namespace `SatsaviDB.Storage`.
   `JournalPage` before setting `PageFlags.Writeable` and `MakeDirty`;
   `JournalPage` skips pages already set in `_pInJournal` (`Bitvec`). See
   [rollback-journal.md](rollback-journal.md).
+- **The database size comes from the snapshot.** `Pager.PageCount` in state
+  `Open` re-reads it (`ReadDbSize`): the committed size of the WAL snapshot
+  when the snapshot has frames, otherwise the file size. Taking the file size
+  in WAL mode made `BTree.RefreshReadSnapshot` reset `NPage` to the
+  checkpointed size after another connection's commits grew the database, so
+  `PRAGMA page_count` and `integrity_check` (no `Transaction` opcode, so
+  `LockBtree` never corrected it) used the old size
+  (`WalCrossConnectionRefreshTests`).
 - **Page 1 carries the committed size.** Both commit paths stamp `_dbSize`
   into header bytes 28-31 of page 1 if page 1 is dirty (`WriteDirtyPages`,
   `WritePagesThroughWal`).
@@ -103,10 +111,19 @@ only a fallback when no snapshot exists.
 handler or a sleep loop (1-5 ms steps up to `_busyTimeoutMs`), counting
 contention. `UnlockDb(None)` also disposes the WAL reader registration.
 
+**Connection probe.** `SatsaviConnection.Open` installs one
+`StorageConnectionProbe` per file connection (`BTree.ConfigureConnectionProbe`;
+`Storage/Core/StorageConnectionProbe.cs`): whether other connections of this
+process share the database, whether this connection holds the writer role, and
+whether a connection of this process is inside group commit. It is a single
+object rather than delegates, so it adds no field to `:memory:` pagers and no
+allocation to their open (`ApiAllocationBaselineTests`, `connection_open_close`).
+`OpenWal` passes it to `Wal.Open` ([wal.md](wal.md), recovery and open); a
+failed `Wal.Open` closes the WAL handle.
+
 **Leaving WAL.** `LeaveWal` releases an idle read snapshot, takes SHARED ->
-RESERVED -> EXCLUSIVE, checks the local-connection probe
-(`ConfigureLocalConnectionProbe`, installed by `SatsaviConnection.Open`) and
-foreign processes, checkpoints (TRUNCATE), deletes `-wal`, and unlocks.
+RESERVED -> EXCLUSIVE, checks the connection probe
+(`SharedWithLocalConnections`) and foreign processes, checkpoints (TRUNCATE), deletes `-wal`, and unlocks.
 
 **Checkpoint and backup.** `Pager.Checkpoint` takes RESERVED, refreshes the
 WAL snapshot, runs `Wal.Checkpoint`, then drops back to SHARED. `BackupTo`

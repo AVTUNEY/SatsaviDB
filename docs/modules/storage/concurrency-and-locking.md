@@ -97,7 +97,10 @@ another connection held PENDING or EXCLUSIVE failed in `DefaultVfs.Open` with
    writer role").
 3. `ApplyWalBackpressure` (checkpoint Truncate while frames >= `WalMaxFrames`).
 4. `DatabaseEnvironment.Attach(btree)`: `BTree.RefreshWriterSnapshot` (adopts
-   staged frames); returns "logical rebase required" if the WAL advanced
+   staged frames: a writer builds on the newest staged commit, not only the
+   published head, or it could not append while a FULL group is collecting and
+   the leader would deadlock behind it; readers use published snapshots only);
+   returns "logical rebase required" if the WAL advanced
    externally or a different connection wrote last; marks the begin cache-safe
    only when the same connection wrote last and it is the only reference.
 5. Autocommit WAL writer, begin not cache-safe, no open transaction: runs the full cache refresh that
@@ -119,7 +122,9 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
 - If another live process is registered in `-shm`
   (`Wal.HasLiveForeignProcess`), it fsyncs and promotes its own staged commit
   while still holding the writer role (direct commit).
-- Otherwise it releases the writer role, then `GroupCommitCoordinator.Commit`:
+- Otherwise it counts itself in `DatabaseEnvironment.EnterGroupCommit` (until
+  its result is handled, so `Wal.Open` treats this process's staged batch as
+  live; [wal.md](wal.md)), releases the writer role, then `GroupCommitCoordinator.Commit`:
   the first arrival becomes leader of a new batch; later arrivals join until
   `GroupCommitMaxBatchSize` (default 64, clamped 1-4096). The leader spins for
   the collection window (`GroupCommitDelayMilliseconds`, default -1 = adaptive:
@@ -131,7 +136,8 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
   (one fsync, promote newest staged state, verify it covers the leader's
   frame); without it, it promotes nothing itself and only re-queues if an
   own-process staged state is still pending. Followers get the same result.
-  Each participant then calls `Wal.ObservePromotedBatch`.
+  Each participant then calls `Wal.ObservePromotedBatch`. A participant whose
+  result is an error calls `Wal.ForgetUnpublishedCommit` (wal.md W12).
 - A connection that takes the writer role for an explicit transaction first
   completes a pending own-process staged batch
   (`DatabaseEnvironment.Attach(promotePendingCommits: true)` ->
@@ -204,48 +210,8 @@ a statement that never ran (compile error) is released by
 
 ## Connection coordination
 
-Policy code in `src/SatsaviDB/Api/Connection/`, moved here from
-[../api.md](../api/README.md) because it drives the locks above.
-
-### Schema refresh
-
-`SatsaviConnection.SchemaCoordination.cs`: `RefreshReadSnapshot` runs before
-each command execution, except inside an explicit transaction or for
-`:memory:` (a private memory database cannot receive commits from another
-connection, and its own DDL updates its schema synchronously). It acquires a
-statement snapshot (SHARED and, in WAL mode, the reader slot; the statement
-runs under it), then `SynchronizeWithStorageSnapshot`: WAL compares snapshot
-version/sequence, rollback modes compare `Pager.ExternalChangeCount`; both loop
-until the re-acquired snapshot is unchanged (see
-rollback-mode change detection above). On a change it invalidates `QueryResultCache` and calls
-`ReloadSchemaIfCookieChanged`: when the cookie differs from
-`_observedSchemaCookie`, `Schema.ResetMainSchema`, `ClearQueryPlanCache`,
-`LoadSchema`, `LoadPersistedStatistics`; otherwise `RebaseLogicalStorageState`
-(clears rowid and FTS caches, marks persistent and FTS indexes stale). The
-writer gate (`ReloadStorageForWriter` → `ReloadSchemaForWriter`) and
-`BeginTransactionDirect` (`SynchronizeExplicitTransactionSnapshot`) run the
-same check, so a write or transaction right after another connection's DDL
-compiles against the new schema
-(`SchemaPersistenceTests.SecondConnectionWrite_AfterRemoteDdl_UsesNewSchema`,
-`RollbackModeChangeDetectionTests`). Failed or rolled-back DDL reloads through
-`RestoreSchemaAfterFailedDdl` ([../compiler/statements.md](../compiler/statements.md)).
-Persistent indexes are materialised lazily by `EnsurePersistentIndexCurrent`
-(`PersistentIndexStore.Load`). Own DDL calls `ObserveOwnSchemaCookie` to avoid
-reloading its own change.
-
-### Writer coordination entry points
-
-`SatsaviConnection.WriterCoordination.cs`:
-
-| Entry point | Caller | Effect |
-|---|---|---|
-| `EnterWriterGate(attachSharedStorage)` | `SatsaviCommand` execute methods | Acquire gate; transient lease outside a transaction (released when the statement or its reader ends), retained inside one |
-| `RetainWriterGate` | `BeginTransactionDirect` for Immediate/Exclusive | Acquire and keep until commit/rollback |
-| `AcquireWriterGate` | both above | `DatabaseEnvironment.AcquireWriterTurn` (in-process queue), `AcquireCrossProcessWriter` with busy-timeout retry, then `ApplyWalBackpressure` |
-| `ApplyWalBackpressure` | `AcquireWriterGate` | Truncate checkpoints until `WalFrameCount < WalMaxFrames` or busy timeout |
-| `YieldWriterOwnership` | `ExecuteReader`, `BackupDatabase` | Drop retained ownership when not in a transaction; a safety net, since none remains outside a transaction |
-| `CommitWalGroup` | B-tree group-commit hook | Releases writer, then batches WAL sync via `DatabaseEnvironment.CoordinateGroupCommit` |
-| `AutoCheckpointWalIfNeeded` | `CommitTransactionDirect` | Passive checkpoint, or schedule background checkpoint |
+Schema refresh and the writer-coordination entry points of `SatsaviConnection`
+are in [connection-coordination.md](connection-coordination.md).
 
 ## Process-wide state
 
@@ -274,7 +240,8 @@ concurrently.
 `TransactionModelHardeningTests.cs`, `ExplicitTransactionTests.cs`,
 `TransactionTests.cs`, `RollbackModeChangeDetectionTests.cs`,
 `WriterRoleReleaseTests.cs`, `WalWriterCacheRefreshTests.cs`, `ConcurrentOpenTests.cs` (16 threads opening and
-writing a new or existing file), `WalSnapshotRetakeSchemaTests.cs` and
+writing a new or existing file), `WalOpenReconciliationRaceTests.cs`, `GroupCommitDurabilityBarrierTests.cs` and
+`GroupCommitFailureTests.cs` (interleavings forced through `WalHookVfs`), `WalCrossConnectionRefreshTests.cs`, `WalSnapshotRetakeSchemaTests.cs` and
 `ScriptSnapshotRefreshTests.cs` (races forced through `SharedLockHookVfs`, a
 test VFS that runs an action before a chosen SHARED lock of the main file).
 

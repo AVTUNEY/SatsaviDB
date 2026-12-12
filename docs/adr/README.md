@@ -46,6 +46,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0022](0022-int-primary-key-rowid-alias.md) | SQLite's rowid-alias rule for new tables, gated by schema format 7 | accepted |
 | [0023](0023-collated-and-exact-index-key-order.md) | Collated and exact index key order (schema format 7) | proposed |
 | [0025](0025-wal-writer-cache-refresh-at-gate.md) | Refresh the WAL writer cache once at the writer gate | accepted |
+| [0026](0026-wal-open-reconciliation-under-writer-lock.md) | Reconcile `-shm` on WAL open only under the writer lock | accepted |
 | [0028](0028-persisted-autoindexes.md) | Autoindexes for UNIQUE and PRIMARY KEY stay in memory until a format gate exists | proposed |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)

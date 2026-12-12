@@ -65,6 +65,7 @@ mode, and none of them is deleted on close.
 | [wal.md](wal.md) | WAL frames, staging and publication, checkpoint modes, sync points, recovery |
 | [rollback-journal.md](rollback-journal.md) | DELETE/TRUNCATE/PERSIST journal ordering and hot-journal recovery |
 | [concurrency-and-locking.md](concurrency-and-locking.md) | Lock levels, writer admission, group commit, multi-process coordination, snapshot refresh |
+| [connection-coordination.md](connection-coordination.md) | Connection-level schema refresh, writer-gate entry points, background checkpoints |
 | [vfs.md](vfs.md) | `IVirtualFileSystem`/`IVirtualFile`, implementations, custom VFS recipe |
 | [indexes.md](indexes.md) | `PersistentIndexStore` record format and in-memory index mirror |
 | [../infrastructure.md](../infrastructure.md) | Process-wide pools and caches outside storage |

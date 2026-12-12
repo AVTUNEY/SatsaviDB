@@ -40,7 +40,7 @@ public sealed partial class SatsaviConnection : IDisposable
     private DatabaseEnvironment? _databaseEnvironment;
     private IDisposable? _writerOwnership;
     private TransientWriterLease? _activeTransientWriterLease;
-    private int _transientWriterLeases;
+    private int _heldWriterLeases;
     internal bool DeleteFilesOnDispose { get; set; }
     private BTree? _btree;
     private SatsaviTransaction? _currentTransaction;
