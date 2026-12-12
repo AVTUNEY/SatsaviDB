@@ -129,7 +129,8 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
   `GroupCommitMaxBatchSize` (default 64, clamped 1-4096). The leader spins for
   the collection window (`GroupCommitDelayMilliseconds`, default -1 = adaptive:
   0, 100 or 500 microseconds for <2, 2-7, >=8 waiting writers), then
-  `DatabaseEnvironment.FreezeWritersUnlessPromoted`: it queues for the writer
+  `DatabaseEnvironment.FreezeWritersUnlessPromoted` (only after the window, so
+  queued writers can stage and join the batch first): it queues for the writer
   role (FIFO) but stops waiting once the published head covers its frame
   (`Wal.PublishedCovers`, polled every 1 ms). It closes the batch and runs
   `SynchronizeAndPromoteBatch`: with the role, `Wal.SynchronizeAndPromoteLatest`

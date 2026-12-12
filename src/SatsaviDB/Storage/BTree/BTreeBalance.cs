@@ -499,18 +499,11 @@ internal sealed partial class BTree
     {
         int total = cells.Count;
 
-        // Sequential rowid and index builds are overwhelmingly append-heavy.
-        // Preserve the already-full page and start a new right page instead of
-        // permanently leaving the old page half empty. The symmetric rule
-        // keeps descending builds dense as well.
         if (insertedAt >= previousCellCount)
             return total - 1;
         if (insertedAt == 0)
             return 1;
 
-        // For an insertion in the middle, balance by encoded bytes rather than
-        // cell count. Records can vary greatly in size, so count-based halves
-        // may have very different utilization or even fail to fit one side.
         long totalBytes = 0;
         for (int i = 0; i < total; i++)
             totalBytes += cells[i].Cell.Length + 2L;

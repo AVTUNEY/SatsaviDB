@@ -71,8 +71,6 @@ internal sealed class GroupCommitCoordinator
             Exception? fatal = null;
             try
             {
-                // Re-enter writer admission only after queued writers have had
-                // the opportunity to stage and join this batch.
                 using var freeze = freezeWriters(state);
                 lock (_gate)
                 {

@@ -46,6 +46,18 @@ Used by the VDBE cursor opcodes, `PersistentIndexStore`, and
   insert that replaced such a key and split its leaf put the new divider one
   slot early, which left unordered interior keys and duplicate rows (upsert or
   OR REPLACE of rows that grow, `BTreeDividerSeekTests`).
+- **Interior cells are duplicated separators in both tree kinds.** Logical
+  records (table rows and index entries) live only on leaves, so
+  `CountEntriesOnPage` (`BTree.CursorNav.cs`) counts leaf cells only.
+- **An interior root may have zero cells.** It still owns its right child.
+  The shape exists transiently when a delete removes one of a root's two
+  children and the remaining child is too large to collapse into page 1, so
+  `MoveToRoot` treats a cell-less interior root as a valid position.
+- **Empty-leaf reclaim keeps separators aligned** (`ReclaimEmptyLeaf`). Cell
+  `i` of an interior page stores child `i` and the separator for child `i+1`.
+  When a middle child disappears, the following separator is kept and the
+  preceding child pointer is moved into its cell before the preceding
+  separator is removed.
 - **In-memory databases never clear the page cache on refresh**
   (`RefreshReadSnapshot` returns early when `Pager.IsMemdb`): the cache is the
   database.
@@ -108,6 +120,10 @@ rewrites the left page in place, writes the right sibling to a newly
 allocated page, and inserts a divider into the parent. For leaves the divider
 key is the first key of the right page; for interior splits the last left
 cell is promoted. Parent overflow recurses through `SplitAndInsertInterior`.
+The end rules exist because sequential rowid and index builds are append-heavy
+(a half split would leave every old page permanently half empty, in either
+direction); the byte rule exists because records vary in size, so count-based
+halves can be badly unbalanced or fail to fit one side.
 
 **Delete.** `BtCursorExt.Delete` frees the cell's overflow chain, drops the
 cell into the freeblock chain, and if a non-root leaf becomes empty calls
