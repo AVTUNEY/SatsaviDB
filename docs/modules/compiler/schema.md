@@ -179,7 +179,9 @@ schema refresh in `tests/SatsaviDB.Tests/Concurrency/`.
   order is applied before compilation (above). A subquery whose FROM item shadows an outer alias binds
   `alias.col` to the inner table, as in SQLite (`Sql/SubqueryScopeDifferentialTests.cs`).
 - UNIQUE autoindexes have no catalog row (SQLite stores `sqlite_autoindex_*` rows), so
-  `PRAGMA index_list` and catalog queries differ from SQLite for UNIQUE tables in every schema.
+  `PRAGMA index_list` (names, origin `c` instead of `u`/`pk`) and catalog queries differ from SQLite for
+  UNIQUE tables in every schema. Persisting them needs a schema format gate, because older builds skip
+  NULL-`sql` catalog rows and would leave persisted b-trees stale: ADR-0028 (proposed).
 - `AddTrigger` does not check for duplicates; `TriggerCompiler` and
   `LoadSchema` reject a duplicate name before calling it.
 - Opening a file rescans every table that has a UNIQUE constraint or a

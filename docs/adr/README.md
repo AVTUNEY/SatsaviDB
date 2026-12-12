@@ -46,6 +46,7 @@ What gets easier or harder; migration; follow-up work (link PLAN items).
 | [0022](0022-int-primary-key-rowid-alias.md) | `INT PRIMARY KEY` stays a rowid alias until a per-table marker exists | proposed (blocked) |
 | [0023](0023-collated-and-exact-index-key-order.md) | Collated and exact index key order (schema format 6) | proposed |
 | [0025](0025-wal-writer-cache-refresh-at-gate.md) | Refresh the WAL writer cache once at the writer gate | accepted |
+| [0028](0028-persisted-autoindexes.md) | Autoindexes for UNIQUE and PRIMARY KEY stay in memory until a format gate exists | proposed |
 
 ## Decisions recorded elsewhere (to backfill as ADRs when touched)
 
