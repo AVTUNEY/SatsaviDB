@@ -26,11 +26,24 @@ internal sealed partial class VdbeExecutor
         IReadOnlyList<AttachedDatabase> databases = connection.AttachedDatabases;
         Span<byte> access = stackalloc byte[databases.Count];
         var ops = _v.AOp;
+        Dictionary<int, AttachedDatabase>? indexCursors = null;
         for (int i = 0; i < _v.NOp; i++)
         {
             ref readonly VdbeOp candidate = ref ops[i];
-            if (!TryGetAttachedReference(connection, in candidate, out AttachedDatabase? database, out bool write))
+            bool write;
+            AttachedDatabase? database;
+            if (candidate.Opcode is Opcode.IdxInsert or Opcode.IdxDelete)
+            {
+                if (indexCursors == null || !indexCursors.TryGetValue(candidate.P1, out database))
+                    continue;
+                write = true;
+            }
+            else if (!TryGetAttachedReference(connection, in candidate, out database, out write))
+            {
                 continue;
+            }
+            if (candidate.Opcode == Opcode.OpenIndex)
+                (indexCursors ??= new Dictionary<int, AttachedDatabase>())[candidate.P1] = database!;
             for (int d = 0; d < databases.Count; d++)
             {
                 if (ReferenceEquals(databases[d], database))
@@ -60,6 +73,17 @@ internal sealed partial class VdbeExecutor
             case Opcode.CreateBtree:
                 write = true;
                 database = AttachedDatabaseOfQualifiedName(connection, op.P4.Z);
+                break;
+            case Opcode.OpenIndex:
+            case Opcode.ReopenIdx:
+                database = AttachedDatabaseOfQualifiedName(connection, op.P4.Z);
+                break;
+            case Opcode.ReadCookie:
+            case Opcode.SetCookie:
+            case Opcode.Destroy:
+            case Opcode.Clear:
+                write = op.Opcode != Opcode.ReadCookie;
+                database = op.P4.Z == null ? null : connection.FindAttachedDatabase(op.P4.Z);
                 break;
         }
         return database != null;

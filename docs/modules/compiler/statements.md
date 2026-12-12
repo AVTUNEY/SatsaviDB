@@ -23,6 +23,9 @@ Called by `SqlStatementCompiler.Compile`.
 
 ## Invariants
 
+- `PRAGMA wal_checkpoint` without an argument is PASSIVE (mode 0); an unknown PRAGMA returns an empty
+  result set, as in SQLite (`PragmaCompiler`).
+
 - Object names are checked before any opcode is emitted, matching SQLite's messages
   (`DdlCompiler.EnsureTableNameAvailable`, `EnsureIndexNameAvailable`): an existing table or view in the
   same schema fails with "table X already exists" / "view X already exists" unless IF NOT EXISTS; a

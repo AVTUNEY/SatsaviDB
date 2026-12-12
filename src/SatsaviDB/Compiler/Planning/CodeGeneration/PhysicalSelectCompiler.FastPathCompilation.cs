@@ -5,7 +5,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool TryCompilePhysicalFastPath(
@@ -97,7 +96,7 @@ internal static partial class PhysicalSelectCompiler
         if (!table.IsFts5 && !table.IsRTree && !table.IsFts5Vocab)
         {
             IndexInfo? fullIndex = null;
-            foreach (var index in schema.IndexesForTable(table.Name))
+            foreach (var index in schema.IndexesForTable(table))
             {
                 if (index.WhereExpr == null)
                 {
@@ -498,7 +497,7 @@ internal static partial class PhysicalSelectCompiler
         if (IsIntegerPrimaryKey(colInfo))
             return false;
 
-        foreach (var idx in schema.IndexesForTable(table.Name))
+        foreach (var idx in schema.IndexesForTable(table))
         {
             if (idx.Columns.Count == 0 || idx.WhereExpr != null)
                 continue;
@@ -598,7 +597,7 @@ internal static partial class PhysicalSelectCompiler
 
         var table = ctx.Tables[0].Table;
         IndexInfo? countIndexInfo = null;
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (index.WhereExpr == null &&
                 index.Columns.Count == 1 &&

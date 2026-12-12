@@ -16,6 +16,8 @@ internal static class MetadataCompiler
     internal static void Compile(CreateVirtualTableStmt cvt, VdbeBuilder b, DatabaseSchema schema)
     {
         DdlCompiler.RejectTemp(false, cvt.Schema, "tables");
+        if (!DatabaseSchema.IsMainSchema(cvt.Schema))
+            throw new SatsaviException("virtual tables in attached databases are not supported", ResultCode.Error);
         if (schema.FindTable(cvt.Name, cvt.Schema ?? "main") != null)
         {
             if (!cvt.IfNotExists)
@@ -25,7 +27,7 @@ internal static class MetadataCompiler
             return;
         }
 
-        if (schema.FindIndex(cvt.Name) != null)
+        if (schema.FindIndex(cvt.Name, "main") != null)
             throw new SatsaviException($"there is already an index named {cvt.Name}", ResultCode.Error);
 
         string sql = SchemaSqlRewriter.CatalogStatementText(cvt.OriginalSql ?? $"CREATE VIRTUAL TABLE {SchemaSqlRewriter.QuoteIdentifier(cvt.Name)} USING {cvt.ModuleName}({string.Join(", ", cvt.ModuleArgs)})");
@@ -44,7 +46,7 @@ internal static class MetadataCompiler
         TableInfo? content = null;
         if (table.IsFts5)
         {
-            if (schema.FindTable(table.FtsContentTable!) != null || schema.FindIndex(table.FtsContentTable!) != null)
+            if (schema.FindTable(table.FtsContentTable!) != null || schema.FindIndex(table.FtsContentTable!, "main") != null)
                 throw new SatsaviException($"table {table.FtsContentTable} already exists", ResultCode.Error);
             string contentSql = SchemaObjectFactory.FtsContentTableSql(table.FtsContentTable!, table.Columns.Count - 1);
             content = new TableInfo { Name = table.FtsContentTable!, Sql = contentSql, PkColumnIndex = 0 };
@@ -83,15 +85,15 @@ internal static class MetadataCompiler
             var tbl = schema.FindTable(rei.Target, rei.Schema ?? "main");
             if (tbl != null)
             {
-                foreach (var idx in schema.IndexesForTable(tbl.Name))
+                foreach (var idx in schema.IndexesForTable(tbl))
                     targets.Add((tbl, idx));
             }
             else
             {
-                var ix = schema.FindIndex(rei.Target);
+                var ix = schema.FindIndex(rei.Target, rei.Schema ?? "main");
                 if (ix != null)
                 {
-                    var t2 = schema.FindTable(ix.TableName, rei.Schema ?? "main");
+                    var t2 = schema.TableOf(ix);
                     if (t2 != null) targets.Add((t2, ix));
                 }
             }
@@ -99,7 +101,7 @@ internal static class MetadataCompiler
         else
         {
             foreach (var tbl in schema.Tables)
-                foreach (var idx in schema.IndexesForTable(tbl.Name))
+                foreach (var idx in schema.IndexesForTable(tbl))
                     targets.Add((tbl, idx));
         }
 
@@ -107,7 +109,7 @@ internal static class MetadataCompiler
         {
             int tblCsr2 = 0, idxCsr2 = 1;
             b.AllocCursor(2);
-            b.AddOp3(Opcode.OpenRead, tblCsr2, table.RootPage > 0 ? table.RootPage : 1, 0);
+            SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, tblCsr2, table.RootPage > 0 ? table.RootPage : 1, table);
             b.AddOp4Str(Opcode.OpenIndex, idxCsr2, 0, 0, idx.Name);
 
             b.AddOp2(Opcode.EphClear, idxCsr2, 0);

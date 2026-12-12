@@ -216,7 +216,7 @@ internal static partial class PhysicalPlanCompiler
 
         public static IndexInfo? FindFirstFullIndex(DatabaseSchema schema, TableInfo table)
         {
-            foreach (var index in schema.IndexesForTable(table.Name))
+            foreach (var index in schema.IndexesForTable(table))
             {
                 if (index.WhereExpr == null)
                     return index;

@@ -12,7 +12,7 @@ internal static class CatalogWriter
 
     internal static void InsertRow(
         VdbeBuilder b, int cursor, string type, string name, string tableName, int rootPageRegister, string sql,
-        string masterTag = MasterTable)
+        string? schema = null)
     {
         int baseReg = b.AllocReg(5);
         int recordReg = b.AllocReg(1);
@@ -27,21 +27,21 @@ internal static class CatalogWriter
             b.AddOp2(Opcode.Integer, 0, baseReg + 3);
         b.AddOp4Str(Opcode.String8, 0, baseReg + 4, 0, sql);
         if (RequiresTriggerAndVirtualTableFormat(type, sql))
-            EmitMinimumFileFormat(b, FileFormatVersion.TriggersAndVirtualTables);
-        b.AddOp4Str(Opcode.OpenWrite, cursor, 1, 0, masterTag);
+            EmitMinimumFileFormat(b, FileFormatVersion.TriggersAndVirtualTables, schema);
+        b.AddOp4Str(Opcode.OpenWrite, cursor, 1, 0, SchemaRouting.MasterTag(schema));
         b.AddOp3(Opcode.NewRowid, cursor, rowidReg, 0);
         b.AddOp3(Opcode.MakeRecord, baseReg, 5, recordReg);
         b.AddOp3(Opcode.Insert, cursor, recordReg, rowidReg);
         b.AddOp1(Opcode.Close, cursor);
     }
 
-    internal static void DeleteRow(VdbeBuilder b, int cursor, string type, string name)
+    internal static void DeleteRow(VdbeBuilder b, int cursor, string type, string name, string? schema = null)
     {
         int keyReg = b.AllocReg(4);
         int endLabel = b.MakeLabel();
         int nextLabel = b.MakeLabel();
         b.AllocCursor(cursor + 1);
-        b.AddOp4Str(Opcode.OpenWrite, cursor, 1, 0, MasterTable);
+        b.AddOp4Str(Opcode.OpenWrite, cursor, 1, 0, SchemaRouting.MasterTag(schema));
         b.AddOp2(Opcode.Rewind, cursor, endLabel);
         int loopTop = b.Vdbe.NOp;
         EmitRowMatch(b, cursor, type, name, keyReg, nextLabel);
@@ -54,7 +54,8 @@ internal static class CatalogWriter
     }
 
     internal static void UpdateRow(
-        VdbeBuilder b, int cursor, string type, string name, string newName, string newTableName, string newSql)
+        VdbeBuilder b, int cursor, string type, string name, string newName, string newTableName, string newSql,
+        string? schema = null)
     {
         int keyReg = b.AllocReg(4);
         int baseReg = b.AllocReg(5);
@@ -63,7 +64,7 @@ internal static class CatalogWriter
         int endLabel = b.MakeLabel();
         int nextLabel = b.MakeLabel();
         b.AllocCursor(cursor + 1);
-        b.AddOp4Str(Opcode.OpenWrite, cursor, 1, 0, MasterTable);
+        b.AddOp4Str(Opcode.OpenWrite, cursor, 1, 0, SchemaRouting.MasterTag(schema));
         b.AddOp2(Opcode.Rewind, cursor, endLabel);
         int loopTop = b.Vdbe.NOp;
         EmitRowMatch(b, cursor, type, name, keyReg, nextLabel);
@@ -83,27 +84,27 @@ internal static class CatalogWriter
         b.AddOp1(Opcode.Close, cursor);
     }
 
-    internal static void EmitSchemaCookieIncrement(VdbeBuilder b)
+    internal static void EmitSchemaCookieIncrement(VdbeBuilder b, string? schema = null)
     {
         int cookie = b.AllocReg(1);
-        b.AddOp3(Opcode.ReadCookie, 0, cookie, 1);
+        SchemaRouting.EmitDatabaseOp(b, Opcode.ReadCookie, 0, cookie, 1, schema);
         b.AddOp2(Opcode.AddImm, cookie, 1);
-        b.AddOp3(Opcode.SetCookie, 0, cookie, 1);
+        SchemaRouting.EmitDatabaseOp(b, Opcode.SetCookie, 0, cookie, 1, schema);
     }
 
     private static bool RequiresTriggerAndVirtualTableFormat(string type, string sql)
         => string.Equals(type, "trigger", StringComparison.OrdinalIgnoreCase) ||
             sql.StartsWith("CREATE VIRTUAL TABLE", StringComparison.OrdinalIgnoreCase);
 
-    private static void EmitMinimumFileFormat(VdbeBuilder b, int minimumFormat)
+    private static void EmitMinimumFileFormat(VdbeBuilder b, int minimumFormat, string? schema)
     {
         int current = b.AllocReg(2);
         int required = current + 1;
         int done = b.MakeLabel();
-        b.AddOp3(Opcode.ReadCookie, 0, current, BTreeConstants.FileFormat);
+        SchemaRouting.EmitDatabaseOp(b, Opcode.ReadCookie, 0, current, BTreeConstants.FileFormat, schema);
         b.AddOp2(Opcode.Integer, minimumFormat, required);
         b.AddOp3(Opcode.Ge, current, done, required);
-        b.AddOp3(Opcode.SetCookie, 0, required, BTreeConstants.FileFormat);
+        SchemaRouting.EmitDatabaseOp(b, Opcode.SetCookie, 0, required, BTreeConstants.FileFormat, schema);
         b.ResolveLabel(done);
     }
 

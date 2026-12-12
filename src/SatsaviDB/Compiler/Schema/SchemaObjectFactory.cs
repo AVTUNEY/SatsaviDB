@@ -28,7 +28,7 @@ internal static class SchemaObjectFactory
         var table = new TableInfo
         {
             Name = ct.Table,
-            Schema = ct.Schema ?? "main",
+            Schema = DatabaseSchema.IsMainSchema(ct.Schema) ? "main" : ct.Schema!,
             IsView = ct.IsView,
             IsStrict = ct.Strict,
             WithoutRowid = ct.WithoutRowId,
@@ -36,7 +36,11 @@ internal static class SchemaObjectFactory
         };
 
         if (ct.IsView && ct.AsSelect != null)
+        {
+            if (!DatabaseSchema.IsMainSchema(table.Schema))
+                SchemaQualifier.Qualify(ct.AsSelect, table.Schema);
             table.ViewSql = StatementSerializer.SelectToSql(ct.AsSelect);
+        }
         if (ct.AsSelect != null && ct.Columns.Count == 0)
             AddSelectColumns(table, ct.AsSelect, schema);
 
@@ -105,11 +109,19 @@ internal static class SchemaObjectFactory
         indexes.Add(CreateAutoIndex(tableName, table, columns));
     }
 
-    internal static TriggerInfo CreateTrigger(CreateTriggerStmt ct, string? sql)
-        => new()
+    internal static TriggerInfo CreateTrigger(CreateTriggerStmt ct, string? sql, string schema = "main")
+    {
+        if (!DatabaseSchema.IsMainSchema(schema))
+        {
+            SchemaQualifier.QualifyExpression(ct.When, schema);
+            foreach (var statement in ct.Body)
+                SchemaQualifier.Qualify(statement, schema);
+        }
+        return new TriggerInfo
         {
             Name = ct.Name,
-            Schema = ct.Schema ?? "main",
+            Schema = DatabaseSchema.IsMainSchema(schema) ? "main" : schema,
+            TableSchema = DatabaseSchema.IsMainSchema(schema) ? "main" : schema,
             Timing = ct.Timing,
             Event = ct.Event,
             Table = ct.Table,
@@ -118,6 +130,7 @@ internal static class SchemaObjectFactory
             UpdateCols = ct.UpdateCols,
             Sql = sql,
         };
+    }
 
     internal static TableInfo? CreateVirtualTable(CreateVirtualTableStmt cvt, string? sql)
     {
@@ -229,11 +242,11 @@ internal static class SchemaObjectFactory
     {
         var index = new IndexInfo
         {
-            Name = $"satsavi_autoindex_{tableName}_{string.Join("_", columns)}",
             TableName = tableName,
             Unique = true,
             IsAutoIndex = true,
         };
+        index.AssignName(table.Schema, $"satsavi_autoindex_{tableName}_{string.Join("_", columns)}");
         foreach (string column in columns)
             index.TryAddIndexedColumn(table, AutoIndexColumn(column));
 

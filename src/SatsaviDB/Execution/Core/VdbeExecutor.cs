@@ -818,11 +818,13 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.ReadCookie:
-                    ExecuteReadCookie(in op, aMem);
+                    if (!ExecuteReadCookie(in op, aMem))
+                        return StepResult.Error;
                     break;
 
                 case Opcode.SetCookie:
-                    ExecuteSetCookie(in op, aMem);
+                    if (!ExecuteSetCookie(in op, aMem))
+                        return StepResult.Error;
                     break;
 
                 case Opcode.Affinity:
@@ -1794,11 +1796,13 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.Clear:
-                    ExecuteClear(in op, aMem);
+                    if (!ExecuteClear(in op, aMem))
+                        return StepResult.Error;
                     break;
 
                 case Opcode.Destroy:
-                    ExecuteDestroy(in op, aMem);
+                    if (!ExecuteDestroy(in op, aMem))
+                        return StepResult.Error;
                     break;
 
                 case Opcode.Checkpoint:

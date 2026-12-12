@@ -152,7 +152,7 @@ internal static partial class PhysicalPlanCompiler
 
     private static IndexInfo? FindSingleColumnPrefixIndex(DatabaseSchema schema, TableInfo table, string columnName)
     {
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (index.WhereExpr != null ||
                 index.Columns.Count == 0 ||

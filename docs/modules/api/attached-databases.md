@@ -8,20 +8,47 @@ Part of [the API module doc](README.md). Decisions: [ADR-0017](../../adr/0017-te
 | State | Owner | Lifetime | Notes |
 |---|---|---|---|
 | `SatsaviConnection._attachedDatabases` (`List<AttachedDatabase>`) | The connection that ran `ATTACH` | Until `DETACH` or `Close` (`CloseAttachedDatabases`) | Attach order is the list order |
-| `AttachedDatabase.Storage` | `AttachedDatabase` | Same | A private `SatsaviConnection` that owns the attached file's `BTree`, VFS, `DatabaseEnvironment`, writer gate and group-commit callback. It never runs SQL; the owning connection's VDBE opens cursors on its B-tree |
+| `AttachedDatabase.Storage` | `AttachedDatabase` | Same | A private `SatsaviConnection` with `StorageOnly = true` that owns the attached file's `BTree`, VFS, `DatabaseEnvironment`, writer gate and group-commit callback. It never runs SQL and loads no schema (`LoadSchemaAndStatistics` and `ReloadMainSchema` return early); its snapshot synchronization only counts changes in `StorageGeneration`. The owning connection's VDBE opens cursors on its B-tree |
+| `ObservedStorageGeneration`, `SchemaReloadRequired` | `AttachedDatabase` | Per statement / join | Detect data or schema changes by other connections |
 | `AttachedDatabase.WriterLease` | `AttachedDatabase` | From the first write join to the end of the transaction (`CommitDatabases`, `RollbackAttachedDatabases`, `EndAttachedAutocommitState`) | The storage connection's retained writer gate |
 | `ObservedSchemaCookie`, `CommittingSchemaCookie` | `AttachedDatabase` | Updated after each successful commit that wrote the database | Detects DDL by other connections |
 
 No process-wide state is added. `DatabaseEnvironment` entries of attached files are the storage
 connection's own (keyed by path, shared with every other connection to that file).
 
+## Schema of an attached database
+
+`LoadAttachedSchema` loads the file's catalog into the owning connection's `DatabaseSchema` under the
+schema name (`LoadSchema(schemaName)`, same row passes as main: tables, indexes, autoindexes, views,
+triggers; `ReadCatalogRows` reads `"aux".satsavi_master`). The cookie is read before and after the load
+and the load repeats until they agree. Virtual tables in attached files are rejected ("not supported").
+
+- **Statement start.** `RefreshReadSnapshot` refreshes main, then `RefreshAttachedSnapshots`: for each
+  attached file database without a transaction, the storage connection takes the statement snapshot
+  (`RefreshReadSnapshot` on it); when its `StorageGeneration` moved, a changed cookie reloads that schema
+  (`ReloadAttachedSchema`, clears the plan cache) and an unchanged cookie only marks its indexes stale
+  (`RebaseAttachedLogicalState`). Skipped inside explicit transactions and for in-memory databases.
+- **Join.** `JoinAttachedTransaction` synchronizes the storage snapshot (`SynchronizeAttachedStorage`)
+  after `BeginTrans`, so a join inside an explicit transaction sees changes too.
+- **Failed DDL.** `RestoreSchemaAfterFailedDdl` also reloads every attached schema.
+- **Routing.** The executor finds the B-tree from the object: table cursors from the `schema.name` P4 tag
+  (`SchemaRouting.EmitOpenTable` in every compiler that opens a table), index cursors and
+  `CreateBtree P3=1` from `IndexInfo.Schema` (the P4 is the index key), `ReadCookie`, `SetCookie`,
+  `Destroy` and `Clear` from a schema-name P4 (`SchemaRouting.EmitDatabaseOp`), persistent index loads
+  from `BtreeForSchema(index.Schema)` or the cursor's B-tree. The next-rowid cache is keyed by root page
+  and used only for main cursors.
+- Integrity check, ANALYZE statistics and `satsavi_stat1` cover the main database only.
+
 ## Transaction participation
 
 - **Join.** `VdbeExecutor.ExecuteTransaction` (P1 = 0) calls `JoinReferencedAttachedDatabases`, which
   scans the program once for references to attached schemas (`OpenRead`/`OpenWrite` with an
-  `aux.name` P4, `CreateBtree` tags) and joins each database in attach order, for writing when any
-  reference writes. `ResolveCursorBtree` joins lazily for programs without a `Transaction` opcode.
-  `SatsaviConnection.JoinAttachedTransaction`: write joins take the writer lease first
+  `aux.name` P4, `CreateBtree` tags, `OpenIndex`/`ReopenIdx` keys, `ReadCookie`/`SetCookie`/`Destroy`/
+  `Clear` schema operands, `IdxInsert`/`IdxDelete` on an attached index cursor) and joins each database in
+  attach order, for writing when any reference writes. `ResolveCursorBtree` joins lazily for programs without a `Transaction` opcode.
+  `SatsaviConnection.JoinAttachedTransaction`: write joins first drop the statement SHARED lock taken at
+  statement start (otherwise two writers deadlock: one holds SHARED and waits for the gate, the other holds
+  the gate and waits for EXCLUSIVE), then take the writer lease
   (`AcquireAttachmentWriterLease`, a no-op for in-memory databases), then `BTree.BeginTrans`, then open
   every savepoint name the main pager holds, then compare the schema cookie (`ResultCode.Schema`,
   "database schema has changed", when another connection changed the schema since this connection
@@ -62,7 +89,9 @@ or write transaction, as SQLite). `AttachDatabase` and `DetachDatabase` clear th
 
 ## Tests
 
-`Concurrency/AttachedDatabaseTransactionTests.cs` (differential scripts against SQLite with reopen,
+`Sql/AttachedSchemaObjectTests.cs` (indexes, UNIQUE, triggers and views per schema, DDL on both
+schemas, reattach, DDL by another connection), `Concurrency/AttachedDatabaseTransactionTests.cs`
+(differential scripts against SQLite with reopen,
 second-connection visibility, concurrent writers through two main databases, super-journal use,
 DETACH), `Durability/MultiDatabaseCommitRecoveryTests.cs`, `Sql/AttachedSchemaNameResolutionTests.cs`,
 `Execution/ExecutionStateReuseTests.ReexecutedAttachedRead_*`.
@@ -70,3 +99,5 @@ DETACH), `Durability/MultiDatabaseCommitRecoveryTests.cs`, `Sql/AttachedSchemaNa
 ## Known issues and risks
 
 - `SAVEPOINT` outside a transaction does not start one (main database too; not specific to ATTACH).
+- Not supported in attached databases: virtual tables (FTS5, R-tree), AUTOINCREMENT, ANALYZE statistics,
+  `PRAGMA aux.integrity_check` (the plain check covers main only; SQLite checks every database).

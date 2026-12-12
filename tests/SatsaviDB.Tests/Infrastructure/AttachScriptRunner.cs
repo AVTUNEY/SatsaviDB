@@ -17,7 +17,8 @@ internal sealed class AttachScriptRunner : IDisposable
     internal string PathFor(string engine, string name) => System.IO.Path.Combine(_directory, $"{engine}-{name}.db");
 
     internal string Expand(string engine, string sql)
-        => sql.Replace("{dir}", System.IO.Path.Combine(_directory, engine + "-"), StringComparison.Ordinal);
+        => sql.Replace("{dir}", System.IO.Path.Combine(_directory, engine + "-"), StringComparison.Ordinal)
+            .Replace("{master}", engine == "s" ? "sqlite_master" : "satsavi_master", StringComparison.Ordinal);
 
     internal List<string> RunSqlite(IEnumerable<string> statements, string main = "main")
     {

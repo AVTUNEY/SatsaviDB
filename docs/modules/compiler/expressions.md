@@ -19,6 +19,10 @@ every statement compiler and by Planning's SELECT emitters.
 
 ## Invariants
 
+- A correlated subquery with no usable equality index scans the inner table inside the parent VDBE
+  (`ExprCompiler.Subqueries`), because a detached statement compiled from serialized SQL cannot read
+  outer-row columns.
+
 - `Compile(expr, targetReg, ctx)` always writes `targetReg` and returns it;
   temporaries come from `ctx.AllocTemp` (never freed).
 - Comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`) yield NULL if either side is

@@ -17,6 +17,16 @@ public sealed partial class SatsaviConnection
 
     internal ResultCode RefreshReadSnapshot(out bool schemaChanged)
     {
+        var rc = RefreshMainReadSnapshot(out schemaChanged);
+        if (rc != ResultCode.OK || _attachedDatabases.Count == 0 || _loadingSchema)
+            return rc;
+        rc = RefreshAttachedSnapshots(out bool attachedChanged);
+        schemaChanged |= attachedChanged;
+        return rc;
+    }
+
+    private ResultCode RefreshMainReadSnapshot(out bool schemaChanged)
+    {
         schemaChanged = false;
         if (_btree == null || InExplicitTransaction || _openedDataSource == ":memory:")
             return ResultCode.OK;
@@ -28,6 +38,8 @@ public sealed partial class SatsaviConnection
 
     private void LoadSchemaAndStatistics()
     {
+        if (StorageOnly)
+            return;
         _loadingSchema = true;
         try
         {
@@ -138,6 +150,8 @@ public sealed partial class SatsaviConnection
     private void ReloadMainSchema()
     {
         StorageGeneration++;
+        if (StorageOnly)
+            return;
         var memoryOnlyTables = new List<TableInfo>();
         foreach (var table in Schema.AllTables())
         {
@@ -175,6 +189,7 @@ public sealed partial class SatsaviConnection
             return;
         ReloadMainSchema();
         ObserveOwnSchemaCookie();
+        RestoreAttachedSchemasAfterFailedDdl();
     }
 
     private void RebaseLogicalStorageState()
@@ -183,7 +198,7 @@ public sealed partial class SatsaviConnection
         _nextRowidCache.Clear();
         InvalidateFtsCaches();
         MarkFtsIndexesStale();
-        foreach (var index in Schema.AllIndexes().ToArray())
+        foreach (var index in Schema.IndexesInSchema("main").ToArray())
         {
             if (index.RootPage > 0)
                 index.MarkStorageStale();
@@ -196,7 +211,9 @@ public sealed partial class SatsaviConnection
     {
         if (index.RootPage <= 0 || index.StorageCurrent)
             return;
-        var rc = PersistentIndexStore.Load(_btree!, index);
+        BTree btree = BtreeForSchema(index.Schema) ??
+            throw new SatsaviException($"unknown database {index.Schema}", ResultCode.Error);
+        var rc = PersistentIndexStore.Load(btree, index);
         if (rc != ResultCode.OK)
             throw new SatsaviException(
                 $"Cannot materialize persistent index '{index.Name}'.", rc);
@@ -243,7 +260,7 @@ public sealed partial class SatsaviConnection
         var records = new List<(string Key, long Rows, string Distinct)>();
         foreach (var table in Schema.Tables)
         {
-            if (table.Statistics == null ||
+            if (!DatabaseSchema.IsMainSchema(table.Schema) || table.Statistics == null ||
                 string.Equals(table.Name, SchemaTableNames.Master,
                     StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(table.Name, SchemaTableNames.StatTable1,
@@ -251,7 +268,7 @@ public sealed partial class SatsaviConnection
                 continue;
             records.Add(("table:" + table.Name, table.Statistics.RowCount, string.Empty));
         }
-        foreach (var index in Schema.AllIndexes())
+        foreach (var index in Schema.IndexesInSchema("main"))
         {
             if (index.Statistics == null) continue;
             records.Add(("index:" + index.Name, index.Statistics.RowCount,

@@ -436,7 +436,7 @@ internal static class CompoundSelectCompiler
             var plan = plans[i];
             int cursor = i;
             int rootPage = plan.Table.RootPage > 0 ? plan.Table.RootPage : 1;
-            b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
+            SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, cursor, rootPage, plan.Table);
 
             int branchEnd = b.MakeLabel();
             if (plan.LowerValue.HasValue)
@@ -550,7 +550,7 @@ internal static class CompoundSelectCompiler
         int rowidReg)
     {
         int rootPage = plan.RowidPlan.Table.RootPage > 0 ? plan.RowidPlan.Table.RootPage : 1;
-        b.AddOp3(Opcode.OpenRead, cursor, rootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, cursor, rootPage, plan.RowidPlan.Table);
 
         int branchEnd = b.MakeLabel();
         if (plan.RowidPlan.LowerValue.HasValue)
@@ -739,7 +739,7 @@ internal static class CompoundSelectCompiler
         int leftRowidReg = ctx.AllocTemp();
 
         b.AllocCursor(2);
-        b.AddOp3(Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, rightPlan.RowidPlan.Table);
         b.AddOp4Str(Opcode.OpenIndex, leftIndexCursor, 0, 0, probeIndex.Name);
 
         int branchEnd = b.MakeLabel();
@@ -842,7 +842,7 @@ internal static class CompoundSelectCompiler
 
         b.AllocCursor(2);
         b.AddOp4Str(Opcode.OpenIndex, leftIndexCursor, 0, 0, leftIndex.Name);
-        b.AddOp3(Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, rightPlan.RowidPlan.Table);
 
         int endLabel = b.MakeLabel();
         b.AddOp2(Opcode.Rewind, leftIndexCursor, endLabel);
@@ -925,8 +925,8 @@ internal static class CompoundSelectCompiler
         int leftRowidReg = ctx.AllocTemp();
 
         b.AllocCursor(2);
-        b.AddOp3(Opcode.OpenRead, leftCursor, leftPlan.RowidPlan.Table.RootPage, 0);
-        b.AddOp3(Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, leftCursor, leftPlan.RowidPlan.Table.RootPage, leftPlan.RowidPlan.Table);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, rightCursor, rightPlan.RowidPlan.Table.RootPage, rightPlan.RowidPlan.Table);
 
         int endLabel = b.MakeLabel();
         if (leftPlan.RowidPlan.LowerValue.HasValue)
@@ -988,7 +988,7 @@ internal static class CompoundSelectCompiler
 
     private static IndexInfo? FindLeadingColumnIndex(DatabaseSchema schema, TableInfo table, int columnIndex)
     {
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (index.WhereExpr != null ||
                 index.Descending.Count > 0 && index.Descending[0] ||

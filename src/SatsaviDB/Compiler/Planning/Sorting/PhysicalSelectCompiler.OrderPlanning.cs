@@ -2,7 +2,6 @@ using System.Collections.Generic;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private sealed class PhysicalOrderPlanning
@@ -98,7 +97,7 @@ internal static partial class PhysicalSelectCompiler
         if (!allColumnsSimple || orderByColumns.Count == 0 || orderPlanning.CanSkipSorter || sel.Where != null)
             return;
 
-        foreach (var idx in schema.IndexesForTable(tInfo.Name))
+        foreach (var idx in schema.IndexesForTable(tInfo))
         {
             if (idx.Columns.Count < orderByColumns.Count ||
                 idx.Descending.Count < orderByColumns.Count ||
@@ -125,7 +124,7 @@ internal static partial class PhysicalSelectCompiler
             }
         }
 
-        foreach (var idx in schema.IndexesForTable(tInfo.Name))
+        foreach (var idx in schema.IndexesForTable(tInfo))
         {
             if (idx.Columns.Count < orderByColumns.Count ||
                 idx.Descending.Count < orderByColumns.Count ||

@@ -66,7 +66,7 @@ internal static partial class DmlCompiler
             IReadOnlyCollection<string>? changedColumns)
         {
             _nextCursor = ForeignKeyCursorBase;
-            foreach (var (child, foreignKey) in ReferencingForeignKeys(parent.Name, _schema))
+            foreach (var (child, foreignKey) in ReferencingForeignKeys(parent, _schema))
             {
                 var action = onDelete ? foreignKey.OnDelete : foreignKey.OnUpdate;
                 bool isRestrict = action == FkAction.Restrict;
@@ -100,7 +100,7 @@ internal static partial class DmlCompiler
         internal void EmitParentActions(TableInfo parent, int oldBase, int newBase, bool onDelete,
             IReadOnlyCollection<string>? changedColumns)
         {
-            foreach (var (child, foreignKey) in ReferencingForeignKeys(parent.Name, _schema))
+            foreach (var (child, foreignKey) in ReferencingForeignKeys(parent, _schema))
             {
                 var action = onDelete ? foreignKey.OnDelete : foreignKey.OnUpdate;
                 if (action is FkAction.NoAction or FkAction.Restrict)
@@ -111,7 +111,7 @@ internal static partial class DmlCompiler
 
                 string body = ActionSql(child, foreignKey, parentKey, action, onDelete);
                 string when = onDelete ? string.Empty : KeyChangedSql(parentKey);
-                string encoded = parent.Name + "\x01" + when + "\x02" + body;
+                string encoded = DatabaseSchema.KeyOf(parent) + "\x01" + when + "\x02" + body;
                 _b.AddOp4Str(Opcode.VCallStmt, onDelete ? 0 : newBase, parent.Columns.Count, oldBase, encoded);
             }
         }
@@ -165,7 +165,7 @@ internal static partial class DmlCompiler
                 case ParentLookupKind.Rowid:
                 {
                     int cursor = NextCursor();
-                    _b.AddOp3(Opcode.OpenRead, cursor, parentKey.Parent.RootPage, 0);
+                    SchemaRouting.EmitOpenTable(_b, Opcode.OpenRead, cursor, parentKey.Parent.RootPage, parentKey.Parent);
                     int rowid = _ctx.AllocTemp();
                     _b.AddOp2(Opcode.SCopy, keyRegs[0], rowid);
                     _b.AddOp2(Opcode.MustBeInt, rowid, notFound);
@@ -199,7 +199,7 @@ internal static partial class DmlCompiler
         private void EmitTableScan(TableInfo table, int[] columns, int[] keyRegs, int match, int noMatch)
         {
             int cursor = NextCursor();
-            _b.AddOp3(Opcode.OpenRead, cursor, table.RootPage, 0);
+            SchemaRouting.EmitOpenTable(_b, Opcode.OpenRead, cursor, table.RootPage, table);
             _b.AddOp2(Opcode.Rewind, cursor, noMatch);
             int top = _b.Vdbe.NOp;
             int next = _b.MakeLabel();
@@ -219,7 +219,7 @@ internal static partial class DmlCompiler
         private static string ActionSql(TableInfo child, ForeignKeyInfo foreignKey, ParentKey parentKey, FkAction action, bool onDelete)
         {
             var sql = new StringBuilder();
-            string childName = SchemaSqlRewriter.QuoteIdentifier(child.Name);
+            string childName = SqlTableName(child);
             if (action == FkAction.Cascade && onDelete)
             {
                 sql.Append("DELETE FROM ").Append(childName);
@@ -270,13 +270,15 @@ internal static partial class DmlCompiler
         }
     }
 
-    private static IEnumerable<(TableInfo Child, ForeignKeyInfo ForeignKey)> ReferencingForeignKeys(string parentName, DatabaseSchema schema)
+    private static IEnumerable<(TableInfo Child, ForeignKeyInfo ForeignKey)> ReferencingForeignKeys(TableInfo parent, DatabaseSchema schema)
     {
         foreach (var child in schema.AllTables())
         {
+            if (!string.Equals(child.Schema, parent.Schema, StringComparison.OrdinalIgnoreCase))
+                continue;
             foreach (var foreignKey in child.ForeignKeys)
             {
-                if (string.Equals(foreignKey.ParentTable, parentName, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(foreignKey.ParentTable, parent.Name, StringComparison.OrdinalIgnoreCase))
                     yield return (child, foreignKey);
             }
         }
@@ -306,7 +308,7 @@ internal static partial class DmlCompiler
             IsIntegerPrimaryKey(parent.Columns[columns[0]]))
             return new ParentKey { Parent = parent, Columns = columns, Kind = ParentLookupKind.Rowid };
 
-        foreach (var index in schema.IndexesForTable(parent.Name))
+        foreach (var index in schema.IndexesForTable(parent))
         {
             if (index.Unique && index.WhereExpr == null && SameColumns(index.ColumnIndexes, columns) &&
                 !index.ColumnExprs.Exists(expression => expression != null))
@@ -371,7 +373,7 @@ internal static partial class DmlCompiler
                 for (int i = 0; i < foreignKey.ChildColumns.Count; i++)
                     sql.Append('k').Append(i).Append(" IS NOT NULL AND ");
                 sql.Append("r NOT IN (SELECT c.r FROM ").Append(source).Append(" AS c JOIN ")
-                    .Append(SchemaSqlRewriter.QuoteIdentifier(parentKey.Parent.Name)).Append(" AS p ON ");
+                    .Append(SqlTableName(parentKey.Parent)).Append(" AS p ON ");
                 for (int i = 0; i < foreignKey.ChildColumns.Count; i++)
                 {
                     if (i > 0)
@@ -391,8 +393,13 @@ internal static partial class DmlCompiler
         var source = new StringBuilder("(SELECT rowid AS r");
         for (int i = 0; i < foreignKey.ChildColumns.Count; i++)
             source.Append(", ").Append(SchemaSqlRewriter.QuoteIdentifier(child.Columns[foreignKey.ChildColumns[i]].Name)).Append(" AS k").Append(i);
-        return source.Append(" FROM ").Append(SchemaSqlRewriter.QuoteIdentifier(child.Name)).Append(')').ToString();
+        return source.Append(" FROM ").Append(SqlTableName(child)).Append(')').ToString();
     }
+
+    private static string SqlTableName(TableInfo table)
+        => DatabaseSchema.IsMainSchema(table.Schema)
+            ? SchemaSqlRewriter.QuoteIdentifier(table.Name)
+            : SchemaSqlRewriter.QuoteIdentifier(table.Schema) + "." + SchemaSqlRewriter.QuoteIdentifier(table.Name);
 
     private static string SqlText(string value) => "'" + value.Replace("'", "''") + "'";
 }

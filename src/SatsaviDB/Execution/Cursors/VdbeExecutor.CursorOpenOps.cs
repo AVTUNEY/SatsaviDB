@@ -96,6 +96,11 @@ internal sealed partial class VdbeExecutor
                 }
             }
 
+            if (cur.PgnoRoot == 0 && op.P4.Z != null && !ReferenceEquals(sourceBtree, _v.Btree) &&
+                _v.Db is SatsaviConnection attachedConnection &&
+                attachedConnection.Schema.FindTableByKey(op.P4.Z) is { RootPage: > 0 } attachedTable)
+                cur.PgnoRoot = (uint)attachedTable.RootPage;
+
             if (sourceBtree != null)
             {
                 var rc2 = OpenOrRewindBtreeCursor(cur, sourceBtree, op.Opcode == Opcode.OpenWrite, null);
@@ -135,6 +140,23 @@ internal sealed partial class VdbeExecutor
         cur.BtCursorContentVersion = contentVersion;
         return ResultCode.OK;
     }
+
+    private BTree? ResolveSchemaBtree(SatsaviConnection connection, string schemaName, bool write)
+    {
+        if (DatabaseSchemaIsMain(schemaName))
+            return _v.Btree;
+        AttachedDatabase database = connection.FindAttachedDatabase(schemaName) ??
+            throw new SatsaviException($"unknown database {schemaName}", ResultCode.Error);
+        var rc = connection.JoinAttachedTransaction(database, write);
+        if (rc != ResultCode.OK)
+            throw new SatsaviException(rc == ResultCode.Schema
+                ? "database schema has changed"
+                : $"cannot begin transaction on database {database.Name}: {rc}", rc);
+        return database.Btree;
+    }
+
+    private static bool DatabaseSchemaIsMain(string? schemaName)
+        => SatsaviDB.Compiler.DatabaseSchema.IsMainSchema(schemaName);
 
     private BTree? ResolveCursorBtree(string? tableName, bool write)
     {
@@ -191,15 +213,16 @@ internal sealed partial class VdbeExecutor
             {
                 var idxInfo = sconn2.Schema.FindIndex(op.P4.Z ?? "");
                 cur.IndexData = idxInfo;
-                if (idxInfo?.RootPage > 0 && _v.Btree != null)
+                BTree? indexBtree = idxInfo == null ? null : ResolveSchemaBtree(sconn2, idxInfo.Schema, write: false);
+                if (idxInfo?.RootPage > 0 && indexBtree != null)
                 {
                     cur.PgnoRoot = (uint)idxInfo.RootPage;
                     cur.IsTable = false;
-                    bool writeCursor = _v.Btree.TxnState() ==
+                    bool writeCursor = indexBtree.TxnState() ==
                         (int)TransactionStatePublic.Write;
                     cur.UseMaterializedIndex = !writeCursor && idxInfo.StorageCurrent;
                     var keyInfo = PersistentIndexStore.CreateKeyInfo(idxInfo);
-                    var openRc = OpenOrRewindBtreeCursor(cur, _v.Btree, writeCursor, keyInfo);
+                    var openRc = OpenOrRewindBtreeCursor(cur, indexBtree, writeCursor, keyInfo);
                     if (openRc != ResultCode.OK)
                     {
                         _v.ZErrMsg = $"cannot open persistent index '{idxInfo.Name}': {openRc}";
@@ -254,7 +277,7 @@ internal sealed partial class VdbeExecutor
         }
         else if (cursor?.PBtCursor != null)
         {
-            var connection = _v.Db as SatsaviConnection;
+            var connection = ReferenceEquals(cursor.PBtCursor.Pbtree, _v.Btree) ? _v.Db as SatsaviConnection : null;
             if (connection != null &&
                 connection.TryTakeCachedNextRowid(cursor.PgnoRoot, out var cachedRowid))
             {

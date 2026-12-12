@@ -98,7 +98,8 @@ writer admission (`SatsaviConnection.WriterCoordination.cs`) are described with
 the storage locks they drive in
 [storage/concurrency-and-locking.md](../storage/concurrency-and-locking.md#connection-coordination).
 
-**Schema load** (`SatsaviConnection.SchemaLoad.cs`, `LoadSchema`): reads all
+**Schema load** (`SatsaviConnection.SchemaLoad.cs`, `LoadSchema(schemaName)`; attached databases load
+into the same `DatabaseSchema` under their name, [attached-databases.md](attached-databases.md)): reads all
 `satsavi_master` rows with a bypassed command, then loads tables (plain rows
 need `rootpage > 0`; `CREATE VIRTUAL TABLE` rows are rebuilt with
 `SchemaObjectFactory.CreateVirtualTable`), then indexes, then UNIQUE

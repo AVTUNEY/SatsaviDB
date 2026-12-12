@@ -23,9 +23,23 @@ cross-connection refresh), `PersistentIndexStore` and the executor
 
 - Lookups are case-insensitive (`StringComparer.OrdinalIgnoreCase` on all
   dictionaries; `TableInfo.ColumnIndex` cache likewise).
-- Main-schema tables are keyed by bare name; attached tables by
-  `"schema.name"` (`AddTableWithSchema`). Indexes and triggers are keyed by
-  bare name only, across all schemas.
+- Every object lives in one schema namespace. Keys are `DatabaseSchema.QualifiedKey(schema, name)`: the
+  bare name in `main`, `"schema.name"` elsewhere. Tables: `KeyOf(table)` from `TableInfo.Schema`/`Name`.
+  Indexes: `IndexInfo.Name` **is the key** (`IndexInfo.AssignName`; for non-main indexes `CatalogName`
+  holds the bare SQL name), so planner code that round-trips index names through `FindIndex(name)` stays
+  correct; display and catalog writes use `CatalogWriter.NameOf`. Triggers: keyed by
+  `(TriggerInfo.Schema, Name)`, listed per table by `(TableSchema, Table)`. `IndexesForTable`,
+  `TriggersOnTable`, `TriggersForTable` and `HasTriggerForTable` take the `TableInfo` (string overloads of
+  the last two take a table key), so a lookup can never mix `main.x` and `aux.x`.
+- Schemas other than `main` must be registered (`RegisterSchema` by `SatsaviConnection.AttachDatabase`;
+  `UnregisterSchema` drops every object of the schema). `CanonicalSchema` throws "unknown database X" for
+  an unregistered name; DDL compilers call it before emitting anything.
+- Views and triggers of a non-main schema resolve unqualified names inside that schema, as SQLite fixes
+  them: `SchemaQualifier` sets the schema on every unqualified table reference of a view body
+  (`SchemaObjectFactory.CreateTable`, before `ViewSql` is serialized) and of a trigger's WHEN and body
+  (`SchemaObjectFactory.CreateTrigger`). CTE names are left alone. The catalog text is not changed.
+- Catalog SQL never carries a schema qualifier (`SchemaSqlRewriter.CatalogStatementText` strips any
+  `schema.` prefix), so an attached file opened directly as `main` reads its own objects.
 - `SchemaVersion` increments on `AddTable`, `RemoveTable`,
   `AddTableWithSchema`, `RemoveSchemaPrefix` (if anything removed),
   `RenameTable`, `ReplaceTable`, `MarkStorageRebased` and `ResetMainSchema`. It does not change on
@@ -118,6 +132,7 @@ virtual-tables.md).
 ## Tests
 
 `tests/SatsaviDB.Tests/Compiler/DatabaseSchemaTriggerLookupTests.cs`;
+per-schema namespaces and attached DDL in `Sql/AttachedSchemaObjectTests.cs`;
 `tests/SatsaviDB.Tests/Sql/DdlTests.cs`,
 `SchemaDdlErrorTests.cs`; reopen and second-connection visibility in
 `tests/SatsaviDB.Tests/Durability/SchemaPersistenceTests.cs`;
@@ -136,14 +151,11 @@ schema refresh in `tests/SatsaviDB.Tests/Concurrency/`.
 ## Known issues and risks
 
 - `FindTable(name, schema)` looks only in the named schema (`main`, null or
-  empty mean main; any other name looks up the `schema.name` key), so
-  `aux.x` and `temp.x` no longer resolve to `main.x`
-  (`AttachedSchemaNameResolutionTests`). Unqualified names search main only;
+  empty mean main). Unqualified names search main only;
   SQLite also searches temp and attached databases
   ([ADR-0017](../../adr/0017-temp-schema-design.md)).
-- `RemoveTable(name, schema)` and `TriggerExists`/`DropTrigger` ignore the
-  `schema` argument; index and trigger names are global across attached
-  databases.
+- UNIQUE autoindexes have no catalog row (SQLite stores `sqlite_autoindex_*` rows), so
+  `PRAGMA index_list` and catalog queries differ from SQLite for UNIQUE tables in every schema.
 - `AddTrigger` does not check for duplicates; `TriggerCompiler` and
   `LoadSchema` reject a duplicate name before calling it.
 - Opening a file rescans every table that has a UNIQUE constraint to rebuild

@@ -4,7 +4,6 @@ using System.Linq;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private sealed class PhysicalAggregateStreamingPlan
@@ -228,7 +227,7 @@ internal static partial class PhysicalSelectCompiler
             {
                 var gbCols = sel.GroupBy!.Select(g => g.Name!).ToList();
                 var (_, tInfo0, _) = ctx.Tables[0];
-                foreach (var idx in schema.IndexesForTable(tInfo0.Name))
+                foreach (var idx in schema.IndexesForTable(tInfo0))
                 {
                     if (idx.Columns.Count >= gbCols.Count && idx.Descending.Count >= gbCols.Count &&
                         IndexUsability.IsFullColumnIndex(idx))

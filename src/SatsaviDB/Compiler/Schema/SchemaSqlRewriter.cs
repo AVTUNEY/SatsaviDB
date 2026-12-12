@@ -90,12 +90,6 @@ internal static class SchemaSqlRewriter
             }
         }
 
-        if (nameIndex >= 2 && tokens[nameIndex - 1].Type == TokenType.Dot &&
-            !string.Equals(tokens[nameIndex - 2].Value, "main", StringComparison.OrdinalIgnoreCase))
-        {
-            return TrimStatementText(sql);
-        }
-
         int last = tokens.Count - 1;
         while (last > nameIndex && tokens[last].Type == TokenType.Semi)
             last--;

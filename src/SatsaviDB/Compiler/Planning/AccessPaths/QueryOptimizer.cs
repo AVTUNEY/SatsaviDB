@@ -1394,7 +1394,7 @@ internal static class QueryOptimizer
         if (column.PrimaryKey)
             return true;
 
-        var indexes = schema.IndexesForTable(table.Name ?? "");
+        var indexes = schema.IndexesForTable(table);
         for (int i = 0; i < indexes.Count; i++)
         {
             var index = indexes[i];
@@ -1724,7 +1724,6 @@ internal static class QueryOptimizer
         if (select.Where == null)
             return select;
 
-        // Reorder AND predicates by estimated cost for better short-circuit evaluation
         var reordered = ClauseOptimizer.ReorderAndPredicates(select.Where);
         if (reordered != select.Where)
         {

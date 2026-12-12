@@ -279,7 +279,8 @@ public sealed partial class SatsaviConnection : IDisposable
 
         foreach (var table in Schema.Tables)
         {
-            if (table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree ||
+            if (!DatabaseSchema.IsMainSchema(table.Schema) ||
+                table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree ||
                 table.IsFts5Vocab ||
                 string.Equals(table.Name, SchemaTableNames.Master,
                     StringComparison.OrdinalIgnoreCase) ||
@@ -335,7 +336,7 @@ public sealed partial class SatsaviConnection : IDisposable
 
     internal void AppendIndexIntegrityErrors(System.Text.StringBuilder sb)
     {
-        foreach (var idx in Schema.AllIndexes())
+        foreach (var idx in Schema.IndexesInSchema("main").ToArray())
         {
             EnsurePersistentIndexCurrent(idx);
             if (!CanRebuildSimpleIndex(idx))
@@ -365,7 +366,7 @@ public sealed partial class SatsaviConnection : IDisposable
     {
         expectedCount = 0;
         missingEntry = false;
-        var table = Schema.FindTable(idx.TableName);
+        var table = Schema.TableOf(idx);
         if (table == null || idx.Columns.Count == 0)
             return false;
 
@@ -373,7 +374,7 @@ public sealed partial class SatsaviConnection : IDisposable
         sql.Append("SELECT rowid");
         for (int i = 0; i < idx.Columns.Count; i++)
             sql.Append(", ").Append(QuoteIdentifier(idx.Columns[i]));
-        sql.Append(" FROM ").Append(QuoteIdentifier(idx.TableName));
+        sql.Append(" FROM ").Append(QualifiedTableSql(table));
 
         var keys = new Mem[idx.Columns.Count];
         try
@@ -415,14 +416,15 @@ public sealed partial class SatsaviConnection : IDisposable
         var roots = new List<uint> { 1 };
         foreach (var table in Schema.AllTables())
         {
-            if (table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
+            if (!DatabaseSchema.IsMainSchema(table.Schema) ||
+                table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
                 continue;
 
             var root = (uint)table.RootPage;
             if (!roots.Contains(root))
                 roots.Add(root);
         }
-        foreach (var index in Schema.AllIndexes())
+        foreach (var index in Schema.IndexesInSchema("main"))
         {
             if (index.RootPage <= 0) continue;
             var root = (uint)index.RootPage;
@@ -442,7 +444,7 @@ public sealed partial class SatsaviConnection : IDisposable
 
     private List<IndexEntry>? BuildSimpleIndexEntries(IndexInfo idx)
     {
-        var table = Schema.FindTable(idx.TableName);
+        var table = Schema.TableOf(idx);
         if (table == null || idx.Columns.Count == 0)
             return null;
 
@@ -450,7 +452,7 @@ public sealed partial class SatsaviConnection : IDisposable
         sql.Append("SELECT rowid");
         for (int i = 0; i < idx.Columns.Count; i++)
             sql.Append(", ").Append(QuoteIdentifier(idx.Columns[i]));
-        sql.Append(" FROM ").Append(QuoteIdentifier(idx.TableName));
+        sql.Append(" FROM ").Append(QualifiedTableSql(table));
 
         var entries = new List<IndexEntry>();
         using var cmd = new SatsaviCommand
@@ -545,6 +547,9 @@ public sealed partial class SatsaviConnection : IDisposable
 
     private static string QuoteIdentifier(string name)
         => "\"" + name.Replace("\"", "\"\"") + "\"";
+
+    private static string QualifiedTableSql(TableInfo table)
+        => QuoteIdentifier(table.Schema) + "." + QuoteIdentifier(table.Name);
 
     private static bool TryParseSimpleCreateTable(
         string sql,
@@ -1295,7 +1300,8 @@ public sealed partial class SatsaviConnection : IDisposable
     internal void AttachDatabase(string filename, string schemaName)
     {
         if (FindAttachedDatabase(schemaName) != null ||
-            string.Equals(schemaName, "main", StringComparison.OrdinalIgnoreCase))
+            string.Equals(schemaName, "main", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(schemaName, "temp", StringComparison.OrdinalIgnoreCase))
             throw new SatsaviException($"database {schemaName} is already in use", ResultCode.Error);
         if (_attachedDatabases.Count >= ResourceLimits.MaxAttached)
             throw new SatsaviException(
@@ -1307,16 +1313,23 @@ public sealed partial class SatsaviConnection : IDisposable
                 : $"Data Source={filename}")
         {
             BusyTimeout = _busyTimeout,
+            StorageOnly = true,
         };
         storage.Open();
         var database = new AttachedDatabase(schemaName, filename, storage);
-        if (storage.Btree?.ReadSchemaCookie(out uint cookie) == ResultCode.OK)
-            database.ObservedSchemaCookie = cookie;
-        database.ObservedStorageGeneration = storage.StorageGeneration;
         _attachedDatabases.Add(database);
-
-        foreach (var tbl in storage.Schema.AllTables())
-            Schema.AddTableWithSchema(tbl, schemaName);
+        Schema.RegisterSchema(schemaName);
+        try
+        {
+            LoadAttachedSchema(database);
+        }
+        catch
+        {
+            Schema.UnregisterSchema(schemaName);
+            _attachedDatabases.Remove(database);
+            storage.Dispose();
+            throw;
+        }
         ClearQueryPlanCache();
     }
 
@@ -1326,7 +1339,7 @@ public sealed partial class SatsaviConnection : IDisposable
             throw new SatsaviException($"no such database: {schemaName}", ResultCode.Error);
         if (database.Btree.TxnState() != (int)TransactionStatePublic.None)
             throw new SatsaviException($"database {schemaName} is locked", ResultCode.Error);
-        Schema.RemoveSchemaPrefix(schemaName);
+        Schema.UnregisterSchema(database.Name);
         _attachedDatabases.Remove(database);
         ClearQueryPlanCache();
         database.Storage.Dispose();

@@ -4,7 +4,6 @@ using SatsaviDB.Infrastructure.Caching;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static bool IsLiteralOrParam(Expr e) => QueryPlanningHelpers.IsLiteralOrParam(e);
@@ -123,7 +122,7 @@ internal static partial class PhysicalSelectCompiler
         IndexJoinProbe? bestProbe = null;
         int bestMatchCount = 0;
 
-        foreach (var idx in schema.IndexesForTable(innerTable.Name))
+        foreach (var idx in schema.IndexesForTable(innerTable))
         {
             if (idx.Columns.Count == 0) continue;
             if (idx.WhereExpr != null) continue;

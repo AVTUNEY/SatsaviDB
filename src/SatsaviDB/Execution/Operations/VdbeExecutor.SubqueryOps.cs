@@ -26,7 +26,7 @@ internal sealed partial class VdbeExecutor
 
                 if (nCols2 > 0 && !string.IsNullOrEmpty(tableName))
                 {
-                    var trigTable = trigConn.Schema.FindTable(tableName, "main");
+                    var trigTable = trigConn.Schema.FindTableByKey(tableName);
                     if (trigTable != null)
                     {
                         trigConn.Schema.TriggerTableInfo = trigTable;
@@ -502,7 +502,6 @@ internal sealed partial class VdbeExecutor
                                     ArrayPool<byte>.Shared.Return(existRow);
                             }
 
-                            // Items in dedupedRows were moved out; clear without returning them again.
                             if (eph.EphRows is EphemeralRowList erlDedup) erlDedup.ClearNoReturn();
                             EphemeralRowListPool.Return(eph.EphRows!);
                             eph.EphRows = dedupedRows;

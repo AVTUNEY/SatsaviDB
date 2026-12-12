@@ -21,7 +21,7 @@ internal static partial class PhysicalPlanCompiler
             if (currentIndex != null && CoveringIndexAnalyzer.CanCoverProjection(select, table, currentIndex, projectedColumns))
                 return false;
 
-            foreach (var candidate in schema.IndexesForTable(table.Name))
+            foreach (var candidate in schema.IndexesForTable(table))
             {
                 if (accessPath.IndexName != null &&
                     string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))
@@ -62,7 +62,7 @@ internal static partial class PhysicalPlanCompiler
             if (currentIndex != null && CoveringIndexAnalyzer.CanCoverAggregate(select, table, currentIndex))
                 return false;
 
-            foreach (var candidate in schema.IndexesForTable(table.Name))
+            foreach (var candidate in schema.IndexesForTable(table))
             {
                 if (accessPath.IndexName != null &&
                     string.Equals(candidate.Name, accessPath.IndexName, StringComparison.OrdinalIgnoreCase))

@@ -66,6 +66,11 @@ public sealed partial class SatsaviConnection
             }
         }
 
+        if (_loadingSchema)
+            return ResultCode.OK;
+        rc = database.Storage.SynchronizeAttachedStorage();
+        if (rc != ResultCode.OK)
+            return rc;
         rc = btree.ReadSchemaCookie(out uint cookie);
         if (rc != ResultCode.OK)
             return rc;
@@ -74,6 +79,11 @@ public sealed partial class SatsaviConnection
             database.SchemaReloadRequired = true;
             return ResultCode.Schema;
         }
+        if (database.Storage.StorageGeneration != database.ObservedStorageGeneration)
+        {
+            database.ObservedStorageGeneration = database.Storage.StorageGeneration;
+            RebaseAttachedLogicalState(database);
+        }
         return ResultCode.OK;
     }
 
@@ -81,6 +91,8 @@ public sealed partial class SatsaviConnection
     {
         if (database.WriterLease != null || database.IsMemory)
             return;
+        if (database.Btree.TxnState() == (int)TransactionStatePublic.None)
+            database.Btree.ReleaseIdleReadSnapshot();
         database.WriterLease = database.Storage.AcquireAttachmentWriterLease();
     }
 

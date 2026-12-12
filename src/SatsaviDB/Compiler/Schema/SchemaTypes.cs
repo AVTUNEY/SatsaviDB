@@ -134,6 +134,7 @@ internal class TriggerInfo
 {
     public string Name = "";
     public string Schema = "main";
+    public string TableSchema = "main";
     public TriggerTiming Timing;
     public TriggerEvent Event;
     public string Table = "";

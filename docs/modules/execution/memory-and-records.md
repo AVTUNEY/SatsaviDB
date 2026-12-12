@@ -20,6 +20,8 @@ Type flags: `Null`, `Str`, `Int`, `Real`, `Blob`, `IntReal`. Ownership flags for
 Only `Dyn` grants write access. `Mem.PrepareOwnedBuffer` is the single path that hands out a writable span: it reuses `Z` only when `Dyn` is set and the buffer is large enough, otherwise it calls `Release` and rents a new `ArrayPool<byte>.Shared` buffer. `SetStringSpan`, `SetBlobSpan`, `PrepareTextWrite` (used by `SatsaviStatement.BindText`) and `PrepareBlobWrite` go through it.
 
 ## Invariants
+- Ephemeral de-duplication (`VdbeExecutor.SubqueryOps`) moves rows into a new list; the old list is
+  emptied with `EphemeralRowList.ClearNoReturn` so the moved buffers are not returned to the pool twice.
 - `Mem.Release` drops `Z` whatever the type flags are: it calls `XDel(Z)` only when `Dyn` is set, then nulls `Z`, `N` and `XDel` and clears `Dyn`/`Static`/`Ephem`. A Mem whose type was overwritten (for example to `Null`) can therefore never keep a buffer into the next value.
 - Every type change goes through a releasing setter: `SetNull`, `SetInt64`, `SetDouble`, `SetString`, `SetBlob`, `SetStringSpan`, `SetBlobSpan`, `PrepareBlobWrite`. `VdbeMem.SerialGet` (serial type 0), `Opcode.SoftNull`, `ApplyAffinity` (Real), `SetInSubqueryRegister` and the `Stringify` helpers use them; do not assign `Flags` to change the type of a Mem that may hold `Z`.
 - REAL to text (`VdbeMem.FormatDouble`, used by `Stringify`, `CAST`, `||` and the function layer) follows SQLite's `%!.15g`: 15 significant digits, `.0` added to integral values, exponent form `1.0e+15` / `1.5e-07`, `0.0` for both zeros, `Inf`/`-Inf`. `Opcode.Cast` leaves NULL unchanged.
