@@ -81,12 +81,7 @@ internal sealed partial class VdbeExecutor
         bool exists = false;
         if (cur?.RTreeTable != null)
         {
-            exists = cur.RTreeTable.Entries.ContainsKey(rowid);
-            if (exists)
-            {
-                cur.RTreeCurrentRowid = rowid;
-                cur.NullRow = false;
-            }
+            exists = SeekRTreeRow(cur, rowid);
         }
         else if (cur?.FtsTable != null)
         {
@@ -186,7 +181,11 @@ internal sealed partial class VdbeExecutor
         if (!TryRowidKey(in aMem[op.P3], out long rowid))
             return false;
         bool exists = false;
-        if (cur?.PBtCursor != null)
+        if (cur?.RTreeTable != null)
+        {
+            exists = SeekRTreeRow(cur, rowid);
+        }
+        else if (cur?.PBtCursor != null)
         {
             var rc = cur.PBtCursor.TableMoveto(rowid, 0, out int result);
             exists = rc == ResultCode.OK && result == 0;
@@ -196,6 +195,15 @@ internal sealed partial class VdbeExecutor
         }
 
         return exists;
+    }
+
+    private static bool SeekRTreeRow(VdbeCursor cursor, long rowid)
+    {
+        if (!cursor.RTreeTable!.Entries.ContainsKey(rowid))
+            return false;
+        cursor.RTreeCurrentRowid = rowid;
+        cursor.NullRow = false;
+        return true;
     }
 
     private bool ExecuteSeekRowid(in VdbeOp op, Mem[] aMem)

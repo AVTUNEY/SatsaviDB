@@ -31,6 +31,8 @@ internal sealed class PooledRowidList
         return true;
     }
 
+    internal void SortUnread() => Array.Sort(_items, _readIndex, _count - _readIndex);
+
     internal void Clear()
     {
         _count = 0;

@@ -584,12 +584,68 @@ internal static partial class DmlCompiler
         int writeTop = b.Vdbe.NOp;
         for (int i = 0; i <= columnCount; i++)
             b.AddOp3(Opcode.Column, pendingCursor, i, rowReg + i);
+        int rowDone = b.MakeLabel();
+        int rowidReg = rowReg + columnCount;
+        if (table.IsRTree && Array.IndexOf(setColumns, RowidAliasColumn(table)) >= 0)
+        {
+            int idReg = rowReg + RowidAliasColumn(table);
+            EmitRTreeRowMove(upd.OnConflict, table, tableCursor, idReg, rowidReg, rowDone, b);
+            rowidReg = idReg;
+        }
         b.AddOp3(Opcode.MakeRecord, rowReg, columnCount, recordReg);
-        b.AddOp3(Opcode.Insert, tableCursor, recordReg, rowReg + columnCount);
+        b.AddOp3(Opcode.Insert, tableCursor, recordReg, rowidReg);
+        b.ResolveLabel(rowDone);
         b.AddOp2(Opcode.Next, pendingCursor, writeTop);
         b.ResolveLabel(writeEnd);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
+    }
+
+    private static void EmitRTreeRowMove(
+        ConflictClause mode, TableInfo table, int cursor, int newRowidReg, int oldRowidReg, int rowDone, VdbeBuilder b)
+    {
+        int assignRowid = b.MakeLabel();
+        int mismatch = b.MakeLabel();
+        int unchanged = b.MakeLabel();
+        int available = b.MakeLabel();
+        b.AddOp2(Opcode.IsNull, newRowidReg, assignRowid);
+        b.AddOp2(Opcode.MustBeInt, newRowidReg, mismatch);
+        b.AddOp3(Opcode.Eq, newRowidReg, unchanged, oldRowidReg);
+        b.AddOp3(Opcode.NotFound, cursor, available, newRowidReg);
+        if (mode == ConflictClause.Ignore)
+        {
+            b.AddOp2(Opcode.Goto, 0, rowDone);
+        }
+        else if (mode == ConflictClause.Replace)
+        {
+            b.AddOp2(Opcode.Delete, cursor, 0);
+        }
+        else
+        {
+            int action = mode switch
+            {
+                ConflictClause.Fail => ConstraintAction.Fail,
+                ConflictClause.Rollback => ConstraintAction.Rollback,
+                _ => ConstraintAction.Abort,
+            };
+            b.AddOp4Str(Opcode.Halt, RowidConflictCode(table), action, 0,
+                $"UNIQUE constraint failed: {table.Name}.{table.Columns[RowidAliasColumn(table)].Name}");
+        }
+
+        b.ResolveLabel(available);
+        b.AddOp3(Opcode.NotExists, cursor, unchanged, oldRowidReg);
+        b.AddOp2(Opcode.Delete, cursor, 0);
+        b.AddOp2(Opcode.Goto, 0, unchanged);
+
+        b.ResolveLabel(assignRowid);
+        b.AddOp3(Opcode.NotExists, cursor, rowDone, oldRowidReg);
+        b.AddOp2(Opcode.Delete, cursor, 0);
+        b.AddOp3(Opcode.NewRowid, cursor, newRowidReg, 0);
+        b.AddOp2(Opcode.Goto, 0, unchanged);
+
+        b.ResolveLabel(mismatch);
+        b.AddOp4Str(Opcode.Halt, (int)ResultCode.Mismatch, 0, 0, "datatype mismatch");
+        b.ResolveLabel(unchanged);
     }
 
     private static void EmitRowidFastUpdateBody(UpdateStmt upd, VdbeBuilder b, CompileContext ctx, TableInfo table,

@@ -71,7 +71,8 @@ internal sealed partial class VdbeExecutor
                 }
                 else
                 {
-                    cur.RTreeScanEnum ??= cur.RTreeTable.Entries.Keys.GetEnumerator();
+                    cur.RTreeScanEnum?.Dispose();
+                    cur.RTreeScanEnum = cur.RTreeTable.EnumerateRowids();
                     if (!cur.RTreeScanEnum.MoveNext())
                     {
                         cur.NullRow = true;

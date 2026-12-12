@@ -196,6 +196,13 @@ internal static partial class DmlCompiler
     private static bool IsIntegerPrimaryKey(ColumnInfo col)
         => PhysicalSelectCompiler.IsIntegerPrimaryKey(col);
 
+    private static int RowidConflictCode(TableInfo table)
+    {
+        if (table.IsRTree)
+            return (int)ResultCode.Constraint;
+        return RowidAliasColumn(table) >= 0 ? ExtendedResultCode.ConstraintPrimaryKey : ExtendedResultCode.ConstraintRowId;
+    }
+
     private static int RowidAliasColumn(TableInfo table)
         => SchemaObjectFactory.RowidAliasColumn(table);
 }

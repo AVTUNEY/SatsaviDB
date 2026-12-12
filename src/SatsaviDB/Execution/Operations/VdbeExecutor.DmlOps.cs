@@ -44,14 +44,7 @@ internal sealed partial class VdbeExecutor
 
             if (cur.RTreeTable != null)
             {
-                var vals = DecodeRecordDoubles(recDataBuf.AsSpan(0, recDataLen));
-                if (vals.Length > 0)
-                {
-                    var coords = vals.Length > 1 ? vals[1..] : vals;
-                    cur.RTreeTable.Entries[rowid] = coords;
-                    if (rowid > cur.RTreeTable.MaxRowid) cur.RTreeTable.MaxRowid = rowid;
-                }
-
+                cur.RTreeTable.StoreRecord(rowid, DecodeRecordDoubles(recDataBuf.AsSpan(0, recDataLen)));
                 NoteRowInserted(in op, rowid);
 
                 break;
@@ -170,7 +163,7 @@ internal sealed partial class VdbeExecutor
 
             if (cur?.RTreeTable != null)
             {
-                cur.RTreeTable.Entries.Remove(cur.RTreeCurrentRowid);
+                cur.RTreeTable.Remove(cur.RTreeCurrentRowid);
                 NoteRowDeleted(in op);
 
                 break;

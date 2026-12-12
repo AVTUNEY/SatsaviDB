@@ -273,7 +273,8 @@ internal sealed partial class VdbeExecutor
         }
         else if (cursor?.RTreeTable != null)
         {
-            rowid = cursor.RTreeTable.Entries.Count > 0 ? cursor.RTreeTable.MaxRowid + 1 : 1;
+            if (!cursor.RTreeTable.TryGetUnusedRowid(out rowid))
+                return FailNewRowidDatabaseFull();
         }
         else if (cursor?.PBtCursor != null)
         {
@@ -292,12 +293,7 @@ internal sealed partial class VdbeExecutor
                 if (hasRows && cursor.PBtCursor.IntegerKey() == long.MaxValue)
                 {
                     if (!TryChooseUnusedRowid(cursor.PBtCursor, out rowid))
-                    {
-                        _v.Rc = (int)ResultCode.Full;
-                        _v.ZErrMsg = "database or disk is full";
-                        _v.EVdbeState = VdbeState.Halt;
-                        return false;
-                    }
+                        return FailNewRowidDatabaseFull();
                 }
                 else
                 {
@@ -317,6 +313,14 @@ internal sealed partial class VdbeExecutor
 
         registers[op.P2].SetInt64(rowid);
         return true;
+    }
+
+    private bool FailNewRowidDatabaseFull()
+    {
+        _v.Rc = (int)ResultCode.Full;
+        _v.ZErrMsg = "database or disk is full";
+        _v.EVdbeState = VdbeState.Halt;
+        return false;
     }
 
     private static bool TryChooseUnusedRowid(BtCursor cursor, out long rowid)

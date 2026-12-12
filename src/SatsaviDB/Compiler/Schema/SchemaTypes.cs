@@ -105,11 +105,90 @@ internal enum RowidAliasRule
 
 internal class RTreeIndex
 {
+    private const int RandomRowidAttempts = 100;
+    private bool _entriesAscend = true;
+    private bool _hasRemovedEntries;
+    private bool _largestRowidKnown;
+    private long _largestRowid;
+
     public string IdColumn = "id";
     public List<string> CoordColumns = new();
-    public Dictionary<long, double[]> Entries = new();
+    public Dictionary<long, double[]> Entries { get; private set; } = new();
     public int NumDimensions => CoordColumns.Count / 2;
-    public long MaxRowid;
+
+    public void StoreRecord(long rowid, double[] fields)
+    {
+        if (fields.Length == 0)
+            return;
+        if (Entries.Count == 0 && _hasRemovedEntries)
+            ForgetRemovedEntries();
+        if (_entriesAscend && !Entries.ContainsKey(rowid))
+            _entriesAscend = !_hasRemovedEntries && (Entries.Count == 0 || rowid > LargestRowid());
+        Entries[rowid] = fields.Length > 1 ? fields[1..] : fields;
+        if (_largestRowidKnown && rowid > _largestRowid)
+            _largestRowid = rowid;
+    }
+
+    public void Remove(long rowid)
+    {
+        if (!Entries.Remove(rowid))
+            return;
+        _hasRemovedEntries = true;
+        if (rowid == _largestRowid)
+            _largestRowidKnown = false;
+    }
+
+    public IEnumerator<long> EnumerateRowids()
+    {
+        if (_entriesAscend)
+            return Entries.Keys.GetEnumerator();
+        var rowids = new long[Entries.Count];
+        Entries.Keys.CopyTo(rowids, 0);
+        Array.Sort(rowids);
+        return ((IEnumerable<long>)rowids).GetEnumerator();
+    }
+
+    public bool TryGetUnusedRowid(out long rowid)
+    {
+        rowid = 1;
+        if (Entries.Count == 0)
+            return true;
+        long largest = LargestRowid();
+        if (largest < long.MaxValue)
+        {
+            rowid = largest + 1;
+            return true;
+        }
+
+        for (int attempt = 0; attempt < RandomRowidAttempts; attempt++)
+        {
+            rowid = (Random.Shared.NextInt64() & (long.MaxValue >> 1)) + 1;
+            if (!Entries.ContainsKey(rowid))
+                return true;
+        }
+
+        return false;
+    }
+
+    private void ForgetRemovedEntries()
+    {
+        Entries = new Dictionary<long, double[]>();
+        _hasRemovedEntries = false;
+        _entriesAscend = true;
+        _largestRowidKnown = false;
+    }
+
+    private long LargestRowid()
+    {
+        if (_largestRowidKnown)
+            return _largestRowid;
+        long largest = long.MinValue;
+        foreach (long rowid in Entries.Keys)
+            largest = Math.Max(largest, rowid);
+        _largestRowid = largest;
+        _largestRowidKnown = true;
+        return largest;
+    }
 
     public List<long> QueryRange(double[] mins, double[] maxs)
     {
