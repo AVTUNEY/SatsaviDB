@@ -43,15 +43,42 @@ internal sealed partial class VdbeExecutor
     {
         for (int i = 0; i < op.P3; i++)
         {
-            Copy(registers[op.P1 + i], ref registers[op.P2 + i]);
-            registers[op.P1 + i].SetNull();
+            ref Mem source = ref registers[op.P1 + i];
+            ref Mem target = ref registers[op.P2 + i];
+            if (Unsafe.AreSame(ref source, ref target))
+                continue;
+            target.Release();
+            target = source;
+            source = new Mem();
         }
     }
 
     private static void ExecuteCopy(in VdbeOp op, Mem[] registers)
     {
         for (int i = 0; i <= op.P3; i++)
-            Copy(registers[op.P1 + i], ref registers[op.P2 + i]);
+            CopyOwned(in registers[op.P1 + i], ref registers[op.P2 + i]);
+    }
+
+    private static void CopyOwned(in Mem source, ref Mem target)
+    {
+        if ((source.Flags & (MemFlags.Str | MemFlags.Blob)) == 0 || (source.Flags & MemFlags.Static) != 0 ||
+            source.Z == null || Unsafe.AreSame(ref Unsafe.AsRef(in source), ref target))
+        {
+            Copy(in source, ref target);
+            return;
+        }
+
+        ReadOnlySpan<byte> bytes = source.Z.AsSpan(0, source.N);
+        Span<byte> owned = (source.Flags & MemFlags.Str) != 0
+            ? target.PrepareTextWrite(bytes.Length)
+            : target.PrepareBlobWrite(bytes.Length);
+        bytes.CopyTo(owned);
+        target.I = source.I;
+        target.R = source.R;
+        target.NZero = source.NZero;
+        target.Enc = source.Enc;
+        target.ESubtype = source.ESubtype;
+        target.Flags = (source.Flags & ~(MemFlags.Ephem | MemFlags.Static)) | MemFlags.Dyn;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
