@@ -99,7 +99,7 @@ internal class HashJoinTable
         return _buckets.TryGetValue(hashKey, out var bucket) ? new BucketView(this, bucket) : null;
     }
 
-    public long ProbeFirst(ulong hashKey)
+    public bool TryProbeFirst(ulong hashKey, out long rowid)
     {
         _currentHashKey = hashKey;
         if (!_buckets.TryGetValue(hashKey, out var bucket) || bucket.Count == 0)
@@ -107,7 +107,8 @@ internal class HashJoinTable
             _currentMatchBucket = null;
             _currentMatchNode = -1;
             _currentMatchOrdinal = -1;
-            return 0;
+            rowid = 0;
+            return false;
         }
 
         _currentMatchBucket = bucket;
@@ -117,17 +118,19 @@ internal class HashJoinTable
         if (_isOuterJoin)
             _matchedRows!.Add((hashKey, 0));
 
-        return _rows[_currentMatchNode].RowId;
+        rowid = _rows[_currentMatchNode].RowId;
+        return true;
     }
 
-    public long ProbeNext()
+    public bool TryProbeNext(out long rowid)
     {
+        rowid = 0;
         if (_currentMatchBucket == null || _currentMatchNode < 0)
-            return 0;
+            return false;
 
         int nextNode = _next[_currentMatchNode];
         if (nextNode < 0)
-            return 0;
+            return false;
 
         _currentMatchNode = nextNode;
         _currentMatchOrdinal++;
@@ -135,7 +138,8 @@ internal class HashJoinTable
         if (_isOuterJoin)
             _matchedRows!.Add((_currentHashKey, _currentMatchOrdinal));
 
-        return _rows[_currentMatchNode].RowId;
+        rowid = _rows[_currentMatchNode].RowId;
+        return true;
     }
 
     public void MarkMatched(ulong hashKey, int index)

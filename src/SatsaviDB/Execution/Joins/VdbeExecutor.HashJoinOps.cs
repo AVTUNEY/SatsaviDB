@@ -19,23 +19,26 @@ internal sealed partial class VdbeExecutor
 
     private void ExecuteProbeHashTable(in VdbeOp op, Mem[] registers)
     {
-        if (_frame.HashTables.TryGetValue(op.P1, out var hashTable))
-        {
-            ulong hash = HashJoinTable.HashMem(registers[op.P2]);
-            registers[op.P3].SetInt64(hashTable.ProbeFirst(hash));
-        }
-        else
-        {
-            registers[op.P3].SetInt64(0);
-        }
+        long rowid = 0;
+        bool found = _frame.HashTables.TryGetValue(op.P1, out var hashTable) &&
+                     hashTable.TryProbeFirst(HashJoinTable.HashMem(registers[op.P2]), out rowid);
+        SetHashMatch(ref registers[op.P3], found, rowid);
     }
 
     private void ExecuteNextHashMatch(in VdbeOp op, Mem[] registers)
     {
-        long rowid = _frame.HashTables.TryGetValue(op.P1, out var hashTable)
-            ? hashTable.ProbeNext()
-            : 0;
-        registers[op.P2].SetInt64(rowid);
+        long rowid = 0;
+        bool found = _frame.HashTables.TryGetValue(op.P1, out var hashTable) &&
+                     hashTable.TryProbeNext(out rowid);
+        SetHashMatch(ref registers[op.P2], found, rowid);
+    }
+
+    private static void SetHashMatch(ref Mem target, bool found, long rowid)
+    {
+        if (found)
+            target.SetInt64(rowid);
+        else
+            target.SetNull();
     }
 
     private void ExecuteAddRowToHashTable(in VdbeOp op, Mem[] registers)

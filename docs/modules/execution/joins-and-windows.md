@@ -10,8 +10,8 @@
 |---|---|---|
 | `BuildHashTable` | `ExecuteBuildHashTable` | `P4.P` is a `HashJoinSpec`; if `ExecutionFrame.HashTables` has no table with `HashTableId`, rent one from the static pool sized by `EstimatedRows` and attach the memory budget |
 | `AddRowToHashTable` | `ExecuteAddRowToHashTable` | Hash register `P3` (`HashJoinTable.HashMem`), store `RowData { Cursor = P2, RowId }` where rowid is the B-tree key, `EphReadIdx + 1`, FTS or R-tree rowid |
-| `ProbeHashTable` | `ExecuteProbeHashTable` | Write the first matching rowid for hash of register `P2` into `P3`, or 0 |
-| `NextHashMatch` | `ExecuteNextHashMatch` | Write the next rowid in the bucket into `P2`, or 0 |
+| `ProbeHashTable` | `ExecuteProbeHashTable` | Write the first matching rowid for hash of register `P2` into `P3`, or NULL when there is none |
+| `NextHashMatch` | `ExecuteNextHashMatch` | Write the next rowid in the bucket into `P2`, or NULL |
 
 - Buckets are keyed by the 64-bit hash only (`Dictionary<ulong, BucketState>` plus `_next` chain). The table stores rowids, not key values; the program must re-seek the inner row and re-check the join predicate. Unverified: that every emitted program re-checks the key after `ProbeHashTable`.
 - Rows (`RowData[]`) and chains (`int[]`) come from `ArrayPool<T>.Shared`; `RowData.Values` (unused by the ops above, `Values = null`) would come from `ArrayPool<object?>.Shared`.
@@ -52,7 +52,7 @@ When the operator returns `Done`, `ExecuteLoop` jumps to `P3` (or the next op). 
 - New fused window op: keep its state on a cursor's `PVCur` (disposable if it holds resources, since `ResetTransientState` disposes `IDisposable` `PVCur`), and return `StepResult.Row` with `_v.Pc` set to the op to resume.
 
 ## Known issues and risks
-1. Rowid 0 is indistinguishable from "no match": `ProbeFirst` / `ProbeNext` return 0 when there is no (further) match, and `ExecuteProbeHashTable` stores that value directly. Unverified: whether generated code treats 0 as end-of-matches (if so, inner rows with rowid 0 never join).
+1. Fixed: rowid 0 was the "no match" value, so a row with rowid 0 ended the probe and hid later matches. No match is now NULL (`TryProbeFirst` / `TryProbeNext`, `Sql/HashJoinRowidDifferentialTests.cs`).
 2. `ExecuteBuildHashTable` skips building when a table with the same id already exists. Hash tables are released whenever an execution starts or is reset, so a re-executed statement never sees the previous run's rows.
 3. `MovingSumRowsRuntimeState.Sum` uses unchecked `long` addition; SQLite's `sum()` raises "integer overflow" instead.
 4. Outer hash joins: `GetUnmatchedOuterRow` is declared but unimplemented; it is marked Unsupported so it fails validation instead of reaching the `default` "Unimplemented opcode" branch at run time.
