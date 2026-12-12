@@ -623,7 +623,8 @@ internal static partial class PhysicalSelectCompiler
             InnerTableInfo = execution.InnerTableInfo,
             TvfJoinInfo = execution.TvfJoinInfo,
             RowidProbeExistsOnly = i => InnerCursorUnusedAfterPlanning(scan.LateWhere, sel.GroupBy, sel.Having, sel.OrderBy,
-                execution.ResultExprs, execution.AggInfoList, execution.NonAggInfoList, cursorMap[i].cursor, ctx),
+                execution.ResultExprs, execution.AggInfoList, execution.NonAggInfoList, cursorMap[i].cursor, ctx) &&
+                !LaterJoinsReadCursor(sel.From, execution.JoinOnConds, i, cursorMap[i].cursor, ctx),
         };
 
         frame = null;

@@ -132,7 +132,8 @@ internal static partial class PhysicalSelectCompiler
                 continue;
 
             if (InnerCursorRefsRequireOnlyRowid(sel, resultExprs, aggInfoList, nonAggInfoList,
-                    cursorMap[i].cursor, ctx))
+                    cursorMap[i].cursor, ctx) &&
+                !LaterJoinsReadCursor(sel.From, state.JoinOnConds, i, cursorMap[i].cursor, ctx))
                 state.IndexProbeRowidOnly[i] = true;
         }
 

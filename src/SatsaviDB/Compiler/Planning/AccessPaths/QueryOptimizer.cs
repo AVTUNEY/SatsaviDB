@@ -567,7 +567,9 @@ internal static class QueryOptimizer
                 continue;
             if (expandStar && (select.From.Count != 1 || outputMap.Count != from.SubSelect.Columns.Count))
                 continue;
-            if (!DerivedTableMerge.KeepsNames(outputMap) && DerivedTableMerge.ReadsFromSubqueries(select))
+            string? mergedAlias = from.SubSelect.From[0].Alias;
+            bool losesAlias = allowUnqualified && !string.IsNullOrEmpty(mergedAlias) && !SqlIdentifier.Equals(mergedAlias, from.Alias);
+            if ((losesAlias || !DerivedTableMerge.KeepsNames(outputMap)) && DerivedTableMerge.ReadsFromSubqueries(select))
                 continue;
 
             Expr? derivedWhere = from.SubSelect.Where == null ? null : CloneExpr(from.SubSelect.Where);

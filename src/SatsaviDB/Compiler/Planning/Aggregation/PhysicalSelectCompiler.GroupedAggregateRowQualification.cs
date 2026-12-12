@@ -36,7 +36,8 @@ internal static partial class PhysicalSelectCompiler
             CoveredCacheExpressions = i => IndexProbeCacheExpressions(resultExprs, sel.OrderBy, lateWhere,
                 qualification.IndexProbe[i]!.Value.Residual, sel.Having, qualification.JoinOnConds, i, sel.GroupBy),
             RowidProbeExistsOnly = i => InnerCursorUnusedAfterPlanning(lateWhere, sel.GroupBy, sel.Having, sel.OrderBy,
-                resultExprs, qualification.AggInfoList, qualification.NonAggInfoList, cursorMap[i].cursor, ctx),
+                resultExprs, qualification.AggInfoList, qualification.NonAggInfoList, cursorMap[i].cursor, ctx) &&
+                !LaterJoinsReadCursor(sel.From, qualification.JoinOnConds, i, cursorMap[i].cursor, ctx),
         };
         qualification.LoopInputs = inputs;
         if (cursorMap.Count > 0)

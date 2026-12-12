@@ -40,6 +40,20 @@ internal static partial class PhysicalSelectCompiler
         return true;
     }
 
+    private static bool LaterJoinsReadCursor(
+        List<FromItem> from, Expr?[] joinConditions, int position, int cursor, CompileContext ctx)
+    {
+        for (int i = position + 1; i < from.Count; i++)
+        {
+            if (ExprRefsCursor(from[i].JoinOn, cursor, ctx) ||
+                (i < joinConditions.Length && ExprRefsCursor(joinConditions[i], cursor, ctx)) ||
+                from[i].FuncArgs?.Exists(argument => ExprRefsCursor(argument, cursor, ctx)) == true)
+                return true;
+        }
+
+        return false;
+    }
+
     private static bool InnerCursorUnusedAfterPlanning(
         Expr? where,
         List<Expr>? groupBy,

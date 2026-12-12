@@ -79,6 +79,9 @@ public sealed class RandomQueryRegressionTests
     [InlineData("SELECT c FROM t UNION SELECT id FROM t")]
     [InlineData("SELECT a FROM t UNION SELECT id - 1 FROM t WHERE id < 3")]
     [InlineData("SELECT count(*) FILTER (WHERE y.id <> z.b) FROM t x JOIN t y ON y.id = x.id JOIN t z ON z.n = y.n")]
+    [InlineData("SELECT u.s, count(u.k) FROM d JOIN t ON t.a = d.id JOIN u ON u.k = t.b GROUP BY u.s")]
+    [InlineData("SELECT count(*), sum(u.w) FROM d JOIN t ON t.id = d.id JOIN u ON u.k = t.b")]
+    [InlineData("SELECT x.a FROM (SELECT y.a AS a FROM t y WHERE y.b >= 1) x WHERE EXISTS (SELECT 1 FROM u WHERE u.k = x.a)")]
     public void GroupingFiltersAndRewrites(string query) => AssertSameRowsInTime(query);
 
     [Fact]
