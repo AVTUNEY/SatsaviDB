@@ -216,6 +216,33 @@ internal static class DirectoryMetadataSync
     private static extern int Close(int descriptor);
 }
 
+internal static class CanonicalFilePath
+{
+    internal static string Resolve(string path)
+    {
+        string full = Path.GetFullPath(path);
+        if (OperatingSystem.IsWindows())
+            return full;
+        IntPtr resolved = RealPath(full, IntPtr.Zero);
+        if (resolved == IntPtr.Zero)
+            return full;
+        try
+        {
+            return Marshal.PtrToStringUTF8(resolved) ?? full;
+        }
+        finally
+        {
+            Free(resolved);
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "realpath", SetLastError = true)]
+    private static extern IntPtr RealPath([MarshalAs(UnmanagedType.LPUTF8Str)] string path, IntPtr resolved);
+
+    [DllImport("libc", EntryPoint = "free")]
+    private static extern void Free(IntPtr pointer);
+}
+
 internal static class VfsErrorState
 {
     [ThreadStatic]

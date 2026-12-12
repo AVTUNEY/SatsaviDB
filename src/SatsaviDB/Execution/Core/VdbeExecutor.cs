@@ -1360,10 +1360,8 @@ internal sealed partial class VdbeExecutor
 
                 case Opcode.AttachDb:
                     {
-                        string raw = op.P4.Z ?? "";
-                        int sep = raw.IndexOf("|||", StringComparison.Ordinal);
-                        string filename = sep >= 0 ? raw[..sep] : raw;
-                        string schemaName = sep >= 0 ? raw[(sep + 3)..] : "aux";
+                        string filename = MemToInvariantString(aMem[op.P2]);
+                        string schemaName = op.P4.Z ?? "aux";
                         if (_v.Db is SatsaviDB.SatsaviConnection conn2)
                             conn2.AttachDatabase(filename, schemaName);
                         break;

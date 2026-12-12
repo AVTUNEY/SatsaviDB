@@ -86,8 +86,17 @@ triggers are fixed to their own schema ([../compiler/schema.md](../compiler/sche
 
 ## DETACH and ATTACH
 
-`DetachDatabase` fails with "no such database: X" or "database X is locked" (the database has a read
-or write transaction, as SQLite). `AttachDatabase` and `DetachDatabase` clear the plan cache
+`ATTACH expr AS name` evaluates the file name expression at run time (`CompileAttach` compiles it into a
+register; a bare identifier is taken as text, as SQLite). `:memory:` and `''` open a private in-memory
+database (`SatsaviConnection(":memory:")`, its own `MemStore`; SQLite uses a temporary file for `''`,
+which behaves the same). Other names are resolved with `Path.GetFullPath`, recorded in
+`DatabaseSchema.RegisterSchema(name, file)` and shown by `PRAGMA database_list` (`seq` 0 main, 1 temp
+when it exists, then 2, 3, ... in attach order, renumbered after DETACH; `file` empty for memory
+databases; main's file is `DatabaseSchema.MainFile`). Paths are canonical, symbolic links resolved like
+SQLite (`CanonicalFilePath.Resolve`: `realpath` on Unix, `Path.GetFullPath` on Windows).
+`DetachDatabase` fails with "cannot detach database main", "no such database: X" or "database X is
+locked" (the database has a read or write transaction, as SQLite). ATTACH and DETACH inside a
+transaction are allowed, as in SQLite. `AttachDatabase` and `DetachDatabase` clear the plan cache
 (`ClearQueryPlanCache`), so a prepared command recompiles. Errors: "database X is already in use",
 "too many attached databases - max N" (`ResultCode.TooBig`; SQLite reports `SQLITE_ERROR`).
 

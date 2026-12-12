@@ -74,7 +74,7 @@ internal static class SqlStatementCompiler
                 TriggerCompiler.Compile(dt2, b, schema);
                 break;
             case AttachStmt att:
-                CompileAttach(att, b);
+                CompileAttach(att, b, schema);
                 break;
             case DetachStmt det:
                 b.AddOp4Str(Opcode.DetachDb, 0, 0, 0, det.SchemaName ?? "");
@@ -122,13 +122,15 @@ internal static class SqlStatementCompiler
         vdbe.AVar = variables;
     }
 
-    private static void CompileAttach(AttachStmt att, VdbeBuilder b)
+    private static void CompileAttach(AttachStmt att, VdbeBuilder b, DatabaseSchema schema)
     {
-        string filename = att.FileName is Expr fnExpr && fnExpr.Kind == ExprKind.Lit_String
-            ? fnExpr.StrVal ?? ""
-            : "";
-        string schemaName = att.SchemaName ?? "aux";
-        b.AddOp4Str(Opcode.AttachDb, 0, 0, 0, $"{filename}|||{schemaName}");
+        Expr filename = att.FileName is { Kind: ExprKind.Column, TableName: null, Name: { } identifier }
+            ? new Expr { Kind = ExprKind.Lit_String, StrVal = identifier }
+            : att.FileName;
+        var context = new CompileContext { Builder = b, Schema = schema };
+        int filenameRegister = context.AllocTemp();
+        ExprCompiler.Compile(filename, filenameRegister, context);
+        b.AddOp4Str(Opcode.AttachDb, 0, filenameRegister, 0, att.SchemaName ?? "aux");
         b.AddOp0(Opcode.Halt);
     }
 }

@@ -126,10 +126,20 @@ internal static class PragmaCompiler
                     b.SetColName(1, 0, "name");
                     b.SetColName(2, 0, "file");
                     int r = b.AllocReg(3);
-                    b.AddOp2(Opcode.Integer, 0, r);
-                    b.AddOp4Str(Opcode.String8, 0, r + 1, 0, "main");
-                    b.AddOp4Str(Opcode.String8, 0, r + 2, 0, "");
-                    b.AddOp2(Opcode.ResultRow, r, 3);
+                    EmitDatabaseListRow(b, r, 0, "main", schema.MainFile);
+                    int sequence = 2;
+                    for (int i = 0; i < schema.AttachedSchemaNames.Count; i++)
+                    {
+                        string attachedName = schema.AttachedSchemaNames[i];
+                        if (DdlCompiler.IsTempSchema(attachedName))
+                            EmitDatabaseListRow(b, r, 1, attachedName, schema.AttachedSchemaFiles[i]);
+                    }
+                    for (int i = 0; i < schema.AttachedSchemaNames.Count; i++)
+                    {
+                        string attachedName = schema.AttachedSchemaNames[i];
+                        if (!DdlCompiler.IsTempSchema(attachedName))
+                            EmitDatabaseListRow(b, r, sequence++, attachedName, schema.AttachedSchemaFiles[i]);
+                    }
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
@@ -897,5 +907,13 @@ internal static class PragmaCompiler
         return text.Equals("on", StringComparison.OrdinalIgnoreCase) ||
                text.Equals("true", StringComparison.OrdinalIgnoreCase) ||
                text.Equals("yes", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void EmitDatabaseListRow(VdbeBuilder b, int register, int sequence, string name, string file)
+    {
+        b.AddOp2(Opcode.Integer, sequence, register);
+        b.AddOp4Str(Opcode.String8, 0, register + 1, 0, name);
+        b.AddOp4Str(Opcode.String8, 0, register + 2, 0, file);
+        b.AddOp2(Opcode.ResultRow, register, 3);
     }
 }

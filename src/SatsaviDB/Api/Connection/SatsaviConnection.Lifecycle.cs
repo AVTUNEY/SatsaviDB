@@ -51,6 +51,7 @@ public sealed partial class SatsaviConnection
         try
         {
             OpenStorage(dataSource);
+            Schema.MainFile = dataSource == ":memory:" ? "" : CanonicalFilePath.Resolve(dataSource);
 
             _btree?.SetCacheSize(_pageCacheSizePages);
             _open = true;

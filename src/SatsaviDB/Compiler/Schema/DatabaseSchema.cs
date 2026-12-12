@@ -31,19 +31,32 @@ internal class DatabaseSchema
     public static string KeyOf(TableInfo table) => QualifiedKey(table.Schema, table.Name);
 
     private readonly List<string> _attachedSchemaNames = new();
+    private readonly List<string> _attachedSchemaFiles = new();
 
     public IReadOnlyList<string> AttachedSchemaNames => _attachedSchemaNames;
 
-    internal void RegisterSchema(string schemaName)
+    public IReadOnlyList<string> AttachedSchemaFiles => _attachedSchemaFiles;
+
+    public string MainFile { get; internal set; } = "";
+
+    internal void RegisterSchema(string schemaName, string file = "")
     {
-        if (!HasSchema(schemaName))
-            _attachedSchemaNames.Add(schemaName);
+        if (HasSchema(schemaName))
+            return;
+        _attachedSchemaNames.Add(schemaName);
+        _attachedSchemaFiles.Add(file);
     }
 
     internal void UnregisterSchema(string schemaName)
     {
         RemoveSchema(schemaName);
-        _attachedSchemaNames.RemoveAll(name => string.Equals(name, schemaName, StringComparison.OrdinalIgnoreCase));
+        for (int i = _attachedSchemaNames.Count - 1; i >= 0; i--)
+        {
+            if (!string.Equals(_attachedSchemaNames[i], schemaName, StringComparison.OrdinalIgnoreCase))
+                continue;
+            _attachedSchemaNames.RemoveAt(i);
+            _attachedSchemaFiles.RemoveAt(i);
+        }
     }
 
     public bool HasSchema(string? schemaName)

@@ -1307,18 +1307,19 @@ public sealed partial class SatsaviConnection : IDisposable
             throw new SatsaviException(
                 $"too many attached databases - max {ResourceLimits.MaxAttached}", ResultCode.TooBig);
 
-        var storage = new SatsaviConnection(
-            string.IsNullOrEmpty(filename) || filename == ":memory:"
-                ? ""
-                : $"Data Source={filename}")
+        bool memory = string.IsNullOrEmpty(filename) || filename == ":memory:";
+        string file = memory ? "" : Path.GetFullPath(filename);
+        var storage = new SatsaviConnection(memory ? ":memory:" : $"Data Source={file}")
         {
             BusyTimeout = _busyTimeout,
             StorageOnly = true,
         };
         storage.Open();
-        var database = new AttachedDatabase(schemaName, filename, storage);
+        if (!memory)
+            file = CanonicalFilePath.Resolve(file);
+        var database = new AttachedDatabase(schemaName, file, storage);
         _attachedDatabases.Add(database);
-        Schema.RegisterSchema(schemaName);
+        Schema.RegisterSchema(schemaName, file);
         try
         {
             LoadAttachedSchema(database);
@@ -1335,6 +1336,8 @@ public sealed partial class SatsaviConnection : IDisposable
 
     internal void DetachDatabase(string schemaName)
     {
+        if (DatabaseSchema.IsMainSchema(schemaName))
+            throw new SatsaviException($"cannot detach database {schemaName}", ResultCode.Error);
         AttachedDatabase database = FindAttachedDatabase(schemaName) ??
             throw new SatsaviException($"no such database: {schemaName}", ResultCode.Error);
         if (database.Btree.TxnState() != (int)TransactionStatePublic.None)
