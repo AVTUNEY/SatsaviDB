@@ -211,7 +211,10 @@ internal sealed partial class Parser
         if (pk.Type == TokenType.Plus)
         {
             _tok.Next();
-            return ParseUnary();
+            var operand = ParseUnary();
+            if (operand.Kind is ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String or ExprKind.Lit_Blob or ExprKind.Lit_Null)
+                return operand;
+            return new Expr { Kind = ExprKind.Unary, Name = "+", Args = new List<Expr> { operand } };
         }
         if (pk.Type == TokenType.Tilde)
         {
@@ -408,9 +411,9 @@ internal sealed partial class Parser
                 string colName = ExpectName();
                 if (_tok.TryConsume(TokenType.Dot))
                 {
-
                     string actualCol = ExpectName();
-                    return new Expr { Kind = ExprKind.Column, TableName = colName, Name = actualCol };
+                    _sawSchemaQualifiedColumn = true;
+                    return new Expr { Kind = ExprKind.Column, SchemaName = name, TableName = colName, Name = actualCol };
                 }
                 return new Expr { Kind = ExprKind.Column, TableName = name, Name = colName };
             }

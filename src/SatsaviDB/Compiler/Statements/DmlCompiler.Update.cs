@@ -23,7 +23,7 @@ internal static partial class DmlCompiler
 
         if (table?.IsView == true && !string.IsNullOrEmpty(table.ViewSql))
         {
-            if (schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf,
+            if (schema.TriggersForTable(table, TriggerEvent.Update, TriggerTiming.InsteadOf,
                 updatedColNames).Any())
             {
                 var ctx2 = new CompileContext { Builder = b, Schema = schema };
@@ -56,14 +56,14 @@ internal static partial class DmlCompiler
                     ExprCompiler.Compile(upd.Where, condReg, ctx2);
                     int skipLbl = b.MakeLabel();
                     b.AddOp2(Opcode.IfNot, condReg, skipLbl);
-                    TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
+                    TriggerCompiler.EmitTriggers(table!, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
                         newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
                         updatedCols: updatedColNames);
                     b.ResolveLabel(skipLbl);
                 }
                 else
                 {
-                    TriggerCompiler.EmitTriggers(upd.Table, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
+                    TriggerCompiler.EmitTriggers(table!, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b,
                         newRowBase: newReg, nCols: nCols2, oldRowBase: oldReg,
                         updatedCols: updatedColNames);
                 }
@@ -96,7 +96,7 @@ internal static partial class DmlCompiler
         var ctx = new CompileContext { Builder = b, Schema = schema };
         ctx.Tables.Add((upd.Alias ?? upd.Table, table, cursor));
         var row = new UpdateRowCompilation(upd, table, b, ctx, schema, updatedColNames);
-        var allIndexes = schema.IndexesForTable(upd.Table);
+        var allIndexes = schema.IndexesForTable(table);
         var updIndexes = row.MaintainedIndexes;
         row.OpenIndexes();
 
@@ -120,7 +120,7 @@ internal static partial class DmlCompiler
                 var fromTi = schema.FindTable(fromItem.TableName, fromItem.SchemaName ?? "main") ?? MetadataCompiler.MakeStubTable(fromItem.TableName);
                 int fromRp = fromTi.RootPage > 0 ? fromTi.RootPage : 1;
                 int fCur = fromCursorBase + fi;
-                b.AddOp3(Opcode.OpenRead, fCur, fromRp, 0);
+                SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, fCur, fromRp, fromTi);
                 ctx.Tables.Add((fromItem.Alias ?? fromItem.TableName, fromTi, fCur));
                 fromActualCursors.Add(fCur);
             }
@@ -190,6 +190,7 @@ internal static partial class DmlCompiler
                 {
                     b.AddOp2(Opcode.Rowid, cursor, fastRowidReg);
                     ExprCompiler.Compile(upd.Sets[0].Val, fastValueReg, ctx);
+                    ExprCompiler.EmitColumnStorageAffinity(b, table, patchColumnIndex, fastValueReg);
                     int patchAddr = b.AddOp4Int(
                         Opcode.PatchRecord, cursor, fastValueReg, fastRecordReg, patchColumnIndex);
                     b.Vdbe.AOp[patchAddr].P5 = VdbeOpFlags.PatchInPlaceAndSkipInsert;
@@ -200,6 +201,8 @@ internal static partial class DmlCompiler
             }
 
             bool hasFrom = upd.From != null && upd.From.Count > 0;
+            if (!hasFrom)
+                ComparisonLiteralAffinity.Apply(upd.Where, upd.Alias ?? upd.Table, table!);
             var updTerms = CollectWhereTerms(upd.Where);
             var updQPlan = (!hasFrom && upd.Where != null)
                 ? SelectQueryPlan(updTerms, upd.Alias ?? upd.Table, table, schema)
@@ -563,6 +566,7 @@ internal static partial class DmlCompiler
                 ExprCompiler.EmitTableColumnRead(b, cursor, ci, table, newRowBase + ci);
         }
 
+        ExprCompiler.EmitStorageAffinity(b, table, newRowBase, nUpdCols);
         b.AddOp3(Opcode.MakeRecord, newRowBase, nUpdCols, recReg);
         EmitPositionedUpdateInsert(b, cursor, recReg, rowidReg);
     }
@@ -597,7 +601,7 @@ internal static partial class DmlCompiler
             if (table.Columns[i].NotNull)
                 return false;
 
-        if (schema.HasTriggerForTable(upd.Table, TriggerEvent.Update))
+        if (schema.HasTriggerForTable(table, TriggerEvent.Update))
             return false;
 
         for (int i = 0; i < upd.Sets.Count; i++)
@@ -649,7 +653,7 @@ internal static partial class DmlCompiler
             string.Equals(column, "oid", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        return !schema.HasTriggerForTable(upd.Table, TriggerEvent.Update);
+        return !schema.HasTriggerForTable(table, TriggerEvent.Update);
     }
 
     private static bool IsIdentityColumnAssignment(UpdateStmt update, string targetColumn, Expr value)

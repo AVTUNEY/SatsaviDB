@@ -19,6 +19,10 @@ every statement compiler and by Planning's SELECT emitters.
 
 ## Invariants
 
+- A correlated subquery with no usable equality index scans the inner table inside the parent VDBE
+  (`ExprCompiler.Subqueries`), because a detached statement compiled from serialized SQL cannot read
+  outer-row columns.
+
 - `Compile(expr, targetReg, ctx)` always writes `targetReg` and returns it;
   temporaries come from `ctx.AllocTemp` (never freed).
 - Comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`) yield NULL if either side is
@@ -34,6 +38,33 @@ every statement compiler and by Planning's SELECT emitters.
   of `Eq` jumps.
 - `BETWEEN` evaluates x once and returns `(x >= lo) AND (x <= hi)`, negated
   for NOT BETWEEN.
+- Comparison affinity follows SQLite (`ExprCompiler.Affinity.cs`).
+  `ExpressionAffinity`: a column has its column affinity (derived-table, view
+  and CTE columns carry the affinity of their defining expression in
+  `ColumnInfo.ResultAffinity`, leftmost compound branch first, none for `*`),
+  rowid INTEGER, CAST its type, a scalar subquery its first result column,
+  `likely`/`unlikely`/`likelihood` their argument; everything else (literals,
+  parameters, arithmetic, `+x`) has none. `ComparisonAffinity`: two operands
+  with affinity give NUMERIC if either is numeric, else none; one operand with
+  affinity gives its affinity. TEXT or NUMERIC is stored in the compare
+  opcode's P5 (mask `VdbeExecutor.ComparisonAffinityMask`, like SQLite) and
+  `VdbeMem.CompareWithAffinity` converts copies of the operands (registers are
+  never changed): NUMERIC turns whole numeric text into a number, TEXT
+  stringifies a number compared with text. Every comparison form uses it,
+  including IS, BETWEEN, `CASE x WHEN`, the jump forms and the column-cache
+  forms. `x IN (list)` uses the left operand's affinity only (`InListAffinity`),
+  also for one element; the constant-set path converts the set values and the
+  probe with `Opcode.Affinity`. `x IN (SELECT ...)` combines the left operand
+  and the subquery column (`InSelectAffinity`); the affinity travels in the
+  `SubQueryEval` mode (`InSubqueryMode`, bits 8+) and the executor converts
+  each subquery value before keying the set (`InSubqueryKey`). Set keys
+  (`MemToString`) treat an integral REAL as the equal integer.
+- Index probes inside inlined subqueries (`TryExtractInnerEqOuter`) are used
+  only when the index column can serve the comparison affinity
+  (`IndexColumnServesComparison`, SQLite's `sqlite3IndexAffinityOk`), and the
+  probe key is converted (`CompileProbeKey`). A parameter compared with a
+  column carries `Expr.ComparisonAffinity` (set by `ComparisonLiteralAffinity`,
+  access-paths.md) and `Opcode.Variable` is followed by `Opcode.Affinity`.
 - Comparison collation follows SQLite (`ComparisonCollation`): explicit
   `COLLATE` on the left, then on the right, then the left column's
   collation (BINARY when it declares none), then the right column's. A
@@ -59,7 +90,8 @@ every statement compiler and by Planning's SELECT emitters.
 - Column reads, in order: trigger `NEW.`/`OLD.` literals from
   `DatabaseSchema.TriggerNewRow/OldRow`; `RowBaseReg` row-in-registers
   (DML); `ColumnReadOverrides`; virtual generated column (recompiled from
-  `GeneratedExpr`); INTEGER PRIMARY KEY -> `Rowid`; else `Column` through
+  `GeneratedExpr`, then the declared type's storage affinity,
+  `CompileVirtualGeneratedColumn`); INTEGER PRIMARY KEY -> `Rowid`; else `Column` through
   `EmitTableColumnRead` (`ExprCompiler.ColumnReads.cs`).
 - Column defaults are never applied to stored values. `EmitTableColumnRead`
   attaches the column's constant DEFAULT (literal or negated literal, with the
@@ -157,21 +189,24 @@ from SQLite.
   `TryCompileSimpleTableAggregates`) decline columns with a missing-field
   default (`HasMissingFieldDefault`). `PatchRecord` (single-column UPDATE)
   fails on a short record.
-- `t2.rowid` in a join reads the first table's rowid (`ExprKind.Rowid` uses
-  `ctx.Tables[0]`). Observed `SELECT c.rowid, p.rowid FROM c JOIN p ...`
-  returns 10,10.
 - Scope order: inlined subqueries push their table with
   `PushInlineScope`; `ResolveColumn`/`ResolveColumnFull` search those
   entries innermost first, then the remaining tables in FROM order, so the
   inner scope wins (`EXISTS (SELECT 1 FROM t WHERE t.id > 5)` over `t`).
-  `ExprKind.Rowid` still uses `ctx.Tables[0]`.
+  Bare `rowid` (`ExprKind.Rowid`) and `t.rowid` / `oid` / `_rowid_` that
+  name no real column resolve their cursor the same way
+  (`CompileContext.TryResolveRowidCursor`).
 - `TryCompileScalarLookupInline` ignores LIMIT/OFFSET/ORDER BY/DISTINCT of
   the subquery (observed `LIMIT 0` still returns a value).
-- No comparison affinity: observed `TEXT` column '5' `= 5` -> 0 (SQLite 1).
-- `x IN (SELECT ...)`, GROUP BY, `count(DISTINCT x)`, `min`/`max` and hash
-  join keys do not apply collation; hash and index join probes are declined
-  when the equality's collation is not BINARY (`TryGetHashJoinKey`,
+- Hash join keys do not apply collation; hash and index join probes are
+  declined when the equality's collation is not BINARY (`TryGetHashJoinKey`,
   `TryGetIndexJoinProbe`), so those joins stay correct.
+- `x IN (SELECT ...)` uses SQLite's collation: an explicit COLLATE on either
+  side, else the left column's, else the subquery column's
+  (`InSelectCollation`). The code travels in `SubQueryEval` P2 bits 16-17 and
+  `EphHas` P5; set keys fold text the same way (`VdbeExecutor.CollatedSetKey`).
+  SQLite itself ignores that collation when it probes a BINARY index on the
+  left column; this engine does not use indexes for IN (SELECT).
 - `MATCH` on a non-FTS operand compiles to constant 1 (observed
   `'a' MATCH 'b'` -> 1). Unknown binary operators (e.g. `^`) and unknown
   `ExprKind`s compile to NULL.

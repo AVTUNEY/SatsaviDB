@@ -1,6 +1,6 @@
 # ADR-0017. TEMP schema: design and blocking issues
 
-Status: proposed (blocked; TEMP stays rejected)
+Status: accepted (implemented; see Outcome)
 Date: 2026-12-12
 
 ## Context
@@ -63,3 +63,12 @@ Fixed in this change (safe, with tests):
 TEMP stays rejected explicitly (W0.7 remains partial). The two name-resolution fixes stop writes to
 `aux.x` from landing in the main file. Items 1-7 are recorded for the owners of the binder, planner and
 DML compilers; item 1 changes transaction semantics and needs its own ADR.
+
+## Outcome (2026-12-12)
+Items 1-7 are fixed: item 1 by [ADR-0020](0020-attached-database-transactions-and-super-journal.md)
+(attached B-trees join BEGIN/COMMIT/ROLLBACK/savepoints; super-journal for multi-file commits), items
+2-7 and TEMP by [ADR-0021](0021-schema-namespaces-name-search-order-and-temp.md). TEMP follows the
+proposed design with these differences: the temp catalog is page 1 of the temp B-tree, reachable as
+`temp.satsavi_master` and `satsavi_temp_master`; temp writes still take the main writer gate; temp
+virtual tables are rejected. The explicit TEMP rejection (`DdlCompiler.RejectTemp`) was removed once
+`TempSchemaTests` (differential against SQLite) passed.

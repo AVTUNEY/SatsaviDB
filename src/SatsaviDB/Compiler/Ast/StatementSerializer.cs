@@ -262,6 +262,8 @@ internal static class StatementSerializer
                 sb.Append("X'").Append(e.StrVal ?? string.Empty).Append('\'');
                 break;
             case ExprKind.Column:
+                if (e.SchemaName != null && e.TableName != null)
+                    sb.Append(QuoteIdentifier(e.SchemaName)).Append('.');
                 if (e.TableName != null)
                     sb.Append(QuoteIdentifier(e.TableName)).Append('.');
                 sb.Append(QuoteIdentifier(e.Name ?? string.Empty));
@@ -280,6 +282,10 @@ internal static class StatementSerializer
                 sb.Append(' ').Append(e.Name).Append(' ');
                 AppendExpr(sb, Arg(e, 1));
                 sb.Append(')');
+                break;
+            case ExprKind.Unary when e.Name == "+":
+                sb.Append('+');
+                AppendExpr(sb, Arg(e, 0));
                 break;
             case ExprKind.Unary:
                 sb.Append('(').Append(e.Name).Append(' ');

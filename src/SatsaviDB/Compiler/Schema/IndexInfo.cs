@@ -5,6 +5,7 @@ namespace SatsaviDB.Compiler;
 internal class IndexInfo
 {
     public string Name = "";
+    public string Schema = "main";
     public string TableName = "";
     public int TableRootPage;
     public int RootPage;
@@ -30,6 +31,16 @@ internal class IndexInfo
     private int _exactIntKeyColumns;
     private int _exactIntKeyEntryCount;
     private bool _suppressExactIntKeyCache;
+
+    internal string TableKey => DatabaseSchema.QualifiedKey(Schema, TableName);
+
+    internal void AssignName(string schema, string name)
+    {
+        Schema = DatabaseSchema.IsMainSchema(schema) ? "main" : schema;
+        Name = DatabaseSchema.QualifiedKey(Schema, name);
+        if (!DatabaseSchema.IsMainSchema(Schema))
+            CatalogName = name;
+    }
 
     internal bool TryAddIndexedColumn(TableInfo table, IndexedColumn indexed)
     {

@@ -12,6 +12,7 @@ internal static class SelectNormalizer
         ResolveOrdinalsOverStar(select, schema);
         select = QueryOptimizer.Optimize(select, caseSensitiveLike, schema);
         PhysicalJoinReorderRules.Apply(select, schema);
+        ComparisonLiteralAffinity.Apply(select, schema);
         return select;
     }
 

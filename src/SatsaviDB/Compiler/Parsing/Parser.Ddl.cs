@@ -164,15 +164,19 @@ internal sealed partial class Parser
             ifNotExists = true;
         }
         string name = ExpectName();
+        string? schemaName = null;
         if (_tok.TryConsume(TokenType.Dot))
         {
-            temp |= DdlCompiler.IsTempSchema(name);
+            schemaName = name;
             name = ExpectName();
         }
         _tok.Expect(TokenType.As);
         var sel = ParseSelect();
 
-        return new CreateTableStmt { Table = name, Temp = temp, IfNotExists = ifNotExists, AsSelect = sel, IsView = true };
+        return new CreateTableStmt
+        {
+            Table = name, Schema = schemaName, Temp = temp, IfNotExists = ifNotExists, AsSelect = sel, IsView = true,
+        };
     }
 
     private CreateIndexStmt ParseCreateIndex(bool unique)
@@ -252,6 +256,11 @@ internal sealed partial class Parser
             throw new SatsaviParseException("Expected ON in trigger", _tok.Peek().Pos);
         _tok.Next();
         stmt.Table = ExpectName();
+        if (_tok.TryConsume(TokenType.Dot))
+        {
+            stmt.TableSchema = stmt.Table;
+            stmt.Table = ExpectName();
+        }
 
         if (_tok.Check(TokenType.For))
         {

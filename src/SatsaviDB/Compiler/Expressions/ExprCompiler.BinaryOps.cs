@@ -30,6 +30,7 @@ internal static partial class ExprCompiler
         Compile(rhs, rReg, ctx);
 
         string? comparisonCollation = ComparisonCollation(lhs, rhs, ctx);
+        Affinity comparisonAffinity = IsComparisonOperator(op) ? ComparisonAffinity(lhs, rhs, ctx) : Affinity.Blob;
 
         switch (op)
         {
@@ -48,23 +49,23 @@ internal static partial class ExprCompiler
 
             case "=":
             case "==":
-                EmitComparison(Opcode.Eq, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitComparison(Opcode.Eq, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case "!=":
             case "<>":
-                EmitComparison(Opcode.Ne, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitComparison(Opcode.Ne, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case "<":
-                EmitComparison(Opcode.Lt, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitComparison(Opcode.Lt, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case "<=":
-                EmitComparison(Opcode.Le, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitComparison(Opcode.Le, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case ">":
-                EmitComparison(Opcode.Gt, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitComparison(Opcode.Gt, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case ">=":
-                EmitComparison(Opcode.Ge, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitComparison(Opcode.Ge, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
 
             case "IS":
-                EmitIsComparison(false, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitIsComparison(false, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case "IS NOT":
-                EmitIsComparison(true, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitIsComparison(true, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
 
             case "->":
             case "->>":
@@ -95,12 +96,16 @@ internal static partial class ExprCompiler
         return info == null ? null : info.Collation ?? "BINARY";
     }
 
-    internal static int EmitCompareJump(VdbeBuilder b, Opcode cmpOp, int lReg, int label, int rReg, string? collation)
-        => collation == null
+    internal static int EmitCompareJump(VdbeBuilder b, Opcode cmpOp, int lReg, int label, int rReg, string? collation, Affinity affinity = Affinity.Blob)
+    {
+        int addr = collation == null
             ? b.AddOp3(cmpOp, lReg, label, rReg)
             : b.AddOp4(cmpOp, lReg, label, rReg, new P4Union { Z = collation }, P4Type.Static);
+        ApplyComparisonAffinity(b, addr, affinity);
+        return addr;
+    }
 
-    private static void EmitComparison(Opcode cmpOp, int lReg, int rReg, int targetReg, CompileContext ctx, string? collation = null)
+    private static void EmitComparison(Opcode cmpOp, int lReg, int rReg, int targetReg, CompileContext ctx, string? collation = null, Affinity affinity = Affinity.Blob)
     {
         var b = ctx.Builder;
         int nullL = b.MakeLabel();
@@ -109,7 +114,7 @@ internal static partial class ExprCompiler
 
         b.AddOp2(Opcode.IsNull, lReg, nullL);
         b.AddOp2(Opcode.IsNull, rReg, nullL);
-        EmitCompareJump(b, cmpOp, lReg, trueL, rReg, collation);
+        EmitCompareJump(b, cmpOp, lReg, trueL, rReg, collation, affinity);
         b.AddOp2(Opcode.Integer, 0, targetReg);
         b.AddOp2(Opcode.Goto, 0, doneL);
         b.ResolveLabel(trueL);
@@ -192,8 +197,9 @@ internal static partial class ExprCompiler
         int rReg = ctx.AllocTemp();
         CompileForPredicate(expr.Args[0], lReg, ctx, columnRegs);
         CompileForPredicate(expr.Args[1], rReg, ctx, columnRegs);
-        int addr = EmitCompareJump(ctx.Builder, falseOp, lReg, falseLabel, rReg, ComparisonCollation(expr.Args[0], expr.Args[1], ctx));
-        ctx.Builder.Vdbe.AOp[addr].P5 = 0x10;
+        int addr = EmitCompareJump(ctx.Builder, falseOp, lReg, falseLabel, rReg,
+            ComparisonCollation(expr.Args[0], expr.Args[1], ctx), ComparisonAffinity(expr.Args[0], expr.Args[1], ctx));
+        ctx.Builder.Vdbe.AOp[addr].P5 |= 0x10;
         return true;
     }
 
@@ -388,7 +394,8 @@ internal static partial class ExprCompiler
         int rReg = ctx.AllocTemp();
         CompileForPredicate(expr.Args[0], lReg, ctx, columnRegs);
         CompileForPredicate(expr.Args[1], rReg, ctx, columnRegs);
-        EmitCompareJump(ctx.Builder, trueOp, lReg, trueLabel, rReg, ComparisonCollation(expr.Args[0], expr.Args[1], ctx));
+        EmitCompareJump(ctx.Builder, trueOp, lReg, trueLabel, rReg,
+            ComparisonCollation(expr.Args[0], expr.Args[1], ctx), ComparisonAffinity(expr.Args[0], expr.Args[1], ctx));
         return true;
     }
 
@@ -422,12 +429,12 @@ internal static partial class ExprCompiler
         }
 
         var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
-        if (colInfo == null && ctx.TryResolveRowidName(expr.TableName, expr.Name ?? "", out _))
+        if (colInfo == null && CompileContext.IsRowidName(expr.Name) &&
+            ctx.TryResolveRowidCursor(expr.TableName, out int rowidCursor))
         {
-            Compile(expr, targetReg, ctx);
+            ctx.Builder.AddOp2(Opcode.Rowid, rowidCursor, targetReg);
             return;
         }
-
         if (columnRegs != null && columnRegs.TryGetValue((cursor, col), out int cachedReg))
         {
             ctx.Builder.AddOp2(Opcode.SCopy, cachedReg, targetReg);
@@ -442,7 +449,7 @@ internal static partial class ExprCompiler
 
         if (colInfo?.IsGenerated == true && !colInfo.IsStored && colInfo.GeneratedExpr != null)
         {
-            Compile(colInfo.GeneratedExpr, targetReg, ctx);
+            CompileVirtualGeneratedColumn(colInfo, targetReg, ctx);
             return;
         }
 
@@ -510,6 +517,7 @@ internal static partial class ExprCompiler
         CompileWithColumnCache(rhs, rReg, ctx, columnRegs);
 
         string? comparisonCollation = ComparisonCollation(lhs, rhs, ctx);
+        Affinity comparisonAffinity = IsComparisonOperator(op) ? ComparisonAffinity(lhs, rhs, ctx) : Affinity.Blob;
 
         switch (op)
         {
@@ -525,22 +533,22 @@ internal static partial class ExprCompiler
             case ">>": b.AddOp3(Opcode.ShiftRight, lReg, rReg, targetReg); break;
             case "=":
             case "==":
-                EmitComparison(Opcode.Eq, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitComparison(Opcode.Eq, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case "!=":
             case "<>":
-                EmitComparison(Opcode.Ne, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitComparison(Opcode.Ne, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case "<":
-                EmitComparison(Opcode.Lt, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitComparison(Opcode.Lt, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case "<=":
-                EmitComparison(Opcode.Le, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitComparison(Opcode.Le, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case ">":
-                EmitComparison(Opcode.Gt, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitComparison(Opcode.Gt, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case ">=":
-                EmitComparison(Opcode.Ge, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitComparison(Opcode.Ge, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case "IS":
-                EmitIsComparison(false, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitIsComparison(false, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
             case "IS NOT":
-                EmitIsComparison(true, lReg, rReg, targetReg, ctx, comparisonCollation); break;
+                EmitIsComparison(true, lReg, rReg, targetReg, ctx, comparisonCollation, comparisonAffinity); break;
         }
     }
 
@@ -583,6 +591,7 @@ internal static partial class ExprCompiler
                 b.AddOp2(Opcode.Integer, 1, hasNullReg);
                 b.AddOp2(Opcode.Goto, 0, valueDone);
                 b.ResolveLabel(nonNullValue);
+                EmitValueAffinity(b, valReg, InListAffinity(expr, ctx));
                 b.AddOp3(Opcode.EphAdd, setReg, 0, valReg);
                 b.ResolveLabel(valueDone);
             }
@@ -591,6 +600,7 @@ internal static partial class ExprCompiler
 
             int lhsReg = ctx.AllocTemp();
             CompileWithColumnCache(args[0], lhsReg, ctx, columnRegs);
+            EmitValueAffinity(b, lhsReg, InListAffinity(expr, ctx));
             int nullLabel = b.MakeLabel();
             int foundLabel = b.MakeLabel();
             int noNullLabel = b.MakeLabel();
@@ -633,7 +643,7 @@ internal static partial class ExprCompiler
             b.AddOp2(Opcode.Integer, 1, hasNullReg2);
             b.AddOp2(Opcode.Goto, 0, valueDone);
             b.ResolveLabel(nonNullValue);
-            EmitCompareJump(b, Opcode.Eq, lhsReg2, foundLabel2, valReg, InListCollation(expr, i, ctx));
+            EmitCompareJump(b, Opcode.Eq, lhsReg2, foundLabel2, valReg, InListCollation(expr, i, ctx), InListAffinity(expr, ctx));
             b.ResolveLabel(valueDone);
         }
 
@@ -650,6 +660,12 @@ internal static partial class ExprCompiler
         b.AddOp2(Opcode.Null, 0, targetReg);
         b.ResolveLabel(endLabel2);
     }
+
+    private static bool IsComparisonOperator(string op) => op switch
+    {
+        "=" or "==" or "!=" or "<>" or "<" or "<=" or ">" or ">=" or "IS" or "IS NOT" => true,
+        _ => false,
+    };
 
     private static bool CanCompileBinaryWithColumnCache(string op) => op switch
     {
@@ -681,7 +697,7 @@ internal static partial class ExprCompiler
         return true;
     }
 
-    private static void EmitIsComparison(bool isNot, int lReg, int rReg, int targetReg, CompileContext ctx, string? collation = null)
+    private static void EmitIsComparison(bool isNot, int lReg, int rReg, int targetReg, CompileContext ctx, string? collation = null, Affinity affinity = Affinity.Blob)
     {
         var b = ctx.Builder;
         int lNullL = b.MakeLabel();
@@ -693,7 +709,7 @@ internal static partial class ExprCompiler
 
         b.AddOp2(Opcode.IsNull, rReg, oneNullL);
 
-        EmitCompareJump(b, Opcode.Eq, lReg, sameL, rReg, collation);
+        EmitCompareJump(b, Opcode.Eq, lReg, sameL, rReg, collation, affinity);
 
         b.ResolveLabel(oneNullL);
         b.AddOp2(Opcode.Integer, isNot ? 1 : 0, targetReg);
@@ -738,7 +754,8 @@ internal static partial class ExprCompiler
             {
                 b.AddOp2(Opcode.IsNull, condReg, nextCaseL);
                 b.AddOp2(Opcode.IsNull, whenReg, nextCaseL);
-                EmitCompareJump(b, Opcode.Ne, condReg, nextCaseL, whenReg, ComparisonCollation(expr.LeftExpr!, args[i], ctx));
+                EmitCompareJump(b, Opcode.Ne, condReg, nextCaseL, whenReg,
+                    ComparisonCollation(expr.LeftExpr!, args[i], ctx), ComparisonAffinity(expr.LeftExpr!, args[i], ctx));
             }
             else
             {

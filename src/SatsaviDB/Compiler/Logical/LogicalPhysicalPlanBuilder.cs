@@ -174,7 +174,7 @@ internal static class LogicalPhysicalPlanBuilder
 
         var table = scan.Table.Table;
         IndexInfo? best = null;
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (!IndexUsability.IsFullColumnIndex(index) ||
                 !IndexOrderingSatisfies(index, table, sort.OrderBy))
@@ -397,7 +397,7 @@ internal static class LogicalPhysicalPlanBuilder
 
         var table = scan.Table.Table;
         IndexAccessCandidate? best = null;
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (index.ColumnIndexes.Count == 0 ||
                 IndexUsability.HasExpressionColumns(index) ||
@@ -474,7 +474,7 @@ internal static class LogicalPhysicalPlanBuilder
 
         var table = node.Table.Table;
         IndexInfo? best = null;
-        foreach (var index in schema.IndexesForTable(table.Name))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (IndexUsability.IsFullColumnIndex(index) &&
                 IndexOrderingMatchesGroupBy(index, table, groupBy) &&
@@ -1527,7 +1527,8 @@ internal static class LogicalPhysicalPlanBuilder
     private static bool IsComparableLiteral(BoundExpression expression)
         => expression.Kind == BoundExpressionKind.Literal &&
            expression.SourceKind != ExprKind.Lit_Null &&
-           IndexInfo.IsBinaryCollation(expression.Source.Collation);
+           IndexInfo.IsBinaryCollation(expression.Source.Collation) &&
+           !QueryPlanningHelpers.IsInexactIndexKey(expression.Source);
 
     private static bool IsBinaryOrderColumn(BoundExpression expression)
         => IndexInfo.IsBinaryCollation(expression.Source.Collation);

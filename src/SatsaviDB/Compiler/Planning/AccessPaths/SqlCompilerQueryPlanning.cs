@@ -37,6 +37,7 @@ internal struct IndexJoinProbe
     public string IndexName = "";
     public Expr OuterKeyExpr = null!;
     public List<Expr>? OuterKeyExprs;
+    public List<Execution.Affinity>? KeyAffinities;
     public int KeyColumnCount;
     public Expr? Residual;
 
@@ -111,7 +112,7 @@ internal static class QueryPlanningHelpers
             {
                 bool allLiteral = true;
                 for (int i = 1; i < e.Args.Count; i++)
-                    if (!IsLiteralOrParam(e.Args[i])) { allLiteral = false; break; }
+                    if (!IsLiteralOrParam(e.Args[i]) || IsInexactIndexKey(e.Args[i])) { allLiteral = false; break; }
                 if (allLiteral)
                     return new WhereTerm { ColName = col.Name ?? "", TableAlias = col.TableName ?? "", Op = "IN", ValueExpr = e };
             }
@@ -210,7 +211,7 @@ internal static class QueryPlanningHelpers
         bool hasParameter = false;
         foreach (var value in values)
         {
-            if (value.Collation != null || !IsLiteralOrParam(value))
+            if (value.Collation != null || !IsLiteralOrParam(value) || IsInexactIndexKey(value))
                 return false;
             if (value.Kind == ExprKind.Lit_Null)
                 continue;
@@ -277,7 +278,16 @@ internal static class QueryPlanningHelpers
     }
 
     private static bool IsComparableOperand(Expr e)
-        => e.Kind != ExprKind.Lit_Null && IsLiteralOrParam(e);
+        => e.Kind != ExprKind.Lit_Null && IsLiteralOrParam(e) && !IsInexactIndexKey(e);
+
+    public static bool IsInexactIndexKey(Expr e) => e.Kind switch
+    {
+        ExprKind.Lit_Int => e.IntVal >= MaxExactIndexInteger || e.IntVal <= -MaxExactIndexInteger,
+        ExprKind.Lit_Float => Math.Abs(e.FloatVal) >= MaxExactIndexInteger,
+        _ => false,
+    };
+
+    private const long MaxExactIndexInteger = 1L << 53;
 
     public static bool HasTextAffinity(ColumnInfo column)
     {

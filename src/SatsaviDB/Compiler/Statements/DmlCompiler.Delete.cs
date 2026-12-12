@@ -19,7 +19,7 @@ internal static partial class DmlCompiler
 
         if (table?.IsView == true && !string.IsNullOrEmpty(table.ViewSql))
         {
-            if (schema.HasTriggerForTable(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf))
+            if (schema.HasTriggerForTable(table!, TriggerEvent.Delete, TriggerTiming.InsteadOf))
             {
                 var ctx2 = new CompileContext { Builder = b, Schema = schema };
                 int nCols2 = table.Columns.Count > 0 ? table.Columns.Count : 1;
@@ -40,13 +40,13 @@ internal static partial class DmlCompiler
                     ExprCompiler.Compile(del.Where, condReg, ctx2);
                     int skipLbl = b.MakeLabel();
                     b.AddOp2(Opcode.IfNot, condReg, skipLbl);
-                    TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b,
+                    TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b,
                         oldRowBase: oldReg, nCols: nCols2);
                     b.ResolveLabel(skipLbl);
                 }
                 else
                 {
-                    TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b,
+                    TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b,
                         oldRowBase: oldReg, nCols: nCols2);
                 }
                 b.AddOp2(Opcode.Next, viewCur, viewLoopTop);
@@ -84,7 +84,7 @@ internal static partial class DmlCompiler
         if (del.Ctes != null && del.Ctes.Count > 0)
             SetupDmlCtes(del.Ctes, ctx, b, schema, 200);
 
-        var delIndexes = schema.IndexesForTable(del.Table);
+        var delIndexes = schema.IndexesForTable(ti);
         const int delIdxBase = 100;
         for (int ii = 0; ii < delIndexes.Count; ii++)
             b.AddOp4Str(Opcode.OpenIndex, delIdxBase + ii, 0, 0, delIndexes[ii].Name);
@@ -112,7 +112,7 @@ internal static partial class DmlCompiler
                 ExprCompiler.EmitTableColumnRead(b, rowCursor, ci2, table, delOldBase + ci2);
             int rowidForFk2 = ctx.AllocTemp();
             b.AddOp2(Opcode.Rowid, rowCursor, rowidForFk2);
-            TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.Before, schema, b,
+            TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.Before, schema, b,
                 oldRowBase: delOldBase, nCols: nOldCols);
             var foreignKeys = schema.ForeignKeysEnabled && table != null && IsReferencedByForeignKey(del.Table, schema)
                 ? new ForeignKeyEmitter(b, ctx, schema)
@@ -126,7 +126,7 @@ internal static partial class DmlCompiler
             b.AddOp1(Opcode.Delete, rowCursor);
             foreignKeys?.EmitParentActions(table!, delOldBase, 0, onDelete: true, null);
             foreignKeys?.EmitParentRestrictChecks(table!, delOldBase, 0, restrictOnly: false, onDelete: true, null);
-            TriggerCompiler.EmitTriggers(del.Table, TriggerEvent.Delete, TriggerTiming.After, schema, b,
+            TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.After, schema, b,
                 oldRowBase: delOldBase, nCols: nOldCols);
         }
 
@@ -188,6 +188,7 @@ internal static partial class DmlCompiler
         else
         {
 
+            ComparisonLiteralAffinity.Apply(del.Where, del.Table, table!);
             var delTerms2 = CollectWhereTerms(del.Where);
             var delQPlan = del.Where != null
                 ? SelectQueryPlan(delTerms2, del.Table, table!, schema)
@@ -405,7 +406,7 @@ internal static partial class DmlCompiler
             indexes.Count > 0)
             return false;
 
-        if (schema.HasTriggerForTable(del.Table, TriggerEvent.Delete))
+        if (schema.HasTriggerForTable(table!, TriggerEvent.Delete))
             return false;
 
         return true;

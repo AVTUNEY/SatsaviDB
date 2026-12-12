@@ -72,7 +72,7 @@ internal static class AccessPathPlanner
         int bestIndexCost = int.MaxValue;
         var indexTerms = WithoutNonTextLikePrefixTerms(terms, table);
 
-        foreach (var idx in schema.IndexesForTable(table.Name))
+        foreach (var idx in schema.IndexesForTable(table))
         {
             if (idx.Columns.Count == 0)
                 continue;

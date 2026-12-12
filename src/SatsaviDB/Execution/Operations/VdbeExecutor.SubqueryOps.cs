@@ -26,7 +26,7 @@ internal sealed partial class VdbeExecutor
 
                 if (nCols2 > 0 && !string.IsNullOrEmpty(tableName))
                 {
-                    var trigTable = trigConn.Schema.FindTable(tableName, "main");
+                    var trigTable = trigConn.Schema.FindTableByKey(tableName);
                     if (trigTable != null)
                     {
                         trigConn.Schema.TriggerTableInfo = trigTable;
@@ -177,7 +177,10 @@ internal sealed partial class VdbeExecutor
             if (string.IsNullOrEmpty(sqSql)) break;
             if (!(_v.Db is global::SatsaviDB.SatsaviConnection sqConn)) break;
 
-            int mode = op.P2;
+            int mode = op.P2 & 0xFF;
+            var inAffinity = (Affinity)((op.P2 >> 8) & 0xFF);
+            int inCollation = (op.P2 >> 16) & 0x3;
+            bool keepFirstPerBranch = mode != 4 && (op.P2 & CompoundKeepsFirstPerBranch) != 0;
             var cacheKey = sqSql;
             bool correlated = op.P5 > 0;
 
@@ -200,7 +203,7 @@ internal sealed partial class VdbeExecutor
                 {
                     var inRow = inSub.Vdbe.PResultRow;
                     if (inRow != null && inSub.Vdbe.NResColumn > 0)
-                        inSet.Add(MemToString(inRow[0]));
+                        inSet.Add(InSubqueryKey(inRow[0], inAffinity, inCollation));
                 }
 
                 SetInSubqueryRegister(ref aMem[op.P1], inSet);
@@ -272,12 +275,18 @@ internal sealed partial class VdbeExecutor
                         var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
                         var fp = MakeRowFingerprint(rowSpan);
                         var record = SerializeMemRowToArena(rowSpan, subRows);
-                        if (subSet.Add(fp) ||
-                            !ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, record.Span))
+                        int existingSub = subSet.Add(fp)
+                            ? -1
+                            : FindSerializedRow(subRows, subFingerprints, subIndex, fp, record.Span);
+                        if (existingSub < 0)
                         {
                             subIndex.TryAdd(fp, subRows.Count);
                             subRows.Commit(record);
                             subFingerprints.Add(fp);
+                        }
+                        else if (!keepFirstPerBranch)
+                        {
+                            subRows.ReplaceRecord(existingSub, record);
                         }
                         else
                         {
@@ -294,9 +303,10 @@ internal sealed partial class VdbeExecutor
                         var fp = fingerprintsAligned
                             ? eph.EphRowFingerprints![readIndex]
                             : MakeSerializedRowFingerprint(r);
-                        bool exactMatch = subSet.Contains(fp) &&
-                            ContainsExactSerializedRow(subRows, subFingerprints, subIndex, fp, r);
-                        if (exactMatch)
+                        int match = subSet.Contains(fp)
+                            ? FindSerializedRow(subRows, subFingerprints, subIndex, fp, r)
+                            : -1;
+                        if (match >= 0)
                         {
                             if (writeIndex != readIndex)
                             {
@@ -511,7 +521,6 @@ internal sealed partial class VdbeExecutor
                                     ArrayPool<byte>.Shared.Return(existRow);
                             }
 
-                            // Items in dedupedRows were moved out; clear without returning them again.
                             if (eph.EphRows is EphemeralRowList erlDedup) erlDedup.ClearNoReturn();
                             EphemeralRowListPool.Return(eph.EphRows!);
                             eph.EphRows = dedupedRows;
@@ -546,6 +555,8 @@ internal sealed partial class VdbeExecutor
 
                     var fingerprintSet = eph.EphFingerprintSet!;
                     var rowFingerprints = eph.EphRowFingerprints!;
+                    int unionBranchStart = eph.EphRowCount;
+                    HashSet<int>? unionReplaced = keepFirstPerBranch ? new HashSet<int>() : null;
 
                     while (StepSubquery(sub))
                     {
@@ -553,38 +564,8 @@ internal sealed partial class VdbeExecutor
                         if (row == null || sub.Vdbe.NResColumn == 0) continue;
                         var rowSpan = row.AsSpan(0, sub.Vdbe.NResColumn);
                         var fp = MakeRowFingerprint(rowSpan);
-                        if (eph.EphemeralArena is { } arena)
-                        {
-                            var record = SerializeMemRowToArena(rowSpan, arena);
-                            if (fingerprintSet.Add(fp) ||
-                                !ContainsExactSerializedRow(
-                                    arena, rowFingerprints, rowIndex, fp, record.Span))
-                            {
-                                rowIndex.TryAdd(fp, arena.Count);
-                                arena.Commit(record);
-                                rowFingerprints.Add(fp);
-                            }
-                            else
-                            {
-                                arena.DiscardLast(record);
-                            }
-                        }
-                        else
-                        {
-                            var (record, pooled) = SerializeMemRowOwned(rowSpan);
-                            if (fingerprintSet.Add(fp) ||
-                                !ContainsExactSerializedRow(
-                                    eph.EphRows!, rowFingerprints, rowIndex, fp, record))
-                            {
-                                rowIndex.TryAdd(fp, eph.EphRowCount);
-                                AddOwnedSerializedEphRow(eph.EphRows!, record, pooled);
-                                rowFingerprints.Add(fp);
-                            }
-                            else
-                            {
-                                DiscardSerializedRow(record, pooled);
-                            }
-                        }
+                        AddDistinctCompoundRow(eph, rowSpan, fp, fingerprintSet, rowFingerprints, rowIndex,
+                            keepFirstPerBranch ? unionBranchStart : int.MaxValue, unionReplaced);
                     }
                 }
                 finally
@@ -606,6 +587,8 @@ internal sealed partial class VdbeExecutor
                     eph.EphFingerprintSet = EphemeralRowFingerprintSetPool.Rent();
                 }
                 EphemeralRowFingerprintIndex? rowIndex = null;
+                int branchStart = eph.EphRowCount;
+                HashSet<int>? replacedInBranch = dedup && keepFirstPerBranch && branchStart > 0 ? new HashSet<int>() : null;
                 if (dedup)
                 {
                     rowIndex = EphemeralRowFingerprintIndexPool.Rent();
@@ -632,38 +615,8 @@ internal sealed partial class VdbeExecutor
                                 fingerprints = EphemeralRowFingerprintListPool.Rent();
                                 eph.EphRowFingerprints = fingerprints;
                             }
-                            if (eph.EphemeralArena is { } arena)
-                            {
-                                var record = SerializeMemRowToArena(rowSpan, arena);
-                                if (eph.EphFingerprintSet!.Add(fp) ||
-                                    !ContainsExactSerializedRow(
-                                        arena, fingerprints, rowIndex!, fp, record.Span))
-                                {
-                                    rowIndex!.TryAdd(fp, arena.Count);
-                                    arena.Commit(record);
-                                    fingerprints.Add(fp);
-                                }
-                                else
-                                {
-                                    arena.DiscardLast(record);
-                                }
-                            }
-                            else
-                            {
-                                var (record, pooled) = SerializeMemRowOwned(rowSpan);
-                                if (eph.EphFingerprintSet!.Add(fp) ||
-                                    !ContainsExactSerializedRow(
-                                        eph.EphRows!, fingerprints, rowIndex!, fp, record))
-                                {
-                                    rowIndex!.TryAdd(fp, eph.EphRowCount);
-                                    AddOwnedSerializedEphRow(eph.EphRows!, record, pooled);
-                                    fingerprints.Add(fp);
-                                }
-                                else
-                                {
-                                    DiscardSerializedRow(record, pooled);
-                                }
-                            }
+                            AddDistinctCompoundRow(eph, rowSpan, fp, eph.EphFingerprintSet!, fingerprints, rowIndex!,
+                                keepFirstPerBranch ? branchStart : int.MaxValue, replacedInBranch);
                             continue;
                         }
 
@@ -714,6 +667,78 @@ internal sealed partial class VdbeExecutor
         var variables = statement.Vdbe.AVar;
         for (int i = 0; i < argCount && i < variables.Length; i++)
             Copy(aMem[argBase + i], ref variables[i]);
+    }
+
+    internal const int CompoundKeepsFirstPerBranch = 0x100;
+
+    private void AddDistinctCompoundRow(
+        VdbeCursor eph,
+        Span<Mem> rowSpan,
+        RowFingerprint fp,
+        HashSet<RowFingerprint> fingerprintSet,
+        List<RowFingerprint> rowFingerprints,
+        Dictionary<RowFingerprint, int> rowIndex,
+        int replaceBelow,
+        HashSet<int>? replacedInBranch)
+    {
+        if (eph.EphemeralArena is { } arena)
+        {
+            var record = SerializeMemRowToArena(rowSpan, arena);
+            int existing = fingerprintSet.Add(fp)
+                ? -1
+                : FindSerializedRow(arena, rowFingerprints, rowIndex, fp, record.Span);
+            if (existing < 0)
+            {
+                rowIndex.TryAdd(fp, arena.Count);
+                arena.Commit(record);
+                rowFingerprints.Add(fp);
+            }
+            else if (ShouldReplaceCompoundRow(existing, replaceBelow, replacedInBranch) &&
+                     !arena.GetSpan(existing).SequenceEqual(record.Span))
+            {
+                arena.ReplaceRecord(existing, record);
+            }
+            else
+            {
+                arena.DiscardLast(record);
+            }
+            return;
+        }
+
+        var (owned, pooled) = SerializeMemRowOwned(rowSpan);
+        int found = fingerprintSet.Add(fp)
+            ? -1
+            : FindSerializedRow(eph.EphRows!, rowFingerprints, rowIndex, fp, owned);
+        if (found < 0)
+        {
+            rowIndex.TryAdd(fp, eph.EphRowCount);
+            AddOwnedSerializedEphRow(eph.EphRows!, owned, pooled);
+            rowFingerprints.Add(fp);
+        }
+        else if (eph.EphRows is EphemeralRowList trackedRows &&
+                 ShouldReplaceCompoundRow(found, replaceBelow, replacedInBranch))
+        {
+            trackedRows.ReplaceTracked(found, owned, pooled);
+        }
+        else
+        {
+            DiscardSerializedRow(owned, pooled);
+        }
+    }
+
+    private static bool ShouldReplaceCompoundRow(int existing, int replaceBelow, HashSet<int>? replacedInBranch)
+        => existing < replaceBelow && (replacedInBranch == null || replacedInBranch.Add(existing));
+
+    private string InSubqueryKey(in Mem value, Affinity affinity, int collation)
+    {
+        if (affinity == Affinity.None || (value.Flags & MemFlags.Null) != 0)
+            return CollatedSetKey(in value, collation);
+        var converted = new Mem();
+        ShallowCopy(value, ref converted);
+        VdbeMem.ApplyAffinity(ref converted, affinity, TextEncoding.Utf8);
+        string key = CollatedSetKey(in converted, collation);
+        converted.Release();
+        return key;
     }
 
     private static void SetInSubqueryRegister(ref Mem register, HashSet<string> values)

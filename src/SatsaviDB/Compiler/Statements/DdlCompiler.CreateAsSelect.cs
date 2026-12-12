@@ -19,14 +19,13 @@ internal static partial class DdlCompiler
         var table = SchemaObjectFactory.CreateTable(definition, schema, sqlText);
         table.Name = ct.Table;
 
-        bool isNonMainSchema = !string.IsNullOrEmpty(ct.Schema) &&
-                               !string.Equals(ct.Schema, "main", StringComparison.OrdinalIgnoreCase);
-        string tableTag = isNonMainSchema ? $"{ct.Schema}.{ct.Table}" : ct.Table;
-        string masterTag = isNonMainSchema ? $"{ct.Schema}.{CatalogWriter.MasterTable}" : CatalogWriter.MasterTable;
+        string targetSchema = schema.CanonicalSchema(ct.Schema);
+        table.Schema = targetSchema;
+        string tableTag = SchemaRouting.TableTag(table);
 
         int rootReg = b.AllocReg(1);
         b.AddOp4Str(Opcode.CreateBtree, 1, rootReg, 0, tableTag);
-        CatalogWriter.InsertRow(b, 0, "table", ct.Table, ct.Table, rootReg, sqlText, masterTag);
+        CatalogWriter.InsertRow(b, 0, "table", ct.Table, ct.Table, rootReg, sqlText, targetSchema);
 
         const int rowsCursor = 1;
         const int targetCursor = 2;
@@ -44,20 +43,18 @@ internal static partial class DdlCompiler
         for (int i = 0; i < columnCount; i++)
             b.AddOp3(Opcode.Column, rowsCursor, i, valuesReg + i);
         b.AddOp3(Opcode.NewRowid, targetCursor, rowidReg, 0);
+        ExprCompiler.EmitStorageAffinity(b, table, valuesReg, columnCount);
         b.AddOp3(Opcode.MakeRecord, valuesReg, columnCount, recordReg);
         b.AddOp3(Opcode.Insert, targetCursor, recordReg, rowidReg);
         b.AddOp2(Opcode.Next, rowsCursor, loopTop);
         b.ResolveLabel(endLabel);
         b.AddOp1(Opcode.Close, targetCursor);
         b.AddOp1(Opcode.Close, rowsCursor);
-        CatalogWriter.EmitSchemaCookieIncrement(b);
+        CatalogWriter.EmitSchemaCookieIncrement(b, targetSchema);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
 
-        if (isNonMainSchema)
-            schema.AddTableWithSchema(table, ct.Schema!);
-        else
-            schema.AddTable(table);
+        schema.AddTable(table);
     }
 
     private static List<(string Name, string Type)> DescribeResultColumns(Select select, DatabaseSchema schema)

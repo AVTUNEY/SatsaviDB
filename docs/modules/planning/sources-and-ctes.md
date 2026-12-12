@@ -63,7 +63,7 @@ None in this folder.
 
 All reproduced with the Release build unless marked.
 - **Recursive CTE LIMIT.** The counter fast paths decline when either part has LIMIT, OFFSET or ORDER BY, and `CompileRecursiveCte` stops adding rows once a non-negative integer-literal LIMIT is reached (seed included). OFFSET and non-literal LIMIT on a recursive CTE are still ignored.
-- **Counter overflow.** `TryComputeRecursiveCounterMax` computes the last value in 128-bit arithmetic and declines when it leaves the int64 range; the general loop then produces the REAL value SQLite produces (integer `+` overflow becomes REAL). A `max(x)` over a mix of integers and that REAL still returns the integer: comparisons convert int64 to double near 2^63 (not fixed).
+- **Counter overflow.** `TryComputeRecursiveCounterMax` computes the last value in 128-bit arithmetic and declines when it leaves the int64 range; the general loop then produces the REAL value SQLite produces (integer `+` overflow becomes REAL). Comparisons between an integer and a REAL are exact (`VdbeMem.CompareIntegerToReal`), so `max(x)` over a mix returns the REAL like SQLite.
 - **Alias shadowing a CTE.** `WITH x AS (SELECT 1 AS a) SELECT x.a FROM t AS x` returns 1 (from the CTE) instead of t's value: `RewriteCteSourceCursors` matches on alias as well as table name.
 - **`UNION` recursive CTE unsupported.** `WITH RECURSIVE c(x) AS (SELECT 1 UNION SELECT x+1 FROM c WHERE x<3) SELECT x FROM c` fails with "no such table: c": `MaterializePhysicalCtes` only recognises `CompoundOp.UnionAll` as recursive.
 - **Inlined CTE referenced elsewhere** fails with "no such table" ([access-paths.md](access-paths.md)).

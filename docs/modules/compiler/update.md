@@ -55,8 +55,8 @@ Builds before this change wrote the new key into the record but kept the old row
 `SET rowid = x` overwrote an ordinary column. For the alias column the **rowid is authoritative**: it is the
 b-tree key, every index entry carries it, and `WHERE id = ?` seeks by it. Reads through the expression compiler,
 UPDATE (OLD values) and DELETE use the rowid. `PRAGMA integrity_check` reports each such row as
-`rowid R of table T: INTEGER PRIMARY KEY column C stores V` (NULL counts as consistent;
-`SatsaviConnection.AppendRowidAliasIntegrityErrors`), so `VerifyIntegrityOnOpen` refuses such a file. Nothing is
+`rowid R of table T: INTEGER PRIMARY KEY column C stores V` (NULL counts as consistent; main-database tables
+only, `SatsaviConnection.AppendRowidAliasIntegrityErrors`), so `VerifyIntegrityOnOpen` refuses such a file. Nothing is
 repaired automatically; `UPDATE t SET <alias> = rowid` rewrites the affected records with the rowid. A column
 overwritten by the old `SET rowid` bug cannot be recovered.
 

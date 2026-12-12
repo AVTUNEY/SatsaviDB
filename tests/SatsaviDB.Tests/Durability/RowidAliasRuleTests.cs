@@ -144,6 +144,36 @@ public sealed class RowidAliasRuleTests : IDisposable
     }
 
     [Fact]
+    public void AttachedAndTempTables_KeepTheirRuleRowInTheirOwnCatalog()
+    {
+        string auxPath = Path.Combine(_tempDir, "aux.satsavi");
+        using (SatsaviConnection connection = DbHelper.OpenFile(_path))
+        {
+            DbHelper.Exec(connection, $"ATTACH '{auxPath}' AS aux");
+            DbHelper.Exec(connection, "CREATE TABLE aux.d(a INT PRIMARY KEY, b)");
+            DbHelper.Exec(connection, "INSERT INTO aux.d VALUES(5, 'x'), ('abc', 'y')");
+            DbHelper.Exec(connection, "ALTER TABLE aux.d RENAME TO e");
+            DbHelper.Exec(connection, "CREATE TEMP TABLE t(a INT PRIMARY KEY, b)");
+            DbHelper.Exec(connection, "INSERT INTO t VALUES(5, 'x'), ('abc', 'y')");
+            Assert.Equal(["1|5", "2|abc"], DbHelper.Query(connection, "SELECT rowid, a FROM t ORDER BY rowid")
+                .ConvertAll(row => string.Join("|", row)));
+            Assert.Equal("1", DbHelper.Scalar(connection,
+                $"SELECT count(*) FROM temp.satsavi_master WHERE type = '{RuleRowType}' AND name = 't'"));
+            Assert.Equal("0", DbHelper.Scalar(connection,
+                $"SELECT count(*) FROM main.satsavi_master WHERE type = '{RuleRowType}'"));
+            DbHelper.Exec(connection, "DETACH aux");
+        }
+
+        Assert.Equal(BaselineFormat, SatsaviFileFormat.Inspect(_path).SchemaFormat);
+        Assert.Equal(IntegerPrimaryKeyRuleFormat, SatsaviFileFormat.Inspect(auxPath).SchemaFormat);
+        using SatsaviConnection aux = DbHelper.OpenFile(auxPath);
+        Assert.Equal(["e|e|0"], RuleRows(aux));
+        Assert.Equal(["1|5", "2|abc"], DbHelper.Query(aux, "SELECT rowid, a FROM e ORDER BY rowid")
+            .ConvertAll(row => string.Join("|", row)));
+        Assert.Throws<SatsaviException>(() => DbHelper.Exec(aux, "INSERT INTO e VALUES(5, 'z')"));
+    }
+
+    [Fact]
     public void ReleasedBaselineFixtureCopy_UpgradesOnlyWhenARuleTableIsAdded()
     {
         string fixture = Path.Combine(AppContext.BaseDirectory, "Fixtures", "v1.0", "basic.satsavi");

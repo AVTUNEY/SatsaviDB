@@ -538,7 +538,7 @@ internal static class QueryOptimizer
             return select;
         if (sub.CompoundOp != CompoundOp.None || sub.Prior != null)
             return select;
-        if (AggregatesOrWindows(select) && ReshapesRows(sub))
+        if (AggregatesOrWindows(select) && (ReshapesRows(sub) || sub.OrderBy != null))
             return select;
 
         var outputMap = BuildDerivedOutputMap(sub);
@@ -1413,7 +1413,7 @@ internal static class QueryOptimizer
         if (column.PrimaryKey)
             return true;
 
-        var indexes = schema.IndexesForTable(table.Name ?? "");
+        var indexes = schema.IndexesForTable(table);
         for (int i = 0; i < indexes.Count; i++)
         {
             var index = indexes[i];

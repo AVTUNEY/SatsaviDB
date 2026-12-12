@@ -16,7 +16,8 @@ Runs every deterministic fault-injection and crash-recovery test once.
 Test filter (`FullyQualifiedName~` each):
 `FaultInjectingVfsTests`, `PagerCrashInjectionTests`, `PagerCrashRecoveryTests`,
 `WalCrashRecoveryTests`, `WalIoFaultTests`, `StorageRecoveryTests`,
-`RollbackJournalDurabilityTests`, `JournalPlaybackDurabilityTests`, `HardKill_AfterAcknowledgedCommits`.
+`RollbackJournalDurabilityTests`, `JournalPlaybackDurabilityTests`, `HardKill_AfterAcknowledgedCommits`,
+`MultiDatabaseCommitRecoveryTests`.
 
 - Pass criteria: `dotnet test` exits 0; prints
   `Durability fault-injection gate passed.`

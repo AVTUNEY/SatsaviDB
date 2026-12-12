@@ -70,6 +70,10 @@ Rules enforced by the harness:
   run with `--storage file --journal wal` (`BenchmarkOptions.ShouldRun`).
 - If `--rows` is below a selected case's `MinimumRows`, it prints the
   requirement to stderr and exits 2.
+- `concurrent_autocommit_w<n>` reopens the file after each run and fails unless it holds
+  `writers * (warmup + iterations)` rows and passes `PRAGMA integrity_check`
+  (`ValidateSatsaviConcurrentWrites`); `validation_rows` is that count and `validation_checksum`
+  combines `total(writer)` and `total(sequence)`. This runs after the measurement window.
 
 ### Output
 

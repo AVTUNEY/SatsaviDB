@@ -22,34 +22,168 @@ internal class DatabaseSchema
     public SatsaviDB.Execution.Mem[]? TriggerOldRow { get; set; }
     public TableInfo? TriggerTableInfo { get; set; }
 
-    public TableInfo? FindTable(string name, string schema = "main")
-    {
-        if (IsMainSchema(schema))
-            return _tables.TryGetValue(name, out var table) ? table : null;
-        return _tables.TryGetValue($"{schema}.{name}", out var attached) ? attached : null;
-    }
+    public static string QualifiedKey(string? schema, string name)
+        => IsMainSchema(schema) ? name : schema + "." + name;
 
-    private static bool IsMainSchema(string? schema)
+    public static bool IsMainSchema(string? schema)
         => string.IsNullOrEmpty(schema) || string.Equals(schema, "main", StringComparison.OrdinalIgnoreCase);
 
-    public TableInfo? FindTableInSchema(string name, string schemaName)
+    public static string KeyOf(TableInfo table) => QualifiedKey(table.Schema, table.Name);
+
+    private sealed class DatabaseList
     {
-        bool isMain = string.Equals(schemaName, "main", StringComparison.OrdinalIgnoreCase);
-        string key = isMain ? name : $"{schemaName}.{name}";
-        return _tables.TryGetValue(key, out var table) &&
-               string.Equals(table.Schema, schemaName, StringComparison.OrdinalIgnoreCase)
-            ? table
-            : null;
+        public string MainFile = "";
+        public readonly List<string> Names = new();
+        public readonly List<string> Files = new();
     }
 
-    public void AddTable(TableInfo t) { _tables[t.Name] = t; SchemaVersion++; }
+    private DatabaseList? _databases;
+
+    public IReadOnlyList<string> AttachedSchemaNames => (IReadOnlyList<string>?)_databases?.Names ?? Array.Empty<string>();
+
+    public IReadOnlyList<string> AttachedSchemaFiles => (IReadOnlyList<string>?)_databases?.Files ?? Array.Empty<string>();
+
+    public string MainFile
+    {
+        get => _databases?.MainFile ?? "";
+        internal set
+        {
+            if (value.Length > 0 || _databases != null)
+                (_databases ??= new DatabaseList()).MainFile = value;
+        }
+    }
+
+    internal void RegisterSchema(string schemaName, string file = "")
+    {
+        if (HasSchema(schemaName))
+            return;
+        _databases ??= new DatabaseList();
+        _databases.Names.Add(schemaName);
+        _databases.Files.Add(file);
+    }
+
+    internal void UnregisterSchema(string schemaName)
+    {
+        RemoveSchema(schemaName);
+        if (_databases == null)
+            return;
+        for (int i = _databases.Names.Count - 1; i >= 0; i--)
+        {
+            if (!string.Equals(_databases.Names[i], schemaName, StringComparison.OrdinalIgnoreCase))
+                continue;
+            _databases.Names.RemoveAt(i);
+            _databases.Files.RemoveAt(i);
+        }
+    }
+
+    public bool HasSchema(string? schemaName)
+    {
+        if (IsMainSchema(schemaName))
+            return true;
+        foreach (string name in AttachedSchemaNames)
+        {
+            if (string.Equals(name, schemaName, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    public string CanonicalSchema(string? schemaName)
+    {
+        if (IsMainSchema(schemaName))
+            return "main";
+        foreach (string name in AttachedSchemaNames)
+        {
+            if (string.Equals(name, schemaName, StringComparison.OrdinalIgnoreCase))
+                return name;
+        }
+        throw new SatsaviException($"unknown database {schemaName}", ResultCode.Error);
+    }
+
+    public IEnumerable<string> SearchOrder()
+    {
+        if (HasSchema(TempSchemaName))
+            yield return TempSchemaName;
+        yield return "main";
+        foreach (string name in AttachedSchemaNames)
+        {
+            if (!string.Equals(name, TempSchemaName, StringComparison.OrdinalIgnoreCase))
+                yield return name;
+        }
+    }
+
+    public const string TempSchemaName = "temp";
+
+    internal static Action<object>? TempSchemaFactory { get; set; }
+
+    internal object? TempSchemaOwner { get; set; }
+
+    public string EnsureTempSchema()
+    {
+        if (!HasSchema(TempSchemaName) && TempSchemaOwner is { } owner)
+            TempSchemaFactory?.Invoke(owner);
+        if (!HasSchema(TempSchemaName))
+            throw new SatsaviException("temporary objects are not available on this connection", ResultCode.Error);
+        return TempSchemaName;
+    }
+
+    public string? SearchSchemaOf(string tableName)
+    {
+        foreach (string schemaName in SearchOrder())
+        {
+            if (FindTable(tableName, schemaName) != null)
+                return schemaName;
+        }
+        return null;
+    }
+
+    public string? SearchSchemaOfIndex(string indexName)
+    {
+        foreach (string schemaName in SearchOrder())
+        {
+            if (FindIndex(indexName, schemaName) != null)
+                return schemaName;
+        }
+        return null;
+    }
+
+    public string? SearchSchemaOfTrigger(string triggerName)
+    {
+        foreach (string schemaName in SearchOrder())
+        {
+            if (FindTrigger(triggerName, schemaName) != null)
+                return schemaName;
+        }
+        return null;
+    }
+
+    public TableInfo? FindTableByKey(string key)
+        => _tables.TryGetValue(key, out var table) ? table : null;
+
+    public TableInfo? FindTable(string name, string schema = "main")
+        => _tables.TryGetValue(QualifiedKey(schema, name), out var table) ? table : null;
+
+    public TableInfo? FindTableInSchema(string name, string schemaName) => FindTable(name, schemaName);
+
+    public TableInfo? TableOf(IndexInfo index) => FindTable(index.TableName, index.Schema);
+
+    public void AddTable(TableInfo t) { _tables[KeyOf(t)] = t; SchemaVersion++; }
 
     public void RemoveTable(string name, string schema = "main")
-    { _tables.Remove(name); SchemaVersion++; }
+    { _tables.Remove(QualifiedKey(schema, name)); SchemaVersion++; }
 
     public IEnumerable<TableInfo> Tables => _tables.Values;
     public IEnumerable<TableInfo> AllTables() => _tables.Values;
     public bool HasTriggers => _triggers.Count != 0;
+
+    internal void MarkFtsTablesStale()
+    {
+        foreach (var table in _tables.Values)
+        {
+            if (table.IsFts5)
+                table.FtsIndexStale = true;
+        }
+    }
 
     internal void MarkStorageRebased()
     {
@@ -62,69 +196,79 @@ internal class DatabaseSchema
     public void AddTableWithSchema(TableInfo t, string schemaName)
     {
         t.Schema = schemaName;
-        _tables[$"{schemaName}.{t.Name}"] = t;
-        SchemaVersion++;
+        AddTable(t);
     }
 
-    public void RemoveSchemaPrefix(string schemaName)
+    public void RemoveSchema(string schemaName)
     {
-        string prefix = schemaName + ".";
-        var keys = new List<string>();
-        foreach (var k in _tables.Keys)
-            if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) keys.Add(k);
-        foreach (var k in keys) _tables.Remove(k);
-        if (keys.Count > 0) SchemaVersion++;
+        foreach (string indexName in _indexes.Values
+            .Where(index => string.Equals(index.Schema, schemaName, StringComparison.OrdinalIgnoreCase))
+            .Select(static index => index.Name).ToArray())
+            DropIndex(indexName);
+        foreach (TriggerInfo trigger in _triggers.Values
+            .Where(trigger => string.Equals(trigger.Schema, schemaName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trigger.TableSchema, schemaName, StringComparison.OrdinalIgnoreCase))
+            .ToArray())
+            DropTrigger(trigger.Name, trigger.Schema);
+        string[] keys = _tables
+            .Where(pair => string.Equals(pair.Value.Schema, schemaName, StringComparison.OrdinalIgnoreCase))
+            .Select(static pair => pair.Key).ToArray();
+        foreach (string key in keys)
+            _tables.Remove(key);
+        SchemaVersion++;
+        StatisticsVersion++;
     }
 
     public void AddIndex(IndexInfo idx)
     {
         _indexes[idx.Name] = idx;
-        if (!_indexesByTable.TryGetValue(idx.TableName, out var list))
-            _indexesByTable[idx.TableName] = list = new List<IndexInfo>();
+        string tableKey = idx.TableKey;
+        if (!_indexesByTable.TryGetValue(tableKey, out var list))
+            _indexesByTable[tableKey] = list = new List<IndexInfo>();
         list.Add(idx);
     }
 
-    public IndexInfo? FindIndex(string name)
-        => _indexes.TryGetValue(name, out var idx) ? idx : null;
+    public IndexInfo? FindIndex(string key)
+        => _indexes.TryGetValue(key, out var idx) ? idx : null;
+
+    public IndexInfo? FindIndex(string name, string? schema)
+        => FindIndex(QualifiedKey(schema, name));
 
     public IEnumerable<IndexInfo> AllIndexes() => _indexes.Values;
 
+    public IEnumerable<IndexInfo> IndexesInSchema(string schema)
+        => _indexes.Values.Where(index => string.Equals(index.Schema, schema, StringComparison.OrdinalIgnoreCase));
+
     internal void ResetMainSchema()
     {
-        var mainTables = _tables.Values
-            .Where(static table => string.Equals(table.Schema, "main",
-                StringComparison.OrdinalIgnoreCase))
-            .Select(static table => table.Name)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (string indexName in _indexes.Values
-            .Where(index => mainTables.Contains(index.TableName))
+            .Where(static index => IsMainSchema(index.Schema))
             .Select(static index => index.Name).ToArray())
             DropIndex(indexName);
-        foreach (string triggerName in _triggers.Values
-            .Where(trigger => mainTables.Contains(trigger.Table))
-            .Select(static trigger => trigger.Name).ToArray())
-            DropTrigger(triggerName);
+        foreach (TriggerInfo trigger in _triggers.Values
+            .Where(static trigger => IsMainSchema(trigger.Schema))
+            .ToArray())
+            DropTrigger(trigger.Name, trigger.Schema);
         foreach (string key in _tables
-            .Where(pair => string.Equals(pair.Value.Schema, "main",
-                StringComparison.OrdinalIgnoreCase))
+            .Where(static pair => IsMainSchema(pair.Value.Schema))
             .Select(static pair => pair.Key).ToArray())
             _tables.Remove(key);
         SchemaVersion++;
         StatisticsVersion++;
     }
 
-    public void DropIndex(string name)
+    public void DropIndex(string key)
     {
-        if (_indexes.TryGetValue(name, out var idx))
+        if (_indexes.TryGetValue(key, out var idx))
         {
-            _indexes.Remove(name);
-            if (_indexesByTable.TryGetValue(idx.TableName, out var list))
+            _indexes.Remove(key);
+            if (_indexesByTable.TryGetValue(idx.TableKey, out var list))
                 list.Remove(idx);
         }
     }
 
-    public IReadOnlyList<IndexInfo> IndexesForTable(string tableName)
-        => _indexesByTable.TryGetValue(tableName, out var list)
+    public IReadOnlyList<IndexInfo> IndexesForTable(TableInfo table)
+        => _indexesByTable.TryGetValue(KeyOf(table), out var list)
             ? list
             : Array.Empty<IndexInfo>();
 
@@ -176,43 +320,45 @@ internal class DatabaseSchema
 
     public void AddTrigger(TriggerInfo trig)
     {
-        _triggers[trig.Name] = trig;
-        if (!_triggersByTable.TryGetValue(trig.Table, out var list))
-            _triggersByTable[trig.Table] = list = new List<TriggerInfo>();
+        _triggers[QualifiedKey(trig.Schema, trig.Name)] = trig;
+        string tableKey = QualifiedKey(trig.TableSchema, trig.Table);
+        if (!_triggersByTable.TryGetValue(tableKey, out var list))
+            _triggersByTable[tableKey] = list = new List<TriggerInfo>();
         list.Add(trig);
     }
 
     public bool TriggerExists(string name, string schema = "main")
-        => _triggers.ContainsKey(name);
+        => _triggers.ContainsKey(QualifiedKey(schema, name));
 
-    public TriggerInfo? FindTrigger(string name)
-        => _triggers.TryGetValue(name, out var trigger) ? trigger : null;
+    public TriggerInfo? FindTrigger(string name, string? schema = "main")
+        => _triggers.TryGetValue(QualifiedKey(schema, name), out var trigger) ? trigger : null;
 
     public IEnumerable<TriggerInfo> AllTriggers() => _triggers.Values;
 
-    public IReadOnlyList<TriggerInfo> TriggersOnTable(string table)
-        => _triggersByTable.TryGetValue(table, out var list)
+    public IReadOnlyList<TriggerInfo> TriggersOnTable(TableInfo table)
+        => _triggersByTable.TryGetValue(KeyOf(table), out var list)
             ? list.ToArray()
             : Array.Empty<TriggerInfo>();
 
     internal void RenameTable(TableInfo table, string newName)
     {
-        string oldName = table.Name;
-        _tables.Remove(oldName);
+        string oldKey = KeyOf(table);
+        _tables.Remove(oldKey);
         table.Name = newName;
-        _tables[newName] = table;
-        if (_indexesByTable.Remove(oldName, out var indexes))
+        string newKey = KeyOf(table);
+        _tables[newKey] = table;
+        if (_indexesByTable.Remove(oldKey, out var indexes))
         {
             foreach (var index in indexes)
                 index.TableName = newName;
-            _indexesByTable[newName] = indexes;
+            _indexesByTable[newKey] = indexes;
         }
 
-        if (_triggersByTable.Remove(oldName, out var triggers))
+        if (_triggersByTable.Remove(oldKey, out var triggers))
         {
             foreach (var trigger in triggers)
                 trigger.Table = newName;
-            _triggersByTable[newName] = triggers;
+            _triggersByTable[newKey] = triggers;
         }
 
         SchemaVersion++;
@@ -220,31 +366,36 @@ internal class DatabaseSchema
 
     internal void ReplaceTable(TableInfo current, TableInfo replacement)
     {
-        if (_tables.TryGetValue(current.Name, out var existing) && ReferenceEquals(existing, current))
-            _tables[current.Name] = replacement;
+        string key = KeyOf(current);
+        if (_tables.TryGetValue(key, out var existing) && ReferenceEquals(existing, current))
+            _tables[key] = replacement;
         SchemaVersion++;
     }
 
     internal void ReplaceTrigger(TriggerInfo current, TriggerInfo replacement)
     {
-        DropTrigger(current.Name);
+        DropTrigger(current.Name, current.Schema);
         AddTrigger(replacement);
     }
 
     public void DropTrigger(string name, string schema = "main")
     {
-        if (_triggers.TryGetValue(name, out var trig))
+        if (_triggers.TryGetValue(QualifiedKey(schema, name), out var trig))
         {
-            _triggers.Remove(name);
-            if (_triggersByTable.TryGetValue(trig.Table, out var list))
+            _triggers.Remove(QualifiedKey(schema, name));
+            if (_triggersByTable.TryGetValue(QualifiedKey(trig.TableSchema, trig.Table), out var list))
                 list.Remove(trig);
         }
     }
 
-    public IEnumerable<TriggerInfo> TriggersForTable(string table, TriggerEvent evt, TriggerTiming timing,
+    public IEnumerable<TriggerInfo> TriggersForTable(TableInfo table, TriggerEvent evt, TriggerTiming timing,
+        IReadOnlyList<string>? updatedCols = null)
+        => TriggersForTable(KeyOf(table), evt, timing, updatedCols);
+
+    public IEnumerable<TriggerInfo> TriggersForTable(string tableKey, TriggerEvent evt, TriggerTiming timing,
         IReadOnlyList<string>? updatedCols = null)
     {
-        if (!_triggersByTable.TryGetValue(table, out var candidates))
+        if (!_triggersByTable.TryGetValue(tableKey, out var candidates))
             yield break;
 
         HashSet<string>? updatedColSet = null;
@@ -269,9 +420,12 @@ internal class DatabaseSchema
         }
     }
 
-    internal bool HasTriggerForTable(string table, TriggerEvent evt, TriggerTiming? timing = null)
+    internal bool HasTriggerForTable(TableInfo table, TriggerEvent evt, TriggerTiming? timing = null)
+        => HasTriggerForTable(KeyOf(table), evt, timing);
+
+    internal bool HasTriggerForTable(string tableKey, TriggerEvent evt, TriggerTiming? timing = null)
     {
-        if (!_triggersByTable.TryGetValue(table, out var candidates))
+        if (!_triggersByTable.TryGetValue(tableKey, out var candidates))
             return false;
 
         for (int i = 0; i < candidates.Count; i++)

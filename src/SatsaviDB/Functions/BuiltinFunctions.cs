@@ -237,10 +237,7 @@ internal static partial class BuiltinFunctions
 
         if (aNum && bNum)
         {
-            if (aInt && bInt) return a.I.CompareTo(b.I);
-            double da = aInt ? (double)a.I : a.R;
-            double db = bInt ? (double)b.I : b.R;
-            return da.CompareTo(db);
+            return VdbeMem.CompareNumbers(in a, in b);
         }
 
         bool aStr = (a.Flags & MemFlags.Str) != 0;

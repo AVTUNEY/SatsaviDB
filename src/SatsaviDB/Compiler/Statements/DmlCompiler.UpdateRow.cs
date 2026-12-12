@@ -58,7 +58,7 @@ internal static partial class DmlCompiler
                 ? [.. updatedColumns, table.Columns[_rowidAlias].Name]
                 : updatedColumns;
             _foreignKeys = ForeignKeysApply(table, schema) ? new ForeignKeyEmitter(b, ctx, schema) : null;
-            _hasBeforeTriggers = schema.TriggersForTable(upd.Table, TriggerEvent.Update, TriggerTiming.Before,
+            _hasBeforeTriggers = schema.TriggersForTable(table, TriggerEvent.Update, TriggerTiming.Before,
                 updatedColumns).Any();
             SelectIndexes();
         }
@@ -127,7 +127,7 @@ internal static partial class DmlCompiler
             }
 
             bool openAll = MovesRows || Mode == ConflictClause.Replace;
-            foreach (var index in _schema.IndexesForTable(_upd.Table))
+            foreach (var index in _schema.IndexesForTable(_table))
             {
                 bool maintained = MovesRows || IndexDependsOnAnyColumn(index, changed);
                 if (!maintained && !openAll)
@@ -215,7 +215,8 @@ internal static partial class DmlCompiler
 
             EmitNewRowid();
             EmitStoredGeneratedColumns();
-            TriggerCompiler.EmitTriggers(_upd.Table, TriggerEvent.Update, TriggerTiming.Before, _schema, _b,
+            ExprCompiler.EmitStorageAffinity(_b, _table, _newBase, _columnCount);
+            TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.Before, _schema, _b,
                 newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns);
             if (_hasBeforeTriggers)
                 _b.AddOp3(Opcode.NotExists, UpdateTableCursor, skipLabel, _oldRowid);
@@ -242,7 +243,7 @@ internal static partial class DmlCompiler
                     _foreignKeyColumns);
             }
 
-            TriggerCompiler.EmitTriggers(_upd.Table, TriggerEvent.Update, TriggerTiming.After, _schema, _b,
+            TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.After, _schema, _b,
                 newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns);
             if (_upd.Returning is { Count: > 0 })
                 EmitReturningFromRegs(_upd.Returning, _newBase, _columnCount, _newRowid, _table, _ctx, _b);

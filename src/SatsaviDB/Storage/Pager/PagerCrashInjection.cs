@@ -23,6 +23,9 @@ internal enum PagerCrashPoint
     AfterWalIndexPublishedFrameMapWrite,
     AfterWalIndexPublishedHeaderWrite,
     AfterWalIndexStagedClear,
+    AfterSuperJournalSync,
+    AfterSuperJournalTrailerWrite,
+    AfterSuperJournalDelete,
 }
 
 internal sealed class PagerCrashInjectionException : Exception

@@ -40,9 +40,17 @@ internal sealed partial class VdbeExecutor
             Mem argument = _v.AMem[argumentRegister];
             if ((argument.Flags & MemFlags.Str) != 0 && argument.Z != null)
                 tableName = Utf8Cache.GetOrCreate(argument.Z, 0, argument.N);
+            string? schemaName = null;
+            if (argumentCount >= 2)
+            {
+                Mem schemaArgument = _v.AMem[argumentRegister + 1];
+                if ((schemaArgument.Flags & MemFlags.Str) != 0 && schemaArgument.Z != null)
+                    schemaName = Utf8Cache.GetOrCreate(schemaArgument.Z, 0, schemaArgument.N);
+            }
             if (tableName != null && _v.Db is SatsaviConnection connection)
             {
-                var table = connection.Schema.FindTable(tableName, "main");
+                schemaName ??= connection.Schema.SearchSchemaOf(tableName) ?? "main";
+                var table = connection.Schema.FindTable(tableName, schemaName);
                 if (table != null)
                 {
                     var row = new Mem[6];

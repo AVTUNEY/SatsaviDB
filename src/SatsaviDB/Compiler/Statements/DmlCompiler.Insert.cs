@@ -24,7 +24,7 @@ internal static partial class DmlCompiler
 
         if (table.IsView)
         {
-            if (!schema.HasTriggerForTable(ins.Table, TriggerEvent.Insert, TriggerTiming.InsteadOf))
+            if (!schema.HasTriggerForTable(table, TriggerEvent.Insert, TriggerTiming.InsteadOf))
                 throw new SatsaviException($"cannot modify {ins.Table} because it is a view");
             CompileInsertIntoView(ins, table, b, schema);
             return;
@@ -83,7 +83,7 @@ internal static partial class DmlCompiler
                 int newReg = ctx.AllocTemp(Math.Max(nViewCols, row.Count));
                 for (int ci = 0; ci < row.Count; ci++)
                     ExprCompiler.Compile(row[ci], newReg + ci, ctx);
-                TriggerCompiler.EmitTriggers(ins.Table, TriggerEvent.Insert, TriggerTiming.InsteadOf, schema, b,
+                TriggerCompiler.EmitTriggers(table, TriggerEvent.Insert, TriggerTiming.InsteadOf, schema, b,
                     newRowBase: newReg, nCols: Math.Max(nViewCols, row.Count));
             }
         }
@@ -177,7 +177,7 @@ internal static partial class DmlCompiler
         bool singleRow = ins.DefaultValues || ins.Values is { Count: 1 };
         if (!singleRow || ins.SelectSource != null || ins.Returning is { Count: > 0 } ||
             ins.OnConflict == ConflictClause.Replace || ins.UpsertSetClauses is { Count: > 0 } ||
-            schema.HasTriggerForTable(ins.Table, TriggerEvent.Insert) ||
+            schema.HasTriggerForTable(table, TriggerEvent.Insert) ||
             (schema.ForeignKeysEnabled && table.ForeignKeys.Count > 0))
             return false;
         foreach (var index in indexes)

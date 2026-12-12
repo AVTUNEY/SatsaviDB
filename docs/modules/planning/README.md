@@ -24,7 +24,7 @@ SqlStatementCompiler.Compile(Select)
 ### Tier 1: `PhysicalPlanCompiler.TryCompile`
 File: `CodeGeneration/PhysicalPlanCompiler.cs`. Order of attempts (first match wins):
 1. On the raw AST (only `ResolveOrderByOutputReferences` applied): `TryCompileConstantRowProjection`, `TryCompileConstantDerivedTableProjection`, `TryCompileValuesSourceProjection`, `TryCompileTableValuedFunctionCountStar`, `TryCompileTableValuedFunctionProjection`, `TryCompileSubquerySourceProjection`.
-2. `SelectNormalizer.NormalizeForCompilation` (`src/SatsaviDB/Compiler/Select/SelectQueryNormalizer.cs`): runs `QueryOptimizer.Optimize` then `PhysicalJoinReorderRules.Apply`. Both mutate the `Select` in place (see [joins.md](joins.md), [access-paths.md](access-paths.md)).
+2. `SelectNormalizer.NormalizeForCompilation` (`src/SatsaviDB/Compiler/Select/SelectQueryNormalizer.cs`): runs `QueryOptimizer.Optimize`, `PhysicalJoinReorderRules.Apply`, then `ComparisonLiteralAffinity.Apply` (literals take the compared column's affinity, [access-paths.md](access-paths.md)). All mutate the `Select` in place (see [joins.md](joins.md), [access-paths.md](access-paths.md)).
 3. `TryCompileCaseBucketCount`.
 4. Gate: `CanCompileSimpleTableProjection`. If false, tier 1 gives up with a `rejectionReason`.
 5. `SelectPlanningPipeline.Plan` (`Core/SelectPlanningPipeline.cs`): `Binder.BindSelect` -> `LogicalOptimizer.Optimize` -> `LogicalPhysicalPlanBuilder.Build`. A `SatsaviException` here rejects tier 1.
@@ -32,7 +32,8 @@ File: `CodeGeneration/PhysicalPlanCompiler.cs`. Order of attempts (first match w
 7. `TryMatchSimpleProjectionAccess` on the physical tree, then a `switch` over `AccessKind` that calls `TableAccessEmitter` or `IndexAccessEmitter`. See [access-paths.md](access-paths.md).
 
 ### Tier 2: `PhysicalSelectCompiler.EmitSelect`
-File: `CodeGeneration/PhysicalSelectCompiler.cs`. Order:
+File: `CodeGeneration/PhysicalSelectCompiler.cs`; the other `PhysicalSelectCompiler.*` parts hold specialized
+emission for SELECT shapes the generic node emitter does not handle. Order:
 1. `SelectNormalizer.NormalizeForCompilation` again (on the same, already-normalised `Select` when tier 1 rejected).
 2. `SelectPlanBuilder.Build` (`Core/SelectPlanBuilder.cs`): clone, `JoinOrderPlanner.Plan`/`ApplyBestOrder`, single-table `AccessPathPlanner.Plan`, `BuildJoinStrategies`, relational and physical trees, `PlanCostEstimator.Estimate`, `PlanInvariantValidator.Validate`. The executed `Select` is the planner's clone (`plannedForExecution`).
 3. `PlanInvariantValidator.Validate` a second time.

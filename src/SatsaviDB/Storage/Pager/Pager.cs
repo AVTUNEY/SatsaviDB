@@ -33,7 +33,7 @@ internal readonly record struct PagerOperationalMetrics(
     int DirtyPages,
     int CachedPages);
 
-internal sealed class Pager : IDisposable
+internal sealed partial class Pager : IDisposable
 {
     private string _filename;
     private string _journalPath;
@@ -544,6 +544,12 @@ internal sealed class Pager : IDisposable
                 rc = IncrementChangeCounter();
                 if (rc != ResultCode.OK) return rc;
 
+                if (superJournal != null)
+                {
+                    rc = WriteSuperJournalTrailer(superJournal);
+                    if (rc != ResultCode.OK) return rc;
+                }
+
                 bool syncEnabled = !noSync &&
                     (_flags & PagerFlags.SynchronousMask) != PagerFlags.SynchronousOff;
                 if (syncEnabled)
@@ -597,6 +603,7 @@ internal sealed class Pager : IDisposable
 
         UnlockDb(LockType.None);
         ReleaseAllWriteSnapshots();
+        _superJournalPath = null;
         _state = _memDb ? PagerState.Reader : PagerState.Open;
         return ResultCode.OK;
     }
@@ -612,7 +619,11 @@ internal sealed class Pager : IDisposable
             _pcache.RestoreSnapshot(_memTransactionSnapshot);
             rc = ResultCode.OK;
         }
-        else
+        else if (IsCommittedBySuperJournal(out rc))
+        {
+            _dbOrigSize = _dbSize;
+        }
+        else if (rc == ResultCode.OK)
         {
             rc = ReopenJournalForPlayback();
             if (rc == ResultCode.OK)
@@ -631,6 +642,9 @@ internal sealed class Pager : IDisposable
                 rc = DeleteJournal();
             else
                 KeepJournalForRecovery();
+            if (rc == ResultCode.OK)
+                rc = DeleteSuperJournalIfUnreferenced(_superJournalPath);
+            _superJournalPath = null;
         }
         UnlockDb(LockType.None);
         ReleaseSavepointSnapshots(0);
@@ -1074,8 +1088,9 @@ internal sealed class Pager : IDisposable
         if (_wal == null || !_wal.TryGetIncrementalChangedPages(out var pages))
             return false;
 
-        foreach (uint pgno in pages)
+        for (int i = 0; i < pages.Count; i++)
         {
+            uint pgno = pages[i];
             if (pgno == 1) continue;
             var page = _pcache.Fetch(pgno, create: false);
             if (page == null) continue;
@@ -1085,8 +1100,9 @@ internal sealed class Pager : IDisposable
         }
 
         _contentVersion++;
-        foreach (uint pgno in pages)
+        for (int i = 0; i < pages.Count; i++)
         {
+            uint pgno = pages[i];
             if (pgno == 1)
             {
                 pageOneChanged = true;
@@ -1479,6 +1495,17 @@ internal sealed class Pager : IDisposable
         if (journalNRec > maxRecords)
             return ResultCode.Corrupt;
 
+        rc = ReadSuperJournalTrailer(_jfd, JournalHeader.Size + (long)journalNRec * recSize,
+            fileSize, out string? superJournal);
+        if (rc != ResultCode.OK) return rc;
+        if (superJournal != null)
+        {
+            rc = _vfs.Access(superJournal, AccessType.Exists, out bool superJournalExists);
+            if (rc != ResultCode.OK) return rc;
+            if (!superJournalExists)
+                return DeleteJournal();
+        }
+
         if (journalDbSize > 0)
             _dbSize = journalDbSize;
 
@@ -1488,7 +1515,8 @@ internal sealed class Pager : IDisposable
         rc = SyncDatabaseAfterPlayback();
         if (rc != ResultCode.OK) return rc;
 
-        return DeleteJournal();
+        rc = DeleteJournal();
+        return rc == ResultCode.OK ? DeleteSuperJournalIfUnreferenced(superJournal) : rc;
     }
 
     private ResultCode PlaybackJournal(bool wholeFile)
@@ -1516,7 +1544,9 @@ internal sealed class Pager : IDisposable
         long maxRecords = (fileSize - JournalHeader.Size) / recSize;
 
         int recordsToReplay = journalNRec;
-        if (recordsToReplay < 0)
+        if (recordsToReplay < 0 && _superJournalPath != null)
+            recordsToReplay = (int)_nRec;
+        else if (recordsToReplay < 0)
             recordsToReplay = (int)Math.Min(int.MaxValue, maxRecords);
         else if (recordsToReplay > maxRecords)
             recordsToReplay = (int)maxRecords;
@@ -1588,7 +1618,7 @@ internal sealed class Pager : IDisposable
         if (_memDb || _fd == null) return ResultCode.OK;
         if (_eLock >= type) return ResultCode.OK;
 
-        var started = _busyTimeoutMs > 0 ? Stopwatch.StartNew() : null;
+        long started = _busyTimeoutMs > 0 ? Stopwatch.GetTimestamp() : 0;
         int attempt = 0;
         while (true)
         {
@@ -1608,17 +1638,21 @@ internal sealed class Pager : IDisposable
             }
             else
             {
-                if (started == null || started.ElapsedMilliseconds >= _busyTimeoutMs)
+                long waited = started == 0 ? 0 : LockWaitMilliseconds(started);
+                if (started == 0 || waited >= _busyTimeoutMs)
                 {
-                    if (started != null)
-                        Interlocked.Add(ref _lockWaitMilliseconds, started.ElapsedMilliseconds);
+                    if (started != 0)
+                        Interlocked.Add(ref _lockWaitMilliseconds, waited);
                     return rc;
                 }
-                int remaining = _busyTimeoutMs - (int)started.ElapsedMilliseconds;
+                int remaining = _busyTimeoutMs - (int)waited;
                 Thread.Sleep(Math.Min(5, Math.Max(1, remaining)));
             }
         }
     }
+
+    private static long LockWaitMilliseconds(long startedTimestamp)
+        => (long)Stopwatch.GetElapsedTime(startedTimestamp).TotalMilliseconds;
 
     private void UnlockDb(LockType type)
     {

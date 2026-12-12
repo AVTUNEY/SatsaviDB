@@ -17,6 +17,7 @@ internal class ColumnInfo
     public Expr? DefaultExpr;
     public string? DefaultValue;
     public bool Autoincrement;
+    public Execution.Affinity? ResultAffinity;
 }
 
 internal class ForeignKeyInfo
@@ -142,6 +143,7 @@ internal class TriggerInfo
 {
     public string Name = "";
     public string Schema = "main";
+    public string TableSchema = "main";
     public TriggerTiming Timing;
     public TriggerEvent Event;
     public string Table = "";

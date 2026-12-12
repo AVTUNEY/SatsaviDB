@@ -34,7 +34,7 @@ internal static partial class DmlCompiler
             _schema = schema;
             Context = new CompileContext { Builder = b, Schema = schema };
             Context.Tables.Add((ins.Table, table, InsertTableCursor));
-            Indexes = schema.IndexesForTable(ins.Table);
+            Indexes = schema.IndexesForTable(table);
             _columnCount = Math.Max(table.Columns.Count, 1);
             _rowidAlias = RowidAliasColumn(table);
             _explicitRowidPosition = targets.IndexOf(ExplicitRowidTarget);
@@ -148,6 +148,8 @@ internal static partial class DmlCompiler
             }
 
             EmitDefaultsAndGeneratedColumns(supplied);
+            if (!_table.IsFts5 && !_table.IsRTree)
+                ExprCompiler.EmitStorageAffinity(_b, _table, _baseReg, _columnCount);
             if (_table.IsStrict)
                 EmitStrictTypeChecks(_table, _baseReg, _b);
             EmitRowid();
@@ -155,7 +157,7 @@ internal static partial class DmlCompiler
             EmitPrimaryKeyConflict(rowDone, upsertLabel);
             EmitUniqueConflicts(rowDone, upsertLabel);
 
-            TriggerCompiler.EmitTriggers(_ins.Table, TriggerEvent.Insert, TriggerTiming.Before, _schema, _b,
+            TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.Before, _schema, _b,
                 newRowBase: _baseReg, nCols: _columnCount);
             _b.AddOp3(Opcode.MakeRecord, _baseReg, _columnCount, _recordReg);
             _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
@@ -165,7 +167,7 @@ internal static partial class DmlCompiler
                 new ForeignKeyEmitter(_b, Context, _schema).EmitChildChecks(_table, _baseReg, null);
             if (_ins.Returning is { Count: > 0 })
                 EmitReturningFromRegs(_ins.Returning, _baseReg, _columnCount, _rowidReg, _table, Context, _b);
-            TriggerCompiler.EmitTriggers(_ins.Table, TriggerEvent.Insert, TriggerTiming.After, _schema, _b,
+            TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.After, _schema, _b,
                 newRowBase: _baseReg, nCols: _columnCount);
 
             if (HasUpsertUpdate)
@@ -456,6 +458,7 @@ internal static partial class DmlCompiler
                 if (column >= 0)
                     _b.AddOp2(Opcode.SCopy, valuesReg + i, updateBase + column);
             }
+            ExprCompiler.EmitStorageAffinity(_b, _table, updateBase, _columnCount);
 
             if (_rowidAlias >= 0)
                 _b.AddOp2(Opcode.SCopy, updatedRowid, updateBase + _rowidAlias);

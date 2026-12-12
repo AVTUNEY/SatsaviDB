@@ -41,6 +41,7 @@ mode, and none of them is deleted on close.
 |------|-----------|---------|----------|
 | `<db>` | `Pager.Open` via VFS (`OpenFlags.MainDb`) | Database pages | Yes |
 | `<db>-journal` | `Pager.JournalPage` via VFS (`MainJournal`) | Rollback before-images; deleted/truncated/zeroed at commit | Yes (commit point) |
+| `<db>-mjXXXXXXXX` | `MultiDatabaseCommit` (main database of a multi-file commit, `SuperJournal`) | Child journal names; its deletion commits a multi-file transaction | Yes (commit point) |
 | `<db>-wal` | `Wal.Open` via VFS (`OpenFlags.Wal`) | Appended page frames; deleted only by `Pager.LeaveWal` when leaving WAL mode | Yes |
 | `<db>-shm` | `WalIndexFile` ctor, direct `FileStream` + memory map (bypasses VFS) | Published/staged WAL state, reader and process slots, frame-map ring (71,824 bytes) | No; rebuilt from `-wal` |
 | `<db>-shm.coord-lock` | `WalIndexFile.PersistentByteLock` | Short coordination lock around `-shm` updates | No |

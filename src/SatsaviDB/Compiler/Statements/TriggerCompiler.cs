@@ -7,8 +7,9 @@ internal static class TriggerCompiler
 {
     internal static void Compile(CreateTriggerStmt ct, VdbeBuilder b, DatabaseSchema schema)
     {
-        DdlCompiler.RejectTemp(ct.Temp, ct.Schema, "triggers");
-        if (schema.TriggerExists(ct.Name, ct.Schema ?? "main"))
+        bool temp = ct.Temp || DdlCompiler.IsTempSchema(ct.Schema);
+        string targetSchema = DdlCompiler.CreationSchema(ct.Temp, ct.Schema, "trigger", schema);
+        if (schema.TriggerExists(ct.Name, targetSchema))
         {
             if (!ct.IfNotExists)
                 throw new SatsaviException($"trigger {ct.Name} already exists", ResultCode.Error);
@@ -17,8 +18,13 @@ internal static class TriggerCompiler
             return;
         }
 
-        var table = schema.FindTable(ct.Table, ct.Schema ?? "main")
-            ?? throw new SatsaviException($"no such table: {ct.Schema ?? "main"}.{ct.Table}", ResultCode.Error);
+        string tableSchema = ct.TableSchema != null
+            ? schema.HasSchema(ct.TableSchema) ? schema.CanonicalSchema(ct.TableSchema) : ct.TableSchema
+            : temp ? schema.SearchSchemaOf(ct.Table) ?? targetSchema : targetSchema;
+        if (!temp && !string.Equals(tableSchema, targetSchema, StringComparison.OrdinalIgnoreCase))
+            throw new SatsaviException($"trigger {ct.Name} cannot reference objects in database {tableSchema}", ResultCode.Error);
+        var table = schema.FindTable(ct.Table, tableSchema)
+            ?? throw new SatsaviException($"no such table: {tableSchema}.{ct.Table}", ResultCode.Error);
         if (string.Equals(table.Name, CatalogWriter.MasterTable, StringComparison.OrdinalIgnoreCase))
             throw new SatsaviException("cannot create trigger on system table", ResultCode.Error);
         if (table.IsView && ct.Timing != TriggerTiming.InsteadOf)
@@ -31,14 +37,14 @@ internal static class TriggerCompiler
             throw new SatsaviException("CREATE TRIGGER requires its source text", ResultCode.Error);
 
         string sql = SchemaSqlRewriter.CatalogStatementText(ct.OriginalSql);
-        var trigger = SchemaObjectFactory.CreateTrigger(ct, sql);
+        var trigger = SchemaObjectFactory.CreateTrigger(ct, sql, targetSchema, table.Schema);
         trigger.Table = table.Name;
 
         int initAddr = b.AddOp1(Opcode.Init, 0);
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
-        CatalogWriter.InsertRow(b, 0, "trigger", ct.Name, table.Name, 0, sql);
-        CatalogWriter.EmitSchemaCookieIncrement(b);
+        CatalogWriter.InsertRow(b, 0, "trigger", ct.Name, table.Name, 0, sql, targetSchema);
+        CatalogWriter.EmitSchemaCookieIncrement(b, targetSchema);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
         schema.AddTrigger(trigger);
@@ -46,12 +52,14 @@ internal static class TriggerCompiler
 
     internal static void Compile(DropTriggerStmt dt, VdbeBuilder b, DatabaseSchema schema)
     {
-        DdlCompiler.RejectTempTarget(dt.Schema, "trigger", dt.Name);
-        var trigger = schema.FindTrigger(dt.Name);
+        var trigger = dt.Schema != null && !schema.HasSchema(dt.Schema)
+            ? null
+            : schema.FindTrigger(dt.Name, dt.Schema ?? "main");
         if (trigger == null)
         {
             if (!dt.IfExists)
-                throw new SatsaviException($"no such trigger: {dt.Name}", ResultCode.Error);
+                throw new SatsaviException(
+                    $"no such trigger: {(dt.Schema == null ? dt.Name : dt.Schema + "." + dt.Name)}", ResultCode.Error);
             b.AddOp0(Opcode.Halt);
             b.SetNumCols(0);
             return;
@@ -60,14 +68,14 @@ internal static class TriggerCompiler
         int initAddr = b.AddOp1(Opcode.Init, 0);
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
-        CatalogWriter.DeleteRow(b, 0, "trigger", CatalogWriter.NameOf(trigger));
-        CatalogWriter.EmitSchemaCookieIncrement(b);
+        CatalogWriter.DeleteRow(b, 0, "trigger", CatalogWriter.NameOf(trigger), trigger.Schema);
+        CatalogWriter.EmitSchemaCookieIncrement(b, trigger.Schema);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
-        schema.DropTrigger(trigger.Name);
+        schema.DropTrigger(trigger.Name, trigger.Schema);
     }
 
-    internal static void EmitTriggers(string table, TriggerEvent evt, TriggerTiming timing,
+    internal static void EmitTriggers(TableInfo table, TriggerEvent evt, TriggerTiming timing,
         DatabaseSchema schema, VdbeBuilder b,
         int newRowBase = 0, int nCols = 0, int oldRowBase = 0,
         IReadOnlyList<string>? updatedCols = null)
@@ -78,7 +86,7 @@ internal static class TriggerCompiler
             foreach (var bodyStmt in trig.Body)
             {
                 string sql = StatementSerializer.ToSql(bodyStmt);
-                string encoded = table + "\x01" + whenSql + "\x02" + sql;
+                string encoded = DatabaseSchema.KeyOf(table) + "\x01" + whenSql + "\x02" + sql;
                 b.AddOp4Str(Opcode.VCallStmt, newRowBase, nCols, oldRowBase, encoded);
             }
         }

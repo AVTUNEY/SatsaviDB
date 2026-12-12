@@ -148,7 +148,7 @@ internal static class PhysicalJoinReorderRules
         if (!TryGetDimensionFactJoin(fact.JoinOn, dimAlias, factAlias, dimTable, factTable,
                 out var factJoinColumn))
             return;
-        if (!HasUnfilteredIndexStartingWith(schema, factTable.Name, factJoinColumn))
+        if (!HasUnfilteredIndexStartingWith(schema, factTable, factJoinColumn))
             return;
 
         sel.From[0] = CloneFromItem(fact, JoinType.None, null);
@@ -568,7 +568,7 @@ internal static class PhysicalJoinReorderRules
             return false;
         if (QueryPlanningHelpers.IsIntegerPrimaryKey(col))
             return true;
-        return HasUnfilteredIndexStartingWith(schema, innerTable.Name, col.Name);
+        return HasUnfilteredIndexStartingWith(schema, innerTable, col.Name);
     }
 
     private static bool ExprRefsOtherAlias(Expr? expr, string alias)
@@ -699,9 +699,9 @@ internal static class PhysicalJoinReorderRules
         return false;
     }
 
-    private static bool HasUnfilteredIndexStartingWith(DatabaseSchema schema, string tableName, string columnName)
+    private static bool HasUnfilteredIndexStartingWith(DatabaseSchema schema, TableInfo table, string columnName)
     {
-        foreach (var index in schema.IndexesForTable(tableName))
+        foreach (var index in schema.IndexesForTable(table))
         {
             if (index.WhereExpr == null &&
                 index.Columns.Count > 0 &&

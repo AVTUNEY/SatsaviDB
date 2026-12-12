@@ -4,7 +4,6 @@ using SatsaviDB.Execution;
 
 namespace SatsaviDB.Compiler;
 
-// Specialized physical-plan emission for SELECT shapes not handled by the generic node emitter.
 internal static partial class PhysicalSelectCompiler
 {
     private static void CompileIndexPrefix(QueryPlan plan, int destReg, CompileContext ctx)
@@ -53,6 +52,8 @@ internal static partial class PhysicalSelectCompiler
                 ExprCompiler.CompileWithColumnCache(keyExprs[i], targetReg + i, ctx, columnRegs);
             else
                 ExprCompiler.Compile(keyExprs[i], targetReg + i, ctx);
+            if (probe.KeyAffinities != null && i < probe.KeyAffinities.Count)
+                ExprCompiler.EmitValueAffinity(ctx.Builder, targetReg + i, probe.KeyAffinities[i]);
         }
     }
 }

@@ -46,30 +46,28 @@ internal partial class CompileContext
         return (0, 0, null);
     }
 
-    public bool TryResolveRowidName(string? tbl, string colName, out int cursor)
+    public int InlineScopeDepth;
+
+    public static bool IsRowidName(string? name)
+        => string.Equals(name, "rowid", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(name, "oid", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(name, "_rowid_", StringComparison.OrdinalIgnoreCase);
+
+    public bool TryResolveRowidCursor(string? tbl, out int cursor)
     {
-        cursor = 0;
-        if (!string.Equals(colName, "rowid", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(colName, "oid", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(colName, "_rowid_", StringComparison.OrdinalIgnoreCase))
-            return false;
         for (int n = 0; n < Tables.Count; n++)
         {
-            var (alias, table, tableCursor) = Tables[ScopeOrderIndex(n)];
+            var (alias, table, candidate) = Tables[ScopeOrderIndex(n)];
             if (tbl != null &&
                 !(alias != null && string.Equals(alias, tbl, StringComparison.OrdinalIgnoreCase)) &&
                 !string.Equals(table.Name, tbl, StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (table.WithoutRowid)
-                return false;
-            cursor = tableCursor;
+            cursor = candidate;
             return true;
         }
-
+        cursor = 0;
         return false;
     }
-
-    public int InlineScopeDepth;
 
     private int ScopeOrderIndex(int n)
     {
@@ -306,7 +304,8 @@ internal static partial class ExprCompiler
                         }
                     }
                     var (cursor, col, colInfo) = ctx.ResolveColumnFull(expr.TableName, expr.Name ?? "");
-                    if (colInfo == null && ctx.TryResolveRowidName(expr.TableName, expr.Name ?? "", out int rowidCursor))
+                    if (colInfo == null && CompileContext.IsRowidName(expr.Name) &&
+                        ctx.TryResolveRowidCursor(expr.TableName, out int rowidCursor))
                     {
                         b.AddOp2(Opcode.Rowid, rowidCursor, targetReg);
                     }
@@ -315,7 +314,7 @@ internal static partial class ExprCompiler
                     }
                     else if (colInfo?.IsGenerated == true && !colInfo.IsStored && colInfo.GeneratedExpr != null)
                     {
-                        Compile(colInfo.GeneratedExpr, targetReg, ctx);
+                        CompileVirtualGeneratedColumn(colInfo, targetReg, ctx);
                     }
                     else if (colInfo != null && QueryPlanningHelpers.IsIntegerPrimaryKey(colInfo))
                     {
@@ -330,7 +329,7 @@ internal static partial class ExprCompiler
 
             case ExprKind.Rowid:
                 {
-                    int cursor = ctx.Tables.Count > 0 ? ctx.Tables[0].Cursor : 0;
+                    ctx.TryResolveRowidCursor(expr.TableName, out int cursor);
                     b.AddOp2(Opcode.Rowid, cursor, targetReg);
                     break;
                 }
@@ -353,6 +352,7 @@ internal static partial class ExprCompiler
                         }
                     }
                     b.AddOp2(Opcode.Variable, varNum, targetReg);
+                    EmitValueAffinity(b, targetReg, expr.ComparisonAffinity);
                     break;
                 }
 
@@ -390,8 +390,8 @@ internal static partial class ExprCompiler
                     Compile(lo, loReg, ctx);
                     Compile(hi, hiReg, ctx);
 
-                    EmitComparison(Opcode.Ge, xReg, loReg, geReg, ctx, ComparisonCollation(x, lo, ctx));
-                    EmitComparison(Opcode.Le, xReg, hiReg, leReg, ctx, ComparisonCollation(x, hi, ctx));
+                    EmitComparison(Opcode.Ge, xReg, loReg, geReg, ctx, ComparisonCollation(x, lo, ctx), ComparisonAffinity(x, lo, ctx));
+                    EmitComparison(Opcode.Le, xReg, hiReg, leReg, ctx, ComparisonCollation(x, hi, ctx), ComparisonAffinity(x, hi, ctx));
                     b.AddOp3(Opcode.And, geReg, leReg, targetReg);
                     if (expr.Negated)
                         b.AddOp2(Opcode.Not, targetReg, targetReg);
@@ -428,6 +428,7 @@ internal static partial class ExprCompiler
                             b.AddOp2(Opcode.Integer, 1, hasNullReg);
                             b.AddOp2(Opcode.Goto, 0, valueDone);
                             b.ResolveLabel(nonNullValue);
+                            EmitValueAffinity(b, valReg, InListAffinity(expr, ctx));
                             b.AddOp3(Opcode.EphAdd, setReg, 0, valReg);
                             b.ResolveLabel(valueDone);
                         }
@@ -436,6 +437,7 @@ internal static partial class ExprCompiler
 
                         int lhsReg = ctx.AllocTemp();
                         Compile(expr.Args[0], lhsReg, ctx);
+                        EmitValueAffinity(b, lhsReg, InListAffinity(expr, ctx));
                         int nullLabel = b.MakeLabel();
                         int foundLabel = b.MakeLabel();
                         int noNullLabel = b.MakeLabel();
@@ -478,7 +480,7 @@ internal static partial class ExprCompiler
                         b.AddOp2(Opcode.Integer, 1, hasNullReg2);
                         b.AddOp2(Opcode.Goto, 0, valueDone);
                         b.ResolveLabel(nonNullValue);
-                        EmitCompareJump(b, Opcode.Eq, lhsReg2, foundLabel2, valReg, InListCollation(expr, i, ctx));
+                        EmitCompareJump(b, Opcode.Eq, lhsReg2, foundLabel2, valReg, InListCollation(expr, i, ctx), InListAffinity(expr, ctx));
                         b.ResolveLabel(valueDone);
                     }
 
@@ -502,10 +504,13 @@ internal static partial class ExprCompiler
 
                     int setReg = ctx.AllocTemp();
                     b.AddOp2(Opcode.Null, 0, setReg);
-                    EmitSubqueryEval(expr.SubSelect!, setReg, 4, ctx);
+                    Affinity inAffinity = InSelectAffinity(expr, ctx);
+                    int inCollation = DistinctKeyEmission.CollationCode(InSelectCollation(expr, ctx));
+                    EmitSubqueryEval(expr.SubSelect!, setReg, InSubqueryMode(inAffinity, inCollation), ctx);
 
                     int lhsReg = ctx.AllocTemp();
                     Compile(expr.Args![0], lhsReg, ctx);
+                    EmitValueAffinity(b, lhsReg, inAffinity);
 
                     int oneReg = ctx.AllocTemp();
                     int twoReg = ctx.AllocTemp();
@@ -519,7 +524,8 @@ internal static partial class ExprCompiler
                     int emptyLabel = b.MakeLabel();
                     int endLabel = b.MakeLabel();
                     b.AddOp2(Opcode.IsNull, lhsReg, lhsNullLabel);
-                    b.AddOp3(Opcode.EphHas, setReg, foundLabel, lhsReg);
+                    int hasAddr = b.AddOp3(Opcode.EphHas, setReg, foundLabel, lhsReg);
+                    b.Vdbe.AOp[hasAddr].P5 = (ushort)inCollation;
 
                     b.AddOp3(Opcode.BitAnd, setReg, twoReg, stateReg);
                     b.AddOp2(Opcode.IfNot, stateReg, noNullLabel);

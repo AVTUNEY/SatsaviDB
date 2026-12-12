@@ -40,9 +40,11 @@ rowid; that defect is fixed separately (update.md) and records which still disag
    foreign keys and AUTOINCREMENT validation follow the table's rule without knowing it.
 4. **Lifetime of the marker.** `SatsaviConnection.LoadSchema` reads marker rows before the table rows.
    ALTER TABLE rebuilds keep the table's rule; RENAME TO renames the marker row; DROP TABLE deletes it.
-5. **Scope limits.** WITHOUT ROWID tables keep the old rule under both (they are stored as rowid tables,
-   schema.md). Tables created in attached databases keep the old rule and write no marker, because the
-   format bump and catalog writes address the main database.
+5. **Schemas and scope limits.** The marker row lives in the catalog of the table's own database (main,
+   an attached file or TEMP, `CatalogWriter.InsertRowidRuleRow(..., schema)`), and the format bump goes to
+   that database's header (ADR-0021 routing), so every schema follows SQLite's rule for new tables and an
+   attached file carries its own marker when it is opened alone. Each schema load reads its own markers.
+   WITHOUT ROWID tables keep the old rule under both (they are stored as rowid tables, schema.md).
 
 Policy check (`docs/file-format-policy.md`): no byte of formats 4/5 is reinterpreted (format 6 is format 5
 plus one catalog row kind); every table in an existing file keeps its interpretation; page, record, WAL and

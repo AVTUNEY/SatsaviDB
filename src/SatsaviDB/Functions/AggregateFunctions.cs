@@ -31,6 +31,52 @@ internal static class AggregateFunctions
 
         A("first", 1, FirstStep, FirstFinal);
         A("last", 1, LastStep, LastFinal);
+
+        RegisterCollatedVariants("NOCASE", "__nocase");
+        RegisterCollatedVariants("RTRIM", "__rtrim");
+    }
+
+    private static void RegisterCollatedVariants(string collation, string suffix)
+    {
+        A("min" + suffix, 1, (agg, args) => CollatedMinMaxStep(agg, args, collation, isMax: false), MinFinal);
+        A("max" + suffix, 1, (agg, args) => CollatedMinMaxStep(agg, args, collation, isMax: true), MaxFinal);
+        A("__count_distinct" + suffix, 1, (agg, args) =>
+        {
+            if (TryAddDistinctValue(agg, args, collation))
+                agg.Long0++;
+        }, CountDistinctFinal);
+        A("__sum_distinct" + suffix, 1, (agg, args) =>
+        {
+            if (TryAddDistinctValue(agg, args, collation))
+                SumStep(agg, args);
+        }, SumFinal);
+        A("__total_distinct" + suffix, 1, (agg, args) =>
+        {
+            if (TryAddDistinctValue(agg, args, collation))
+                TotalStep(agg, args);
+        }, TotalFinal);
+        A("__avg_distinct" + suffix, 1, (agg, args) =>
+        {
+            if (TryAddDistinctValue(agg, args, collation))
+                AvgStep(agg, args);
+        }, AvgFinal);
+    }
+
+    private static void CollatedMinMaxStep(SatsaviAggContext agg, Mem[] args, string collation, bool isMax)
+    {
+        agg.UserData ??= new MinMaxState { IsMax = isMax };
+        var st = (MinMaxState)agg.UserData;
+        if (agg.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0)
+            return;
+        if (!st.HasBest)
+        {
+            st.HasBest = true;
+            BuiltinFunctions.Copy(args[0], ref st.Best);
+            return;
+        }
+        int cmp = VdbeMem.Compare(in args[0], in st.Best, collation);
+        if ((isMax && cmp > 0) || (!isMax && cmp < 0))
+            BuiltinFunctions.Copy(args[0], ref st.Best);
     }
 
     private static void A(string name, int nArg, SatsaviAggStepFunc step, SatsaviAggFinalFunc final, SatsaviAggInverseFunc? inverse = null)
@@ -90,7 +136,7 @@ internal static class AggregateFunctions
             AvgStep(agg, args);
     }
 
-    private static bool TryAddDistinctValue(SatsaviAggContext aggregate, Mem[] args)
+    private static bool TryAddDistinctValue(SatsaviAggContext aggregate, Mem[] args, string? collation = null)
     {
         if (aggregate.ArgCount == 0 || (args[0].Flags & MemFlags.Null) != 0)
             return false;
@@ -98,7 +144,7 @@ internal static class AggregateFunctions
         var state = aggregate.UserData as DistinctValueSet;
         if (state == null)
         {
-            state = new DistinctValueSet();
+            state = new DistinctValueSet(collation);
             aggregate.UserData = state;
         }
 
@@ -108,10 +154,13 @@ internal static class AggregateFunctions
     private sealed class DistinctValueSet : IDisposable
     {
         private readonly Dictionary<int, List<Mem>> _buckets = new();
+        private readonly string? _collation;
+
+        public DistinctValueSet(string? collation = null) => _collation = collation;
 
         public bool TryAdd(in Mem value)
         {
-            int hash = Hash(in value);
+            int hash = Hash(in value, _collation);
             if (!_buckets.TryGetValue(hash, out var bucket))
             {
                 bucket = new List<Mem>(1);
@@ -120,8 +169,13 @@ internal static class AggregateFunctions
             else
             {
                 foreach (var existing in bucket)
-                    if (BuiltinFunctions.MemCompare(in existing, in value) == 0)
+                {
+                    int cmp = _collation == null
+                        ? BuiltinFunctions.MemCompare(in existing, in value)
+                        : VdbeMem.Compare(in existing, in value, _collation);
+                    if (cmp == 0)
                         return false;
+                }
             }
 
             bucket.Add(Mem.CloneMem(value));
@@ -141,7 +195,7 @@ internal static class AggregateFunctions
             _buckets.Clear();
         }
 
-        private static int Hash(in Mem value)
+        private static int Hash(in Mem value, string? collation)
         {
             unchecked
             {
@@ -158,11 +212,21 @@ internal static class AggregateFunctions
                     return HashCode.Combine(1, bits);
                 }
 
-                int hash = (value.Flags & MemFlags.Str) != 0 ? 17 : 31;
+                bool text = (value.Flags & MemFlags.Str) != 0;
+                int hash = text ? 17 : 31;
                 if (value.Z != null)
                 {
-                    for (int i = 0; i < value.N; i++)
-                        hash = (hash * 16777619) ^ value.Z[i];
+                    ReadOnlySpan<byte> bytes = value.Z.AsSpan(0, value.N);
+                    bool noCase = text && string.Equals(collation, "NOCASE", StringComparison.OrdinalIgnoreCase);
+                    if (text && string.Equals(collation, "RTRIM", StringComparison.OrdinalIgnoreCase))
+                        bytes = bytes.TrimEnd((byte)' ');
+                    for (int i = 0; i < bytes.Length; i++)
+                    {
+                        byte b = bytes[i];
+                        if (noCase && b >= (byte)'A' && b <= (byte)'Z')
+                            b = (byte)(b + 32);
+                        hash = (hash * 16777619) ^ b;
+                    }
                 }
                 return hash;
             }

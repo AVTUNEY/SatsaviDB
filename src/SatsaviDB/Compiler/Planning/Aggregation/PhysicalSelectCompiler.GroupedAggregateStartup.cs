@@ -6,7 +6,22 @@ namespace SatsaviDB.Compiler;
 
 internal static partial class PhysicalSelectCompiler
 {
+    internal static string?[]? GroupKeyCollations(IReadOnlyList<Expr> groupBy, CompileContext ctx)
+    {
+        string?[]? collations = null;
+        for (int i = 0; i < groupBy.Count; i++)
+        {
+            string? collation = ExprCompiler.GetOrderByCollation(groupBy[i], ctx);
+            if (IndexInfo.IsBinaryCollation(collation))
+                continue;
+            collations ??= new string?[groupBy.Count];
+            collations[i] = collation!.ToUpperInvariant();
+        }
+        return collations;
+    }
+
     private static GroupedAggregateExecutionState SetupGroupedAggregateExecutionState(
+        string?[]? groupKeyCollations,
         bool useJoinHashAgg,
         bool isOuterKeyStreamingGroupBy,
         int nGroupBy,
@@ -43,7 +58,7 @@ internal static partial class PhysicalSelectCompiler
                 state.GroupSorterCursor,
                 nGroupBy,
                 0,
-                new P4Union { Ai = new int[nGroupBy] },
+                new P4Union { Ai = new int[nGroupBy], P = groupKeyCollations },
                 P4Type.IntArray);
             state.GroupSortBase = ctx.AllocTemp(Math.Max(totalSorterCols, 1));
         }
