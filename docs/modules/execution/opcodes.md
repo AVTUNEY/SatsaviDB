@@ -69,7 +69,8 @@ Several handlers inspect the *following* ops and, when they match a fixed shape,
 - `LoadAnalysis` and `ParseSchema` are markers: statistics are loaded by the
   connection and compiler, and DDL execution updates the schema itself.
 - `IncrVacuum` (`ExecuteIncrementalVacuumMarker`, `MaintenanceOps.cs`) is a
-  reserved no-op. Full `VACUUM` runs through `SatsaviConnection.PerformVacuum`.
+  reserved no-op. Full `VACUUM` runs through `SatsaviConnection.PerformVacuum`;
+  with P2 set `Vacuum` copies the database named in P4 to the file in register P2 (`VacuumInto`).
 
 ## Invariant validator
 `VdbeInvariantValidator.Validate(Vdbe)` runs from `VdbeBuilder.FinalizeProgram`. It throws `SatsaviException("VDBE invariant validation failure: ...")` when:

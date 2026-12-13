@@ -851,11 +851,38 @@ public sealed partial class SatsaviConnection : IDisposable
         YieldWriterOwnership();
 
         string fullPath = Path.GetFullPath(destinationPath);
-        string directory = Path.GetDirectoryName(fullPath)!;
-        Directory.CreateDirectory(directory);
-        string staged = Path.Combine(directory,
-            $".{Path.GetFileName(fullPath)}.backup-{Guid.NewGuid():N}.tmp");
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
         int lease = EnterOperation();
+        try
+        {
+            WriteBackup(fullPath, progress, cancellationToken);
+        }
+        finally
+        {
+            ExitOperation(lease);
+        }
+    }
+
+    internal void VacuumInto(string schemaName, string destinationPath)
+    {
+        SatsaviConnection source = DatabaseSchema.IsMainSchema(schemaName)
+            ? this
+            : FindAttachedDatabase(schemaName)?.Storage ??
+              throw new SatsaviException($"unknown database {schemaName}", ResultCode.Error);
+        string fullPath = Path.GetFullPath(destinationPath);
+        if (File.Exists(fullPath) && new FileInfo(fullPath).Length > 0)
+            throw new SatsaviException("output file already exists", ResultCode.Error);
+        if (!Directory.Exists(Path.GetDirectoryName(fullPath)))
+            throw new SatsaviException($"unable to open database: {destinationPath}", ResultCode.CantOpen);
+        source.YieldWriterOwnership();
+        source.WriteBackup(fullPath, null, CancellationToken.None);
+    }
+
+    private void WriteBackup(
+        string fullPath, IProgress<SatsaviBackupProgress>? progress, CancellationToken cancellationToken)
+    {
+        string staged = Path.Combine(Path.GetDirectoryName(fullPath)!,
+            $".{Path.GetFileName(fullPath)}.backup-{Guid.NewGuid():N}.tmp");
         try
         {
             var rc = _btree?.BackupTo(staged, progress, cancellationToken) ?? ResultCode.Misuse;
@@ -866,7 +893,6 @@ public sealed partial class SatsaviConnection : IDisposable
         }
         finally
         {
-            ExitOperation(lease);
             DeleteRestoreArtifacts(staged);
         }
     }

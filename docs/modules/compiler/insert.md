@@ -27,7 +27,8 @@ value-count checks), `DmlCompiler.InsertRow.cs` (`InsertCompilation`, the per-ro
 - Row order: load values; DEFAULT for every column that is not a target (an explicit NULL stays NULL);
   column affinity; STRICT checks; BEFORE triggers; rowid; every generated column (after the rowid, so an expression over the
   INTEGER PRIMARY KEY sees the new key); NOT NULL and CHECK; foreign-key insert check; rowid conflict;
-  unique-index conflicts; `Insert`; index inserts; RETURNING; AFTER triggers.
+  unique-index conflicts; `Insert`; index inserts; RETURNING (stored, see
+  [constraints-and-triggers.md](constraints-and-triggers.md), also for the order of the checks); AFTER triggers.
 - Column affinity (`ExprCompiler.EmitStorageAffinity`, `Opcode.Affinity` with P3 = 1) converts every value
   before constraints, triggers, the record and the index keys see it, with SQLite's rules
   (`VdbeMem.ApplyStorageAffinity`): TEXT stringifies numbers, NUMERIC/INTEGER turn well-formed numeric text

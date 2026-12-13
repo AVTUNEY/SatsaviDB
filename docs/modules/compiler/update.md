@@ -22,7 +22,7 @@ tables, the scan loops and the two fast paths), `DmlCompiler.UpdateRow.cs` (`Upd
   columns (VIRTUAL ones are also computed for OLD and for REPLACE victims); BEFORE triggers (then re-seek the old rowid and skip the row if a trigger deleted it); NOT NULL and
   CHECK; STRICT type checks; rowid conflict; unique-index conflicts; foreign-key RESTRICT checks; re-seek; delete
   the old index entries; write the row; insert the new index entries; foreign-key child checks, actions and NO
-  ACTION checks; AFTER triggers; RETURNING (with the new rowid).
+  ACTION checks; RETURNING (with the new rowid, stored until the end); AFTER triggers.
 - Moving a row: when the rowid changes, every index is maintained (each entry holds the rowid), the old row is
   deleted and the record is inserted at the new rowid; when the new rowid equals the old one the record is
   rewritten in place. Foreign-key checks and actions treat a rowid change as a change of the alias column.

@@ -1527,7 +1527,7 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.Vacuum:
-                    ExecuteVacuum();
+                    ExecuteVacuum(in op, aMem);
                     break;
 
                 case Opcode.RowSetAdd:

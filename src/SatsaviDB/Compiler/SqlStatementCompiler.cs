@@ -102,8 +102,9 @@ internal static class SqlStatementCompiler
                 b.AddOp4Str(Opcode.DetachDb, 0, 0, 0, det.SchemaName ?? "");
                 b.AddOp0(Opcode.Halt);
                 break;
-            case VacuumStmt { IntoFile: not null }:
-                throw new SatsaviException("VACUUM INTO is not supported");
+            case VacuumStmt { IntoFile: { } target } vacuum:
+                CompileVacuumInto(vacuum.Schema, target, b, schema);
+                break;
             case VacuumStmt:
                 MetadataCompiler.CompileVacuum(b, schema);
                 break;
@@ -123,7 +124,7 @@ internal static class SqlStatementCompiler
 
         vdbe.ChangesSchema = stmt is CreateTableStmt or DropTableStmt or CreateIndexStmt or DropIndexStmt or
             AlterTableStmt or CreateTriggerStmt or DropTriggerStmt or CreateVirtualTableStmt or
-            ReindexStmt or VacuumStmt;
+            ReindexStmt or VacuumStmt { IntoFile: null };
         ReserveVariables(vdbe, stmt.VariableCount);
         b.FinalizeProgram();
         return new SatsaviStatement(vdbe);
@@ -145,13 +146,27 @@ internal static class SqlStatementCompiler
 
     private static void CompileAttach(AttachStmt att, VdbeBuilder b, DatabaseSchema schema)
     {
-        Expr filename = att.FileName is { Kind: ExprKind.Column, TableName: null, Name: { } identifier }
-            ? new Expr { Kind = ExprKind.Lit_String, StrVal = identifier }
-            : att.FileName;
-        var context = new CompileContext { Builder = b, Schema = schema };
-        int filenameRegister = context.AllocTemp();
-        ExprCompiler.Compile(filename, filenameRegister, context);
-        b.AddOp4Str(Opcode.AttachDb, 0, filenameRegister, 0, att.SchemaName ?? "aux");
+        b.AddOp4Str(Opcode.AttachDb, 0, EmitFileName(att.FileName, b, schema), 0, att.SchemaName ?? "aux");
         b.AddOp0(Opcode.Halt);
+    }
+
+    private static void CompileVacuumInto(string? schemaName, Expr target, VdbeBuilder b, DatabaseSchema schema)
+    {
+        if (schemaName != null && !schema.HasSchema(schemaName))
+            throw new SatsaviException($"unknown database {schemaName}");
+        b.AddOp4Str(Opcode.Vacuum, 0, EmitFileName(target, b, schema), 0, schemaName ?? "main");
+        b.AddOp0(Opcode.Halt);
+        b.SetNumCols(0);
+    }
+
+    private static int EmitFileName(Expr file, VdbeBuilder b, DatabaseSchema schema)
+    {
+        Expr name = file is { Kind: ExprKind.Column, TableName: null, Name: { } identifier }
+            ? new Expr { Kind = ExprKind.Lit_String, StrVal = identifier }
+            : file;
+        var context = new CompileContext { Builder = b, Schema = schema };
+        int register = context.AllocTemp();
+        ExprCompiler.Compile(name, register, context);
+        return register;
     }
 }
