@@ -13,7 +13,7 @@ header check; an empty file is initialized by one empty write transaction
 taken under the writer gate after the SHARED lock is dropped, and re-checked
 there, so concurrent openers queue instead of deadlocking), read schema cookie,
 `LoadSchemaAndStatistics`, optional `PRAGMA integrity_check`.
-`LoadSchemaAndStatistics` sets `_loadingSchema`, so the internal commands it
+`LoadSchemaAndStatistics` reads everything from one snapshot (ADR-0033) and sets `_loadingSchema`, so the internal commands it
 runs acquire a snapshot without synchronizing the schema; otherwise another
 connection's DDL seen by one of them reloaded the schema inside the load and
 the outer load then failed with "duplicate table" (`ConcurrentOpenTests`,

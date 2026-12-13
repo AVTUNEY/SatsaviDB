@@ -77,7 +77,7 @@ public sealed class WalSnapshotRetakeSchemaTests : IDisposable
     {
         using SatsaviConnection writer = OpenWalWriter();
         SharedLockHookVfs vfs = new(new DefaultVfs());
-        vfs.ArmOnce(() => DbHelper.Exec(writer, "CREATE TABLE u(v)"), skipSharedLocks: 1);
+        vfs.ArmOnce(() => DbHelper.Exec(writer, "CREATE TABLE u(v)"));
         using SatsaviConnection reader = SharedLockHookVfs.Open(_path, vfs);
 
         Assert.True(vfs.Fired);

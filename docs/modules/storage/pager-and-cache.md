@@ -37,6 +37,8 @@ namespace `SatsaviDB.Storage`.
   `PRAGMA page_count` and `integrity_check` (no `Transaction` opcode, so
   `LockBtree` never corrected it) used the old size
   (`WalCrossConnectionRefreshTests`).
+- **Recovered pages are not pinned.** `ApplyJournalRecords` releases each page
+  it loads; pinned pages would keep the cache over its limit for good.
 - **Page 1 carries the committed size.** Both commit paths stamp `_dbSize`
   into header bytes 28-31 of page 1 if page 1 is dirty (`WriteDirtyPages`,
   `WritePagesThroughWal`).
