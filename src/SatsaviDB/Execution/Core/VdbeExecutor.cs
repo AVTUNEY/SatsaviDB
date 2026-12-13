@@ -100,7 +100,7 @@ internal sealed partial class VdbeExecutor
                         {
                             if (_v.Db is global::SatsaviDB.SatsaviConnection fkConnection && !fkConnection.DeferredForeignKeysHold())
                             {
-                                ReportForeignKeyFailure();
+                                ReportForeignKeyFailure(atCommit: true);
                                 return StepResult.Error;
                             }
                             bool wasWrite = _v.Btree?.TxnState() == (int)TransactionStatePublic.Write;

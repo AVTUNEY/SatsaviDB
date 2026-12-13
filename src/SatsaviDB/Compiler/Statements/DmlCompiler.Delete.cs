@@ -86,6 +86,7 @@ internal static partial class DmlCompiler
         const int delIdxBase = 100;
         for (int ii = 0; ii < delIndexes.Count; ii++)
             b.AddOp4Str(Opcode.OpenIndex, delIdxBase + ii, 0, 0, delIndexes[ii].Name);
+        ReturnedRows.EmitOpen(del.Returning, b);
         bool canUseRowidFastDelete = CanUseRowidDeleteFastPath(del, ti, schema, delIndexes);
 
         bool delNeedsSort = del.OrderBy != null && del.OrderBy.Count > 0;
@@ -365,6 +366,7 @@ internal static partial class DmlCompiler
             }
         }
 
+        ReturnedRows.EmitReturn(del.Returning, b);
         b.AddOp0(Opcode.Halt);
         SetReturningColumnNames(b, del.Returning, table);
     }

@@ -62,6 +62,7 @@ internal static partial class DmlCompiler
         var allIndexes = schema.IndexesForTable(table);
         var updIndexes = row.MaintainedIndexes;
         row.OpenIndexes();
+        ReturnedRows.EmitOpen(upd.Returning, b);
 
         if (upd.Ctes != null && upd.Ctes.Count > 0)
             SetupDmlCtes(upd.Ctes, upd.From ?? [], ctx, b, schema, 200);
@@ -413,6 +414,7 @@ internal static partial class DmlCompiler
                 }
             }
         }
+        ReturnedRows.EmitReturn(upd.Returning, b);
         b.AddOp0(Opcode.Halt);
         SetReturningColumnNames(b, upd.Returning, table);
     }

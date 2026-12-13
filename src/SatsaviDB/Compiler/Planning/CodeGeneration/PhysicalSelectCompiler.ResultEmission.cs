@@ -278,7 +278,7 @@ internal static partial class PhysicalSelectCompiler
 
             ExprCompiler.Compile(rc.Expression, retBase + ri, rowContext);
         }
-        b.AddOp3(Opcode.ResultRow, retBase, nRet, 0);
+        ReturnedRows.EmitStore(retBase, nRet, ctx);
     }
 
     internal static bool ExprReferencesColumn(Expr? e, string colName)

@@ -44,6 +44,7 @@ internal static partial class DmlCompiler
         CheckUpsertTarget(ins, table, schema);
         var insert = new InsertCompilation(ins, table, targets, b, schema);
         insert.OpenCursors();
+        ReturnedRows.EmitOpen(ins.Returning, b);
 
         if (ins.DefaultValues)
         {
@@ -63,6 +64,7 @@ internal static partial class DmlCompiler
         }
 
         insert.EmitSequenceStore();
+        ReturnedRows.EmitReturn(ins.Returning, b);
         b.Vdbe.SkipsStatementJournal = CanSkipInsertStatementJournal(ins, table, insert.Indexes, schema);
         b.AddOp0(Opcode.Halt);
         SetReturningColumnNames(b, ins.Returning, table);

@@ -273,7 +273,7 @@ internal sealed partial class Parser
         if (_tok.TryConsume(TokenType.Before)) stmt.Timing = TriggerTiming.Before;
         else if (_tok.TryConsume(TokenType.After)) stmt.Timing = TriggerTiming.After;
         else if (_tok.TryConsume(TokenType.Instead)) { _tok.Expect(TokenType.Of); stmt.Timing = TriggerTiming.InsteadOf; }
-        else throw new SatsaviParseException("Expected BEFORE/AFTER/INSTEAD OF in trigger", _tok.Peek().Pos);
+        else stmt.Timing = TriggerTiming.Before;
 
         if (_tok.TryConsume(TokenType.Insert)) stmt.Event = TriggerEvent.Insert;
         else if (_tok.TryConsume(TokenType.Delete)) stmt.Event = TriggerEvent.Delete;
