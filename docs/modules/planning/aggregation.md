@@ -42,7 +42,7 @@ The earlier tier-2 fast-path chain also handles `TryCompileSimpleCountStar`, `Tr
 ## Plain columns beside aggregates
 `AggregateSourceIsolation.Apply` (`Compiler/Select/`, run by `SelectNormalizer`) splits a SELECT when an expression with
 an aggregate also reads a plain column, or when HAVING or ORDER BY reads a plain column that is neither a group key nor a
-result. The aggregates, group keys and plain columns become columns of an inner SELECT, and the expressions, HAVING (as
+result, or when DISTINCT is used and some group key is not a result. The aggregates, group keys and plain columns become columns of an inner SELECT, and the expressions, HAVING (as
 WHERE), ORDER BY, DISTINCT and LIMIT run on its rows. The optimizer must not undo this: `CollapseSingleDerivedWrappers`
 and the push into HAVING ask `AggregateSourceIsolation.IsNeeded` first. Without GROUP BY and without rows, plain result
 columns are evaluated with every cursor on a NULL row (`EmitBareColumnsWithoutRows`), so constants keep their value.

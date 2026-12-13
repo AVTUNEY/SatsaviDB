@@ -63,9 +63,11 @@ internal sealed class AggregateSourceIsolation
                             expr.Args?.Exists(ReadsAggregate) == true);
 
     private bool MixesRowsWithAggregates()
-        => _columns.Exists(column => ReadsAggregate(column.Expression) && ReadsRow(column.Expression)) ||
+        => RepeatsRows() || _columns.Exists(column => ReadsAggregate(column.Expression) && ReadsRow(column.Expression)) ||
            ReadsRow(_select.Having) ||
            _select.OrderBy?.Exists(item => !IsResultReference(item.Expr) && ReadsRow(item.Expr)) == true;
+
+    private bool RepeatsRows() => _select.Distinct && _groupKeys.Count > 0 && !_groupKeys.IsSubsetOf(_results);
 
     private bool ReadsRow(Expr? expr)
     {

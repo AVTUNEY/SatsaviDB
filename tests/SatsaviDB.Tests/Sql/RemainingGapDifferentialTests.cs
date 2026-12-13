@@ -200,6 +200,51 @@ public sealed class RemainingGapDifferentialTests
     public void SchemaFunctionsAndJson_MatchSqlite(string script)
         => SqliteScriptDifferential.AssertSameTranscript(Statements(script));
 
+    [Theory]
+    [InlineData("CREATE TABLE t(a,b,s); SELECT b, count(s) FROM t;")]
+    [InlineData("CREATE TABLE t(a,b,s); SELECT b IN (count(s),1), count(s) AS c1 FROM t;")]
+    [InlineData("CREATE TABLE t(a,b,s); SELECT count(s)+1, count(s) FROM t;")]
+    [InlineData("CREATE TABLE t(a,b,s); SELECT count(s)||'x', count(s) FROM t;")]
+    [InlineData("CREATE TABLE t(a,b,s); SELECT x, y FROM (SELECT b AS x, count(s) AS y FROM t);")]
+    [InlineData("CREATE TABLE t(a,b,s); SELECT x IN (y,1), y FROM (SELECT b AS x, count(s) AS y FROM t);")]
+    [InlineData("CREATE TABLE t(a,b,s); SELECT count(s) IN (1,2), count(s) FROM t;")]
+    [InlineData("CREATE TABLE t(a,b,s); INSERT INTO t VALUES(1,2,'x'); SELECT count(s) IN (1,2), count(s) FROM t;")]
+    [InlineData("CREATE TABLE t(a,b); CREATE TABLE u(c); INSERT INTO t VALUES(NULL,5),(5,5),(1,7); INSERT INTO u VALUES(1); SELECT a IN (b,1), b FROM t JOIN u ORDER BY b,a;")]
+    [InlineData("CREATE TABLE t(a,b,c); INSERT INTO t VALUES(NULL,5,6),(5,5,6),(1,7,8); CREATE TABLE u(x); INSERT INTO u VALUES(1); SELECT a IN (1,b,c), c, b FROM t, u;")]
+    [InlineData("CREATE TABLE t(a,b,c); INSERT INTO t VALUES(NULL,5,6),(5,5,6),(1,7,8); CREATE TABLE u(x); INSERT INTO u VALUES(1); SELECT a NOT IN (1,b,c), c, b FROM t, u;")]
+    [InlineData("CREATE TABLE t(a,b,c); INSERT INTO t VALUES(NULL,5,6),(5,5,6),(1,7,8); CREATE TABLE u(x); INSERT INTO u VALUES(1); SELECT a BETWEEN b AND c, c, b FROM t, u;")]
+    [InlineData("CREATE TABLE t(a,b,c); INSERT INTO t VALUES(NULL,5,6),(5,5,6),(1,7,8); CREATE TABLE u(x); INSERT INTO u VALUES(1); SELECT a AND b, b, a OR c, c FROM t, u;")]
+    [InlineData("CREATE TABLE t(a,b,c); INSERT INTO t VALUES(NULL,5,6),(5,5,6),(1,7,8); CREATE TABLE u(x); INSERT INTO u VALUES(1); SELECT coalesce(a,b), b, ifnull(a,c), c, iif(a,b,c) FROM t, u;")]
+    [InlineData("CREATE TABLE t(a,b,c); INSERT INTO t VALUES(NULL,5,6),(5,5,6),(1,7,8); CREATE TABLE u(x); INSERT INTO u VALUES(1); SELECT CASE a WHEN b THEN c END, c, b, CASE WHEN a THEN b ELSE c END FROM t, u;")]
+    [InlineData("CREATE TABLE t(a,b,c); INSERT INTO t VALUES(NULL,5,6),(5,5,6),(1,7,8); CREATE TABLE u(x); INSERT INTO u VALUES(1); SELECT a<b, b, a=c, c, a IS b, a||b, a+c FROM t, u;")]
+    [InlineData("CREATE TABLE t(a,b,c); INSERT INTO t VALUES(NULL,5,6),(5,5,6),(1,7,8); CREATE TABLE u(x); INSERT INTO u VALUES(1); SELECT a LIKE b, b, a IN (SELECT x FROM u WHERE x<b), c FROM t, u;")]
+    [InlineData("CREATE TABLE t(a,b,c); INSERT INTO t VALUES(NULL,5,6),(5,5,6),(1,7,8); CREATE TABLE u(x); INSERT INTO u VALUES(1); SELECT c, b FROM t, u WHERE a IN (1,b) OR a IS NULL;")]
+    [InlineData("CREATE TABLE t(a,b,c); INSERT INTO t VALUES(NULL,5,6),(5,5,6),(1,7,8); CREATE TABLE u(x); INSERT INTO u VALUES(1); SELECT c, b FROM t, u WHERE a IS NULL OR a IN (c,b) ORDER BY b,c;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT count(*) FROM t GROUP BY g;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT count(*) FROM t GROUP BY g ORDER BY 1;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT count(*) FROM t WHERE b>0 GROUP BY g;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT count(*), 'k' FROM t GROUP BY g;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT count(*) FROM t GROUP BY g LIMIT 1 OFFSET 1;")]
+    [InlineData("CREATE TABLE t(g,b); CREATE INDEX i ON t(g); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT count(*) FROM t GROUP BY g;")]
+    [InlineData("CREATE TABLE t(g,b); CREATE INDEX i ON t(g); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT sum(b>0) FROM t GROUP BY g;")]
+    [InlineData("CREATE TABLE t(g INTEGER PRIMARY KEY,b); INSERT INTO t VALUES(1,1),(2,2),(3,3); SELECT DISTINCT count(*) FROM t GROUP BY g;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT b>1 FROM t GROUP BY g;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT count(*) FROM t GROUP BY g HAVING count(*)>0;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); CREATE TABLE u(k); INSERT INTO u VALUES(1),(2),(3); SELECT DISTINCT count(*) FROM t JOIN u ON k=g GROUP BY g;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT count(*)+0 FROM t GROUP BY g;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT count(*), sum(g)>0 FROM t GROUP BY g+1;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT group_concat('x') FROM t GROUP BY g;")]
+    [InlineData("CREATE TABLE t(g,b); SELECT DISTINCT count(*) FROM t;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT g, count(*) FROM t GROUP BY g;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT count(*) AS n FROM t GROUP BY g ORDER BY n DESC LIMIT 1;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT count(*) AS n FROM t GROUP BY g HAVING n<2 ORDER BY g;")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT count(*) FROM (SELECT DISTINCT count(*) FROM t GROUP BY g);")]
+    [InlineData("CREATE TABLE t(g,b); INSERT INTO t VALUES(1,1),(2,2),(3,3),(3,4); SELECT DISTINCT g%2 FROM t GROUP BY g;")]
+    [InlineData("CREATE TABLE t(g,b,c); INSERT INTO t VALUES(1,1,1),(1,2,1),(3,3,1),(3,4,1); SELECT DISTINCT g, sum(c) FROM t GROUP BY g, b;")]
+    [InlineData("CREATE TABLE t(g COLLATE NOCASE,b); INSERT INTO t VALUES('a',1),('A',2),('b',2); SELECT DISTINCT max(g) FROM t GROUP BY b;")]
+    public void DistinctGroupsAndConditionalColumns_MatchSqlite(string script)
+        => SqliteScriptDifferential.AssertSameTranscript(Statements(script));
+
     private static string[] Statements(string script)
     {
         var statements = new List<string>();

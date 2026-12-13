@@ -681,6 +681,7 @@ internal static partial class ExprCompiler
 
         int lhsReg2 = ctx.AllocTemp();
         CompileWithColumnCache(args[0], lhsReg2, ctx, columnRegs);
+        var conditionalRegs = columnRegs == null ? null : new Dictionary<(int Cursor, int Column), int>(columnRegs);
 
         int hasNullReg2 = ctx.AllocTemp();
         b.AddOp2(Opcode.Integer, 0, hasNullReg2);
@@ -693,7 +694,7 @@ internal static partial class ExprCompiler
         for (int i = 1; i < args.Count; i++)
         {
             int valReg = ctx.AllocTemp();
-            CompileWithColumnCache(args[i], valReg, ctx, columnRegs);
+            CompileWithColumnCache(args[i], valReg, ctx, conditionalRegs);
             int nonNullValue = b.MakeLabel();
             int valueDone = b.MakeLabel();
             b.AddOp2(Opcode.NotNull, valReg, nonNullValue);

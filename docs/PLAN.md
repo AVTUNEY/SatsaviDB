@@ -217,7 +217,7 @@ differential test; random comparisons and the full suite run at the end.
 | W6.8 | Correlated subqueries over joins are several times slower than in SQLite | not started |
 | W6.9 | `VACUUM INTO` | not started |
 | W6.10 | AUTOINCREMENT, FTS5/R-tree and ANALYZE in attached and temp databases (G26, W5.55) | not started |
-| W6.12 | Found on the way: plain columns in an expression with an aggregate were empty (`name \|\| count(*)`, `HAVING a = 1`, `ORDER BY` a plain column); constants beside an aggregate were empty without rows; `excluded.x` in subqueries of an upsert; spill files stayed behind after a crash | done (`AggregateSourceIsolation`, `RemainingGapDifferentialTests`) |
+| W6.12 | Found on the way: plain columns in an expression with an aggregate were empty (`name \|\| count(*)`, `HAVING a = 1`, `ORDER BY` a plain column); constants beside an aggregate were empty without rows; `excluded.x` in subqueries of an upsert; spill files stayed behind after a crash; `SELECT DISTINCT` over GROUP BY kept duplicates; `a IN (1, b), b` over a join returned `b` of another row | done (`AggregateSourceIsolation`, `RemainingGapDifferentialTests`) |
 | W6.11 | Recheck of W5.13, W5.24, W5.59, G23 | not started |
 | W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | done (wave 2) |
 | W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | done (wave 2, ADR-0019: `satsavi_sequence`; main database only) |
