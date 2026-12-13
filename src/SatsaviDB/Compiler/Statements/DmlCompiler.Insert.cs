@@ -41,7 +41,7 @@ internal static partial class DmlCompiler
             : null;
         CheckInsertValueCount(ins, targets, selectSql, schema);
 
-        CheckUpsertTarget(ins, table, schema);
+        CheckUpsertTargets(ins, table, schema);
         var insert = new InsertCompilation(ins, table, targets, b, schema);
         insert.OpenCursors();
         ReturnedRows.EmitOpen(ins.Returning, b);
@@ -131,48 +131,57 @@ internal static partial class DmlCompiler
         b.SetNumCols(0);
     }
 
-    private static bool HasUpsertTarget(InsertStmt ins) => ins.UpsertConflictCols is { Count: > 0 };
+    private static bool UpsertTargetIsRowid(UpsertClause clause, string keyName)
+        => clause.Target is [{ Kind: ExprKind.Column or ExprKind.Rowid } target] &&
+           (SqlIdentifier.Equals(target.Name, keyName) || IsRowidName(target.Name ?? "rowid"));
 
-    private static bool UpsertTargetIsRowid(InsertStmt ins, string keyName)
-        => ins.UpsertConflictCols!.Count == 1 &&
-           (SqlIdentifier.Equals(ins.UpsertConflictCols[0], keyName) || IsRowidName(ins.UpsertConflictCols[0]));
-
-    private static bool UpsertTargetIsIndex(InsertStmt ins, IndexInfo index)
+    private static bool UpsertTargetIsIndex(UpsertClause clause, IndexInfo index)
     {
-        var target = ins.UpsertConflictCols!;
+        List<Expr> target = clause.Target!;
         if (!index.Unique || index.Columns.Count != target.Count)
             return false;
-        foreach (string column in index.Columns)
+        for (int i = 0; i < index.Columns.Count; i++)
         {
-            if (!target.Exists(name => SqlIdentifier.Equals(name, column)))
+            int column = i;
+            if (!target.Exists(expression => UpsertTargetIsIndexColumn(expression, index, column)))
                 return false;
         }
 
         return index.WhereExpr == null ||
-               (ins.UpsertConflictWhere != null && ExpressionText.Same(index.WhereExpr, ExpressionText.WithinTable(ins.UpsertConflictWhere, out _)));
+               (clause.TargetWhere != null && ExpressionText.Same(index.WhereExpr, ExpressionText.WithinTable(clause.TargetWhere, out _)));
     }
 
-    private static void CheckUpsertTarget(InsertStmt ins, TableInfo table, DatabaseSchema schema)
+    private static bool UpsertTargetIsIndexColumn(Expr target, IndexInfo index, int column)
     {
-        if (!HasUpsertTarget(ins))
-            return;
-        foreach (string column in ins.UpsertConflictCols!)
-        {
-            if (table.ColumnIndex(column) < 0 && (table.WithoutRowid || !IsRowidName(column)))
-                throw new SatsaviException($"no such column: {column}");
-        }
+        if (target.Collation != null &&
+            !string.Equals(IndexInfo.CanonicalCollation(target.Collation), index.KeyCollation(column), StringComparison.Ordinal))
+            return false;
+        if (index.SourceColumnName(column) is { } name)
+            return target.Kind == ExprKind.Column && SqlIdentifier.Equals(target.Name, name);
+        return target.Kind != ExprKind.Column && index.ColumnExprs[column] is { } expression &&
+               ExpressionText.Same(expression, ExpressionText.WithinTable(target, out _));
+    }
 
+    private static void CheckUpsertTargets(InsertStmt ins, TableInfo table, DatabaseSchema schema)
+    {
         int rowidAlias = RowidAliasColumn(table);
-        if ((!table.WithoutRowid || rowidAlias >= 0) &&
-            UpsertTargetIsRowid(ins, rowidAlias >= 0 ? table.Columns[rowidAlias].Name : "rowid"))
-            return;
-        foreach (var index in schema.IndexesForTable(table))
+        foreach (UpsertClause clause in ins.Upserts)
         {
-            if (UpsertTargetIsIndex(ins, index))
-                return;
-        }
+            if (clause.Target == null)
+                continue;
+            foreach (Expr target in clause.Target)
+            {
+                if (target is { Kind: ExprKind.Column, Name: { } column } && table.ColumnIndex(column) < 0 &&
+                    (table.WithoutRowid || !IsRowidName(column)))
+                    throw new SatsaviException($"no such column: {column}");
+            }
 
-        throw new SatsaviException("ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint");
+            if ((!table.WithoutRowid || rowidAlias >= 0) &&
+                UpsertTargetIsRowid(clause, rowidAlias >= 0 ? table.Columns[rowidAlias].Name : "rowid"))
+                continue;
+            if (!schema.IndexesForTable(table).Any(index => UpsertTargetIsIndex(clause, index)))
+                throw new SatsaviException("ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint");
+        }
     }
 
     private static string QualifiedTableName(string? schemaName, string tableName)
@@ -272,7 +281,7 @@ internal static partial class DmlCompiler
             return false;
         bool singleRow = ins.DefaultValues || ins.Values is { Count: 1 };
         if (!singleRow || ins.SelectSource != null || ins.Returning is { Count: > 0 } ||
-            ReplacesOnConflict(ins.OnConflict, table, indexes) || ins.UpsertSetClauses is { Count: > 0 } ||
+            ReplacesOnConflict(ins.OnConflict, table, indexes) || ins.Upserts.Exists(static clause => !clause.DoNothing) ||
             schema.HasTriggerForTable(table, TriggerEvent.Insert) ||
             (schema.ForeignKeysEnabled && table.ForeignKeys.Count > 0))
             return false;

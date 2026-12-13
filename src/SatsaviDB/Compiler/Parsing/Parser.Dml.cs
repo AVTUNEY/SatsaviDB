@@ -102,41 +102,11 @@ internal sealed partial class Parser
             }
         }
 
-        if (_tok.Check(TokenType.On))
+        while (StartsUpsertClause())
         {
-            var peek2 = _tok.LookAhead(1);
-            if (peek2.HasValue && (peek2.Value.Type == TokenType.Conflict ||
-                SqlIdentifier.Equals(peek2.Value.Value, "CONFLICT")))
-            {
-                _tok.Next();
-                _tok.Next();
-                if (_tok.TryConsume(TokenType.LParen))
-                {
-                    stmt.UpsertConflictCols = new List<string>();
-                    do { stmt.UpsertConflictCols.Add(ExpectName()); }
-                    while (_tok.TryConsume(TokenType.Comma));
-                    CheckColumnCount(stmt.UpsertConflictCols.Count);
-                    _tok.Expect(TokenType.RParen);
-                    if (_tok.TryConsume(TokenType.Where))
-                        stmt.UpsertConflictWhere = ParseExpr();
-                }
-                _tok.Expect(TokenType.Do);
-                if (_tok.Check(TokenType.Nothing) ||
-                    (_tok.Check(TokenType.Id) && SqlIdentifier.Equals(_tok.Peek().Value, "NOTHING")))
-                {
-                    _tok.Next();
-                    stmt.UpsertDoNothing = true;
-                }
-                else
-                {
-
-                    _tok.Expect(TokenType.Update);
-                    _tok.Expect(TokenType.Set);
-                    stmt.UpsertSetClauses = ParseAssignments();
-                    if (_tok.TryConsume(TokenType.Where))
-                        stmt.UpsertDoUpdateWhere = ParseExpr();
-                }
-            }
+            if (stmt.Upserts.Count > 0 && stmt.Upserts[^1].Target == null)
+                throw new SatsaviParseException("near \"ON\": syntax error", _tok.Peek().Pos);
+            stmt.Upserts.Add(ParseUpsertClause());
         }
 
         if (_tok.Check(TokenType.Returning))
@@ -146,6 +116,46 @@ internal sealed partial class Parser
         }
 
         return stmt;
+    }
+
+    private bool StartsUpsertClause()
+        => _tok.Check(TokenType.On) && _tok.LookAhead(1) is { } next &&
+           (next.Type == TokenType.Conflict || SqlIdentifier.Equals(next.Value, "CONFLICT"));
+
+    private UpsertClause ParseUpsertClause()
+    {
+        _tok.Next();
+        _tok.Next();
+        var clause = new UpsertClause();
+        if (_tok.TryConsume(TokenType.LParen))
+        {
+            clause.Target = new List<Expr>();
+            do
+            {
+                clause.Target.Add(ParseExpr());
+                if (!_tok.TryConsume(TokenType.Asc))
+                    _tok.TryConsume(TokenType.Desc);
+            } while (_tok.TryConsume(TokenType.Comma));
+            CheckColumnCount(clause.Target.Count);
+            _tok.Expect(TokenType.RParen);
+            if (_tok.TryConsume(TokenType.Where))
+                clause.TargetWhere = ParseExpr();
+        }
+
+        _tok.Expect(TokenType.Do);
+        if (_tok.Check(TokenType.Nothing) ||
+            (_tok.Check(TokenType.Id) && SqlIdentifier.Equals(_tok.Peek().Value, "NOTHING")))
+        {
+            _tok.Next();
+            return clause;
+        }
+
+        _tok.Expect(TokenType.Update);
+        _tok.Expect(TokenType.Set);
+        clause.Sets = ParseAssignments();
+        if (_tok.TryConsume(TokenType.Where))
+            clause.Where = ParseExpr();
+        return clause;
     }
 
     private UpdateStmt ParseUpdate()

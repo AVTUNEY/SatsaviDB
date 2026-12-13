@@ -466,20 +466,23 @@ internal sealed partial class NameResolver
 
         var targetScope = new Scope(scope);
         targetScope.Sources.Add(target);
-        if (insert.UpsertSetClauses != null)
+        foreach (UpsertClause clause in insert.Upserts)
         {
+            ResolveExprs(clause.Target, targetScope, allowAliases: false);
+            ResolveExpr(clause.TargetWhere, targetScope, allowAliases: false);
+            if (clause.Sets == null)
+                continue;
             var upsertScope = new Scope(scope);
             upsertScope.Sources.Add(target);
             upsertScope.Sources.Add(new Source("excluded", target.Columns, target.HasRowid, qualifiedOnly: true) { Table = target.Table });
-            foreach ((string column, Expr value) in insert.UpsertSetClauses)
+            foreach ((string column, Expr value) in clause.Sets)
             {
                 EnsureSetColumn(target, column);
                 ResolveExpr(value, upsertScope, allowAliases: false);
             }
-            ResolveExpr(insert.UpsertDoUpdateWhere, upsertScope, allowAliases: false);
+            ResolveExpr(clause.Where, upsertScope, allowAliases: false);
         }
 
-        ResolveExpr(insert.UpsertConflictWhere, targetScope, allowAliases: false);
         ResolveReturning(insert.Returning, ReturningScope(scope, insert.Table, insert.Schema));
     }
 

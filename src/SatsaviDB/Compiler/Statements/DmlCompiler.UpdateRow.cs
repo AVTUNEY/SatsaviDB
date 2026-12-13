@@ -294,10 +294,10 @@ internal static partial class DmlCompiler
                 _replacedRows?.EmitNoActionChecks(_newBase);
             }
 
-            TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.After, _schema, _b, skipLabel,
-                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns, conflict: _upd.OnConflict);
             if (_upd.Returning is { Count: > 0 })
                 EmitReturningFromRegs(_upd.Returning, _newBase, _columnCount, _newRowid, _table, _ctx, _b);
+            TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.After, _schema, _b, skipLabel,
+                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns, conflict: _upd.OnConflict);
         }
 
         private void EmitNewRowid(int skipLabel)

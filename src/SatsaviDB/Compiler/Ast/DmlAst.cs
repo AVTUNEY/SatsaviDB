@@ -13,14 +13,20 @@ internal class InsertStmt : Statement
     public bool DefaultValues;
     public ConflictClause OnConflict;
 
-    public List<string>? UpsertConflictCols;
-    public Expr? UpsertConflictWhere;
-    public List<(string Col, Expr Val)>? UpsertSetClauses;
-    public Expr? UpsertDoUpdateWhere;
-    public bool UpsertDoNothing;
+    public List<UpsertClause> Upserts = new();
 
     public List<ResultColumn>? Returning;
     public List<CteDefinition>? Ctes;
+}
+
+internal sealed class UpsertClause
+{
+    public List<Expr>? Target;
+    public Expr? TargetWhere;
+    public List<(string Col, Expr Val)>? Sets;
+    public Expr? Where;
+
+    public bool DoNothing => Sets == null;
 }
 
 internal class UpdateStmt : Statement

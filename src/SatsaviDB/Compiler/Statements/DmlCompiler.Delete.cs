@@ -125,10 +125,10 @@ internal static partial class DmlCompiler
             b.AddOp1(Opcode.Delete, rowCursor);
             foreignKeys?.EmitParentActions(table!, delOldBase, 0, onDelete: true, null);
             foreignKeys?.EmitParentRestrictChecks(table!, delOldBase, 0, restrictOnly: false, onDelete: true, null);
-            TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.After, schema, b, rowSkipped,
-                oldRowBase: delOldBase, nCols: nOldCols);
             if (del.Returning is { Count: > 0 })
                 EmitReturningFromRegs(del.Returning, delOldBase, nOldCols, rowidForFk2, table, ctx, b);
+            TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.After, schema, b, rowSkipped,
+                oldRowBase: delOldBase, nCols: nOldCols);
             b.ResolveLabel(rowSkipped);
         }
 

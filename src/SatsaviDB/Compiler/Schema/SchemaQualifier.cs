@@ -162,11 +162,11 @@ internal sealed partial class SchemaQualifier
             foreach (var row in insert.Values)
                 VisitExprs(row);
         }
-        VisitExpr(insert.UpsertConflictWhere);
-        VisitExpr(insert.UpsertDoUpdateWhere);
-        if (insert.UpsertSetClauses != null)
+        foreach (UpsertClause clause in insert.Upserts)
         {
-            foreach (var (_, value) in insert.UpsertSetClauses)
+            VisitExpr(clause.TargetWhere);
+            VisitExpr(clause.Where);
+            foreach (var (_, value) in clause.Sets ?? [])
                 VisitExpr(value);
         }
         VisitResultColumns(insert.Returning);

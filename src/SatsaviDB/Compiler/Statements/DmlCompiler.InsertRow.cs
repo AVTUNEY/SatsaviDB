@@ -70,13 +70,10 @@ internal static partial class DmlCompiler
         private ConflictClause RowidConflict => EffectiveConflict(Mode, _table.RowidConflict);
 
         private bool ChecksRowidLast
-            => ChecksRowidAfterIndexes(Mode, _table) && RowidComesFromValue && !UpsertCoversRowid(RowidKeyName);
+            => ChecksRowidAfterIndexes(Mode, _table) && RowidComesFromValue && RowidUpsert == null;
 
         private string RowidKeyName => _rowidAlias >= 0 ? _table.Columns[_rowidAlias].Name : "rowid";
 
-        private bool HasUpsertUpdate => _ins.UpsertSetClauses is { Count: > 0 };
-
-        private bool HasUpsert => _ins.UpsertDoNothing || HasUpsertUpdate;
 
         internal void OpenCursors()
         {
@@ -144,7 +141,9 @@ internal static partial class DmlCompiler
         internal void EmitRow(Action<int, int> loadValue)
         {
             int rowDone = _b.MakeLabel();
-            int upsertLabel = _b.MakeLabel();
+            var upsertLabels = new int[_ins.Upserts.Count];
+            for (int i = 0; i < upsertLabels.Length; i++)
+                upsertLabels[i] = _b.MakeLabel();
             var supplied = new bool[_columnCount];
 
             for (int i = 0; i < _columnCount; i++)
@@ -174,14 +173,7 @@ internal static partial class DmlCompiler
             EmitSequenceAdvance();
             EmitGeneratedColumns(_table, _baseReg, _ins.Table, Context, virtualOnly: false);
             EmitNotNullAndCheckConstraints(rowDone);
-            bool targetsIndex = HasUpsert && HasUpsertTarget(_ins) && Indexes.Any(index => index.Unique && UpsertCovers(index));
-            if (targetsIndex)
-                EmitUniqueConflicts(rowDone, upsertLabel, coveredByUpsert: true);
-            if (!ChecksRowidLast)
-                EmitPrimaryKeyConflict(rowDone, upsertLabel);
-            EmitUniqueConflicts(rowDone, upsertLabel, coveredByUpsert: targetsIndex ? false : null);
-            if (ChecksRowidLast)
-                EmitPrimaryKeyConflict(rowDone, upsertLabel);
+            EmitKeyConflicts(rowDone, upsertLabels);
 
             EmitStoredRecord(_table, _baseReg, _columnCount, _recordReg, Context);
             int insertAddr = _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
@@ -196,11 +188,13 @@ internal static partial class DmlCompiler
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.After, _schema, _b, rowDone,
                 newRowBase: _baseReg, nCols: _columnCount, conflict: _ins.OnConflict);
 
-            if (HasUpsertUpdate)
+            for (int i = 0; i < upsertLabels.Length; i++)
             {
+                if (_ins.Upserts[i].DoNothing)
+                    continue;
                 _b.AddOp2(Opcode.Goto, 0, rowDone);
-                _b.ResolveLabel(upsertLabel);
-                EmitUpsertUpdate(rowDone);
+                _b.ResolveLabel(upsertLabels[i]);
+                EmitUpsertUpdate(_ins.Upserts[i], rowDone);
             }
             _b.ResolveLabel(rowDone);
         }
@@ -306,32 +300,61 @@ internal static partial class DmlCompiler
             EmitCheckConstraints(_table, _baseReg, _ins.Table, Context, _b, _schema, Mode, rowDone);
         }
 
-        private bool UpsertCoversRowid(string keyName)
-            => HasUpsert && (!HasUpsertTarget(_ins) || UpsertTargetIsRowid(_ins, keyName));
+        private UpsertClause? RowidUpsert
+            => _ins.Upserts.Find(clause => clause.Target == null || UpsertTargetIsRowid(clause, RowidKeyName));
 
-        private bool UpsertCovers(IndexInfo index)
-            => HasUpsert && (!HasUpsertTarget(_ins) || UpsertTargetIsIndex(_ins, index));
+        private UpsertClause? UpsertFor(IndexInfo index)
+            => _ins.Upserts.Find(clause => clause.Target == null || UpsertTargetIsIndex(clause, index));
 
-        private void EmitPrimaryKeyConflict(int rowDone, int upsertLabel)
+        private void EmitKeyConflicts(int rowDone, int[] upsertLabels)
         {
-            if (!RowidComesFromValue)
-                return;
+            bool checksRowid = RowidComesFromValue;
+            var remaining = new List<int>(ConstraintCheckOrder(Indexes));
+            foreach (UpsertClause clause in _ins.Upserts)
+            {
+                if (clause.Target == null)
+                    break;
+                if (checksRowid && ReferenceEquals(RowidUpsert, clause))
+                {
+                    EmitPrimaryKeyConflict(rowDone, upsertLabels);
+                    checksRowid = false;
+                }
 
-            string keyName = RowidKeyName;
+                foreach (int i in remaining.FindAll(i => Indexes[i].Unique && ReferenceEquals(UpsertFor(Indexes[i]), clause)))
+                {
+                    EmitUniqueConflict(i, rowDone, upsertLabels);
+                    remaining.Remove(i);
+                }
+            }
+
+            if (checksRowid && !ChecksRowidLast)
+                EmitPrimaryKeyConflict(rowDone, upsertLabels);
+            foreach (int i in remaining)
+                EmitUniqueConflict(i, rowDone, upsertLabels);
+            if (checksRowid && ChecksRowidLast)
+                EmitPrimaryKeyConflict(rowDone, upsertLabels);
+        }
+
+        private void EmitUpsertOf(UpsertClause clause, int existingRowidReg, int rowDone, int[] upsertLabels)
+        {
+            if (clause.DoNothing)
+            {
+                _b.AddOp2(Opcode.Goto, 0, rowDone);
+                return;
+            }
+
+            _b.AddOp2(Opcode.SCopy, existingRowidReg, _existingRowidReg);
+            _b.AddOp2(Opcode.Goto, 0, upsertLabels[_ins.Upserts.IndexOf(clause)]);
+        }
+
+        private void EmitPrimaryKeyConflict(int rowDone, int[] upsertLabels)
+        {
             int noConflict = _b.MakeLabel();
             var replacedRow = _replacedRows?.BeginSite();
             _b.AddOp3(Opcode.NotFound, InsertTableCursor, noConflict, _rowidReg);
-            if (UpsertCoversRowid(keyName))
+            if (RowidUpsert is { } clause)
             {
-                if (_ins.UpsertDoNothing)
-                {
-                    _b.AddOp2(Opcode.Goto, 0, rowDone);
-                }
-                else
-                {
-                    _b.AddOp2(Opcode.SCopy, _rowidReg, _existingRowidReg);
-                    _b.AddOp2(Opcode.Goto, 0, upsertLabel);
-                }
+                EmitUpsertOf(clause, _rowidReg, rowDone, upsertLabels);
             }
             else if (RowidConflict == ConflictClause.Ignore)
             {
@@ -344,63 +367,53 @@ internal static partial class DmlCompiler
             else
             {
                 _b.AddOp4Str(Opcode.Halt, RowidConflictCode(_table), HaltAction(RowidConflict), 0,
-                    _table.IsFts5 ? "constraint failed" : $"UNIQUE constraint failed: {_table.Name}.{keyName}");
+                    _table.IsFts5 ? "constraint failed" : $"UNIQUE constraint failed: {_table.Name}.{RowidKeyName}");
             }
             _b.ResolveLabel(noConflict);
         }
 
-        private void EmitUniqueConflicts(int rowDone, int upsertLabel, bool? coveredByUpsert)
+        private void EmitUniqueConflict(int indexPosition, int rowDone, int[] upsertLabels)
         {
+            IndexInfo index = Indexes[indexPosition];
+            if (!index.Unique)
+                return;
+            UpsertClause? clause = UpsertFor(index);
+            ConflictClause action = EffectiveConflict(Mode, index.Conflict);
             bool probesEveryIndex = ChecksRowidLast || (Mode == ConflictClause.None && DeclaresConflicts(_table, Indexes));
-            foreach (int i in ConstraintCheckOrder(Indexes))
-            {
-                var index = Indexes[i];
-                if (!index.Unique)
-                    continue;
-                bool covered = UpsertCovers(index);
-                if (coveredByUpsert != null && covered != coveredByUpsert)
-                    continue;
-                ConflictClause action = EffectiveConflict(Mode, index.Conflict);
-                if (!covered && !probesEveryIndex && action is (ConflictClause.None or ConflictClause.Abort))
-                    continue;
+            if (clause == null && !probesEveryIndex && action is (ConflictClause.None or ConflictClause.Abort))
+                return;
 
-                int keyCount = index.Columns.Count;
-                var replacedRow = _replacedRows?.BeginSite();
-                int notInIndex = EmitSkipUnlessRowInIndex(index, _baseReg, Context, _table, _ins.Table);
-                int keyReg = EmitIndexKeyFromRow(index, _baseReg, _columnCount, _rowidReg, Context, _table, _ins.Table);
-                int conflict = _b.MakeLabel();
-                int next = _b.MakeLabel();
-                int probe = _b.AddOp4Int(Opcode.IdxConflict, InsertIndexCursorBase + i, conflict, keyReg, keyCount);
-                _b.Vdbe.AOp[probe].P5 = VdbeOpFlags.IdxConflictStoresRowid;
-                _b.AddOp2(Opcode.Goto, 0, next);
-                _b.ResolveLabel(conflict);
-                if (covered && _ins.UpsertDoNothing)
-                {
-                    _b.AddOp2(Opcode.Goto, 0, rowDone);
-                }
-                else if (covered)
-                {
-                    _b.AddOp2(Opcode.SCopy, keyReg + keyCount, _existingRowidReg);
-                    _b.AddOp2(Opcode.Goto, 0, upsertLabel);
-                }
-                else if (action == ConflictClause.Ignore)
-                {
-                    _b.AddOp2(Opcode.Goto, 0, rowDone);
-                }
-                else if (action == ConflictClause.Replace)
-                {
-                    _b.AddOp3(Opcode.NotExists, InsertTableCursor, next, keyReg + keyCount);
-                    _replacedRows!.EmitDelete(replacedRow!.Value, keyReg + keyCount);
-                }
-                else
-                {
-                    _b.AddOp4Str(Opcode.Halt, VdbeExecutor.UniqueConstraintCode(index), HaltAction(action), 0,
-                        VdbeExecutor.UniqueConstraintMessage(index));
-                }
-                _b.ResolveLabel(next);
-                if (notInIndex >= 0)
-                    _b.JumpHere(notInIndex);
+            int keyCount = index.Columns.Count;
+            var replacedRow = _replacedRows?.BeginSite();
+            int notInIndex = EmitSkipUnlessRowInIndex(index, _baseReg, Context, _table, _ins.Table);
+            int keyReg = EmitIndexKeyFromRow(index, _baseReg, _columnCount, _rowidReg, Context, _table, _ins.Table);
+            int conflict = _b.MakeLabel();
+            int next = _b.MakeLabel();
+            int probe = _b.AddOp4Int(Opcode.IdxConflict, InsertIndexCursorBase + indexPosition, conflict, keyReg, keyCount);
+            _b.Vdbe.AOp[probe].P5 = VdbeOpFlags.IdxConflictStoresRowid;
+            _b.AddOp2(Opcode.Goto, 0, next);
+            _b.ResolveLabel(conflict);
+            if (clause != null)
+            {
+                EmitUpsertOf(clause, keyReg + keyCount, rowDone, upsertLabels);
             }
+            else if (action == ConflictClause.Ignore)
+            {
+                _b.AddOp2(Opcode.Goto, 0, rowDone);
+            }
+            else if (action == ConflictClause.Replace)
+            {
+                _b.AddOp3(Opcode.NotExists, InsertTableCursor, next, keyReg + keyCount);
+                _replacedRows!.EmitDelete(replacedRow!.Value, keyReg + keyCount);
+            }
+            else
+            {
+                _b.AddOp4Str(Opcode.Halt, VdbeExecutor.UniqueConstraintCode(index), HaltAction(action), 0,
+                    VdbeExecutor.UniqueConstraintMessage(index));
+            }
+            _b.ResolveLabel(next);
+            if (notInIndex >= 0)
+                _b.JumpHere(notInIndex);
         }
 
         private void EmitIndexWrites(Opcode opcode, int baseReg, int rowidReg)
@@ -409,7 +422,7 @@ internal static partial class DmlCompiler
                 EmitIndexEntryWrite(opcode, InsertIndexCursorBase + i, Indexes[i], baseReg, _columnCount, rowidReg, Context, _table, _ins.Table);
         }
 
-        private void EmitUpsertUpdate(int rowDone)
+        private void EmitUpsertUpdate(UpsertClause clause, int rowDone)
         {
             _b.AddOp3(Opcode.NotExists, InsertTableCursor, rowDone, _existingRowidReg);
             var excludedCtx = new CompileContext(Context)
@@ -419,14 +432,14 @@ internal static partial class DmlCompiler
                 RowTableName = "excluded",
                 RowRequiresQualifier = true,
             };
-            EmitSkipUnlessTrue(_ins.UpsertDoUpdateWhere, excludedCtx, rowDone);
+            EmitSkipUnlessTrue(clause.Where, excludedCtx, rowDone);
 
             var update = new UpdateStmt
             {
                 Table = _ins.Table,
                 Schema = _ins.Schema,
                 OnConflict = ConflictClause.Abort,
-                Sets = _ins.UpsertSetClauses!,
+                Sets = clause.Sets!,
                 Returning = _ins.Returning,
             };
             var updatedColumns = new string[update.Sets.Count];
