@@ -174,6 +174,8 @@ None in this folder. `BtCursorPool` instances are owned by execution objects
 
 - Any new mutating path must call `Pager.Write(page.DbPage)` before modifying
   `page.Data`, and must reset `cur.HasCachedCellInfo`.
+- Moving a cursor to another page must reset it too. The cache reuses page objects, so "same `MemPage`, same cell
+  number" does not mean "same cell" (`FullPageCacheTransactionTests`).
 - Cell or page-header layout changes are file-format changes: follow
   [file-format.md](file-format.md) "How to change it".
 - Run the storage tests above, `tools/durability-gate.ps1` (crash points cover
