@@ -151,50 +151,12 @@ internal static class PragmaCompiler
                 }
 
             case "schema_version":
-                {
-                    b.SetNumCols(1);
-                    b.SetColName(0, 0, "schema_version");
-                    if (pr.Value != null)
-                    {
-                        int newVal = pr.Value is Expr sv ? (int)(ExprLiteralInt(sv) ?? 0) : 0;
-                        int r = b.AllocReg();
-                        b.AddOp2(Opcode.Integer, newVal, r);
-                        b.AddOp3(Opcode.SetCookie, 0, r, 1);
-                        b.AddOp0(Opcode.Halt);
-                        b.SetNumCols(0);
-                    }
-                    else
-                    {
-                        int r = b.AllocReg();
-                        b.AddOp3(Opcode.ReadCookie, 0, r, 1);
-                        b.AddOp2(Opcode.ResultRow, r, 1);
-                        b.AddOp0(Opcode.Halt);
-                    }
-                    return;
-                }
+                CompileHeaderValue(pr, "schema_version", 1, b, schema);
+                return;
 
             case "user_version":
-                {
-                    b.SetNumCols(1);
-                    b.SetColName(0, 0, "user_version");
-                    if (pr.Value != null)
-                    {
-                        int newVal = pr.Value is Expr uv ? (int)(ExprLiteralInt(uv) ?? 0) : 0;
-                        int r = b.AllocReg();
-                        b.AddOp2(Opcode.Integer, newVal, r);
-                        b.AddOp3(Opcode.SetCookie, 0, r, 6);
-                        b.AddOp0(Opcode.Halt);
-                        b.SetNumCols(0);
-                    }
-                    else
-                    {
-                        int r = b.AllocReg();
-                        b.AddOp3(Opcode.ReadCookie, 0, r, 6);
-                        b.AddOp2(Opcode.ResultRow, r, 1);
-                        b.AddOp0(Opcode.Halt);
-                    }
-                    return;
-                }
+                CompileHeaderValue(pr, "user_version", 6, b, schema);
+                return;
 
             case "integrity_check":
             case "quick_check":
@@ -301,27 +263,8 @@ internal static class PragmaCompiler
                 }
 
             case "application_id":
-                {
-                    b.SetNumCols(1);
-                    b.SetColName(0, 0, "application_id");
-                    if (pr.Value != null)
-                    {
-                        var newAppId = pr.Value is Expr av ? (int)(ExprLiteralInt(av) ?? 0) : 0;
-                        var r = b.AllocReg();
-                        b.AddOp2(Opcode.Integer, newAppId, r);
-                        b.AddOp3(Opcode.SetCookie, 0, r, 8);
-                        b.AddOp0(Opcode.Halt);
-                        b.SetNumCols(0);
-                    }
-                    else
-                    {
-                        var r = b.AllocReg();
-                        b.AddOp3(Opcode.ReadCookie, 0, r, 8);
-                        b.AddOp2(Opcode.ResultRow, r, 1);
-                        b.AddOp0(Opcode.Halt);
-                    }
-                    return;
-                }
+                CompileHeaderValue(pr, "application_id", 8, b, schema);
+                return;
 
 
             case "index_info":
@@ -977,6 +920,42 @@ internal static class PragmaCompiler
         if (position >= 0)
             return position + 1;
         return info.PrimaryKey ? 1 : 0;
+    }
+
+    private static void CompileHeaderValue(PragmaStmt pragma, string name, int field, VdbeBuilder b, DatabaseSchema schema)
+    {
+        string schemaName = schema.CanonicalSchema(pragma.Schema);
+        int register = b.AllocReg();
+        b.AddOp3(Opcode.Transaction, 0, pragma.Value != null ? 1 : 0, 0);
+        if (pragma.Value is Expr value)
+        {
+            b.AddOp2(Opcode.Integer, HeaderValue(value), register);
+            b.AddOp4Str(Opcode.SetCookie, 0, register, field, schemaName);
+            b.AddOp0(Opcode.Halt);
+            b.SetNumCols(0);
+            return;
+        }
+
+        b.SetNumCols(1);
+        b.SetColName(0, 0, name);
+        b.AddOp4Str(Opcode.ReadCookie, 0, register, field, schemaName);
+        b.AddOp2(Opcode.ResultRow, register, 1);
+        b.AddOp0(Opcode.Halt);
+    }
+
+    private static int HeaderValue(Expr value)
+    {
+        string text = value.Kind == ExprKind.Unary && value.Args is [{ } operand]
+            ? value.Name + (ExprLiteralString(operand) ?? StatementSerializer.ExprToSql(operand))
+            : ExprLiteralString(value) ?? StatementSerializer.ExprToSql(value);
+        int digits = text.StartsWith('-') || text.StartsWith('+') ? 1 : 0;
+        int end = digits;
+        while (end < text.Length && char.IsAsciiDigit(text[end]))
+            end++;
+        return int.TryParse(text.AsSpan(0, end), System.Globalization.NumberStyles.AllowLeadingSign,
+            System.Globalization.CultureInfo.InvariantCulture, out int parsed)
+            ? parsed
+            : 0;
     }
 
     private static bool PragmaBooleanValue(Expr? value)

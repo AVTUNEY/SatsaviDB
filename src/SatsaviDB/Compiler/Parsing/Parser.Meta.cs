@@ -85,7 +85,7 @@ internal sealed partial class Parser
 
         if (t.Type != TokenType.Integer && t.Type != TokenType.Float &&
             t.Type != TokenType.String && t.Type != TokenType.Id &&
-            t.Type != TokenType.Minus)
+            t.Type != TokenType.Minus && t.Type != TokenType.Plus)
         {
             _tok.Next();
             return new Expr { Kind = ExprKind.Lit_String, StrVal = t.Value ?? t.Type.ToString() };

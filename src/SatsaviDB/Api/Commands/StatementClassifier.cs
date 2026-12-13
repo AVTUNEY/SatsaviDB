@@ -1,4 +1,5 @@
 using SatsaviDB.Compiler;
+using SatsaviDB.Infrastructure.Common;
 
 namespace SatsaviDB;
 
@@ -43,11 +44,14 @@ internal static class StatementClassifier
             return StatementTraits.DataWrite;
         if (Is(word, "CREATE") || Is(word, "DROP") || Is(word, "ALTER"))
             return StatementTraits.SchemaWrite | StatementTraits.PlanAffecting;
+        if (Is(word, "ANALYZE") || Is(word, "REINDEX"))
+            return StatementTraits.SchemaWrite | StatementTraits.PlanAffecting;
         if (Is(word, "PRAGMA"))
+        {
+            needsParse = true;
             return StatementTraits.Pragma | StatementTraits.PlanAffecting;
-        if (Is(word, "ANALYZE"))
-            return StatementTraits.PlanAffecting;
-        needsParse = Is(word, "WITH");
+        }
+        needsParse = Is(word, "WITH") || Is(word, "VACUUM");
         return StatementTraits.None;
     }
 
@@ -92,12 +96,20 @@ internal static class StatementClassifier
     {
         InsertStmt or UpdateStmt or DeleteStmt => StatementTraits.DataWrite,
         CreateTableStmt or DropTableStmt or CreateIndexStmt or DropIndexStmt or AlterTableStmt or
-            CreateVirtualTableStmt or CreateTriggerStmt or DropTriggerStmt
+            CreateVirtualTableStmt or CreateTriggerStmt or DropTriggerStmt or
+            AnalyzeStmt or ReindexStmt or VacuumStmt { IntoFile: null }
             => StatementTraits.SchemaWrite | StatementTraits.PlanAffecting,
+        PragmaStmt pragma when WritesDatabase(pragma)
+            => StatementTraits.SchemaWrite | StatementTraits.Pragma | StatementTraits.PlanAffecting,
         PragmaStmt => StatementTraits.Pragma | StatementTraits.PlanAffecting,
-        AnalyzeStmt => StatementTraits.PlanAffecting,
         _ => StatementTraits.None,
     };
+
+    private static bool WritesDatabase(PragmaStmt pragma)
+        => SqlIdentifier.Equals(pragma.Name, "optimize") ||
+           (pragma.Value != null && (SqlIdentifier.Equals(pragma.Name, "user_version") ||
+                                     SqlIdentifier.Equals(pragma.Name, "application_id") ||
+                                     SqlIdentifier.Equals(pragma.Name, "schema_version")));
 
     private static bool Is(ReadOnlySpan<char> word, string keyword)
         => word.Equals(keyword, StringComparison.OrdinalIgnoreCase);
