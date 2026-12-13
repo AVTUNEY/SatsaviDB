@@ -1,3 +1,4 @@
+using SatsaviDB.Functions;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -73,14 +74,8 @@ internal sealed partial class VdbeExecutor
     private static long IntVal(in Mem m)
     {
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return m.I;
-        if ((m.Flags & MemFlags.Real) != 0) return (long)m.R;
-        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
-        {
-            if (System.Buffers.Text.Utf8Parser.TryParse(m.Z.AsSpan(0, m.N), out long v, out _))
-                return v;
-        }
-
-        return 0;
+        if ((m.Flags & MemFlags.Real) != 0) return SqlNumericText.RealToInt64(m.R);
+        return (m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0 && m.Z != null ? IntegerPrefix(m.Z.AsSpan(0, m.N)) : 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

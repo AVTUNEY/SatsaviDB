@@ -115,7 +115,7 @@ internal sealed partial class VdbeExecutor
     private static int CountUtf8CodePoints(ReadOnlySpan<byte> utf8)
     {
         int count = 0, i = 0;
-        while (i < utf8.Length)
+        while (i < utf8.Length && utf8[i] != 0)
         {
             byte b = utf8[i];
             if (b < 0x80) i++;

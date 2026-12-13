@@ -164,7 +164,7 @@ internal sealed partial class Parser
             if (magnitude.Type == TokenType.Integer && magnitude.Value.Replace("_", "") == "9223372036854775808")
             {
                 _tok.Next();
-                return new Expr { Kind = ExprKind.Lit_Int, IntVal = long.MinValue };
+                return WithCollations(new Expr { Kind = ExprKind.Lit_Int, IntVal = long.MinValue });
             }
             var operand = RequireScalar(ParseUnary(), pk.Pos);
             return new Expr { Kind = ExprKind.Unary, Name = "-", Args = new List<Expr> { operand } };
@@ -186,10 +186,10 @@ internal sealed partial class Parser
         return ParsePostfix();
     }
 
-    private Expr ParsePostfix()
-    {
-        var e = ParsePrimary();
+    private Expr ParsePostfix() => WithCollations(ParsePrimary());
 
+    private Expr WithCollations(Expr e)
+    {
         while (_tok.Check(TokenType.Collate))
             RequireScalar(e, _tok.Next().Pos).Collation = ExpectName();
         return e;

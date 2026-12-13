@@ -26,7 +26,10 @@ internal sealed partial class VdbeExecutor
         bool bInt = ArithmeticOperand(in b, out long ib, out double db);
         if (aInt && bInt && TryIntegerArith(ia, ib, op, ref res))
             return;
-        RealArith(da, db, op, ref res);
+        if (op == '%')
+            RealRemainder(in a, in b, ref res);
+        else
+            RealArith(da, db, op, ref res);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -246,6 +249,23 @@ internal sealed partial class VdbeExecutor
 
         value = negative ? unchecked((long)(0 - magnitude)) : (long)magnitude;
         return true;
+    }
+
+    private static long IntegerPrefix(System.ReadOnlySpan<byte> text)
+    {
+        if (TryIntegerPrefix(text, out long value, out _, out _))
+            return value;
+        return text.TrimStart(" \t\n\v\f\r"u8)[0] == (byte)'-' ? long.MinValue : long.MaxValue;
+    }
+
+    private static void RealRemainder(in Mem dividend, in Mem divisor, ref Mem result)
+    {
+        long left = IntVal(in dividend);
+        long right = IntVal(in divisor);
+        if (right == 0)
+            result.SetNull();
+        else
+            result.SetDouble(right == -1 ? 0 : left % right);
     }
 
     private static void NegateValue(in Mem source, ref Mem target)

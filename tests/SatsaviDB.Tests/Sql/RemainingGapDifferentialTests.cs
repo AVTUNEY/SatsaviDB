@@ -245,6 +245,39 @@ public sealed class RemainingGapDifferentialTests
     public void DistinctGroupsAndConditionalColumns_MatchSqlite(string script)
         => SqliteScriptDifferential.AssertSameTranscript(Statements(script));
 
+    [Theory]
+    [InlineData("~' 12 '")]
+    [InlineData("' 12 ' | 1")]
+    [InlineData("' 12 ' << 2")]
+    [InlineData("'a' | ' 12 '")]
+    [InlineData("1e300 & ' 12 '")]
+    [InlineData("x'3132' & 15")]
+    [InlineData("'1e2' % 7")]
+    [InlineData("'1e2' % 2.5")]
+    [InlineData("2.5 % '1e2'")]
+    [InlineData("-1 % '1e2'")]
+    [InlineData("'99999999999999999999' & -1")]
+    [InlineData("length(char(0) || 'b')")]
+    [InlineData("length('a' || char(0) || 'b')")]
+    [InlineData("quote(char(97, 0, 98))")]
+    [InlineData("log(100, '2024-02-29')")]
+    [InlineData("log('1.5', '10x')")]
+    [InlineData("log('x', 10)")]
+    [InlineData("log(2, 'x')")]
+    [InlineData("'[1,2,{\"a\":3}]' -> 0")]
+    [InlineData("'[1.50,2]' -> 0")]
+    [InlineData("'{\"a\":1e2}' -> 'a'")]
+    [InlineData("'[1,2]' ->> 0")]
+    [InlineData("json_extract('[1,2]', '$[0]')")]
+    [InlineData("'{\"a b\":1}' -> 'a b'")]
+    [InlineData("-2.5 -> '\"q\"'")]
+    [InlineData("-9223372036854775808 COLLATE NOCASE = 1.0")]
+    [InlineData("printf('%*d|', 1e300, 5)")]
+    [InlineData("printf('%.*f', -2, 1.234)")]
+    [InlineData("printf('%-*d|', -5, 7)")]
+    public void OperatorsAndFunctions_ConvertLikeSqlite(string expression)
+        => SqliteScriptDifferential.AssertSameTranscript($"SELECT {expression}, typeof({expression})");
+
     private static string[] Statements(string script)
     {
         var statements = new List<string>();

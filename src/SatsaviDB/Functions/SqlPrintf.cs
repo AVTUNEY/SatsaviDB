@@ -94,13 +94,13 @@ internal sealed class SqlPrintf
                         }
                     case (byte)'*':
                         {
-                            long width = NextInt64();
+                            int width = unchecked((int)NextInt64());
                             if (width < 0)
                             {
                                 spec.LeftJustify = true;
-                                width = width >= -int.MaxValue ? -width : 0;
+                                width = width == int.MinValue ? 0 : -width;
                             }
-                            spec.Width = (int)Math.Min(width, int.MaxValue);
+                            spec.Width = width;
                             if (i + 1 >= fmt.Length || (fmt[i + 1] != (byte)'.' && fmt[i + 1] != (byte)'l'))
                             {
                                 i++;
@@ -116,10 +116,8 @@ internal sealed class SqlPrintf
                             c = i < fmt.Length ? fmt[i] : (byte)0;
                             if (c == (byte)'*')
                             {
-                                long precision = NextInt64();
-                                spec.Precision = precision < 0
-                                    ? (precision >= -int.MaxValue ? (int)-precision : -1)
-                                    : (int)Math.Min(precision, int.MaxValue);
+                                int precision = unchecked((int)NextInt64());
+                                spec.Precision = precision >= 0 ? precision : precision == int.MinValue ? -1 : -precision;
                                 i++;
                                 c = i < fmt.Length ? fmt[i] : (byte)0;
                             }
