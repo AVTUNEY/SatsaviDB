@@ -264,9 +264,25 @@ internal static partial class DdlCompiler
             : DescribeColumn(definition);
         string tableSql = SchemaSqlRewriter.AppendDefinition(table.Sql!, columnText);
         var rebuilt = RebuildTable(table, tableSql, schema, "table");
+        var added = rebuilt.Columns[^1];
+        DefinitionRules.CheckGeneratedColumn(rebuilt, added);
+        NameResolver.CheckTableDefinition(rebuilt, schema);
+        if (added.DefaultExpr != null && !IsStoredDefault(added.DefaultExpr))
+            EmitFailIfTableHasRows(b, table, "Cannot add a column with non-constant default");
+        if (schema.ForeignKeysEnabled && definition.FkTable != null && added.DefaultExpr is { Kind: not ExprKind.Lit_Null })
+            EmitFailIfTableHasRows(b, table, "Cannot add a REFERENCES column with non-NULL default value");
+        if (definition.CheckExpr != null || (added.IsGenerated && added.NotNull))
+            DmlCompiler.EmitConstraintCheckOfStoredRows(table, rebuilt, schema, b);
         plan.Update("table", CatalogWriter.NameOf(table), CatalogWriter.NameOf(table), table.Name, tableSql);
         plan.SchemaChanges.Add(() => schema.ReplaceTable(table, rebuilt));
     }
+
+    private static bool IsStoredDefault(Expr value) => value.Kind switch
+    {
+        ExprKind.Function or ExprKind.Binary => false,
+        _ => (value.LeftExpr == null || IsStoredDefault(value.LeftExpr)) &&
+             (value.Args == null || value.Args.TrueForAll(IsStoredDefault)),
+    };
 
     private static void PlanDropColumn(
         TableInfo table, string dropColName, DatabaseSchema schema, AlterPlan plan, VdbeBuilder b)

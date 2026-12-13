@@ -11,8 +11,7 @@ internal sealed partial class NameResolver
         var resolver = new NameResolver(schema, reportErrors: true);
         foreach (Expr check in table.CheckExprs)
         {
-            if (ContainsSubquery(check))
-                throw new SatsaviException("subqueries prohibited in CHECK constraints");
+            DefinitionRules.CheckExpression(check, "CHECK constraints");
             var scope = new Scope(null);
             scope.Sources.Add(TableSource(table.Name, table));
             resolver.ResolveExpr(AstCloner.Clone(check), scope, allowAliases: false);
@@ -20,9 +19,19 @@ internal sealed partial class NameResolver
 
         foreach (ColumnInfo column in table.Columns)
         {
-            if (column.DefaultExpr is { Kind: not ExprKind.Column } value && !IsConstant(value))
-                throw new SatsaviException($"default value of column [{column.Name}] is not constant");
+            CheckDefault(column);
+            if (column.GeneratedExpr == null)
+                continue;
+            var scope = new Scope(null);
+            scope.Sources.Add(TableSource(table.Name, table));
+            resolver.ResolveExpr(AstCloner.Clone(column.GeneratedExpr), scope, allowAliases: false);
         }
+    }
+
+    internal static void CheckDefault(ColumnInfo column)
+    {
+        if (column.DefaultExpr is { } value && !IsConstant(value))
+            throw new SatsaviException($"default value of column [{column.Name}] is not constant");
     }
 
     private void CheckViewDefinition(TableInfo view)
@@ -71,9 +80,6 @@ internal sealed partial class NameResolver
 
         return count;
     }
-
-    private static bool ContainsSubquery(Expr? expr)
-        => expr != null && (expr.SubSelect != null || ContainsSubquery(expr.LeftExpr) || expr.Args?.Exists(ContainsSubquery) == true);
 
     private static bool IsConstant(Expr? expr)
         => expr == null || (expr.Kind is not (ExprKind.Column or ExprKind.Rowid) && expr.SubSelect == null &&

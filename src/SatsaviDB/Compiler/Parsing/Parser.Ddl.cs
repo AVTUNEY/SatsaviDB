@@ -115,11 +115,10 @@ internal sealed partial class Parser
         do
         {
             var pk = _tok.Peek();
-            if (pk.Type == TokenType.Primary || pk.Type == TokenType.Unique ||
-                pk.Type == TokenType.Check || pk.Type == TokenType.Foreign ||
-                pk.Type == TokenType.Constraint)
+            if (StartsTableConstraint(pk))
             {
-                stmt.Constraints.Add(ParseTableConstraint());
+                do { stmt.Constraints.Add(ParseTableConstraint()); }
+                while (StartsTableConstraint(_tok.Peek()));
             }
             else
             {
@@ -129,6 +128,7 @@ internal sealed partial class Parser
         } while (_tok.TryConsume(TokenType.Comma) && !_tok.Check(TokenType.RParen));
 
         _tok.Expect(TokenType.RParen);
+        MarkAutoincrementKey(stmt);
 
         while (_tok.Check(TokenType.Without) || _tok.Check(TokenType.Strict) ||
                (_tok.Check(TokenType.Id) &&
@@ -153,6 +153,21 @@ internal sealed partial class Parser
         }
 
         return stmt;
+    }
+
+    private static void MarkAutoincrementKey(CreateTableStmt statement)
+    {
+        foreach (TableConstraint constraint in statement.Constraints)
+        {
+            if (!constraint.Autoincrement)
+                continue;
+            ColumnDef? key = constraint.Columns.Count == 1
+                ? statement.Columns.Find(column => SqlIdentifier.Equals(column.Name, constraint.Columns[0]))
+                : null;
+            if (key == null)
+                throw new SatsaviException("AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
+            key.Autoincrement = true;
+        }
     }
 
     private Statement ParseCreateView(bool temp)
@@ -767,6 +782,19 @@ internal sealed partial class Parser
         return ConflictClause.None;
     }
 
+    private void ParseKeyColumn(TableConstraint key)
+    {
+        key.Columns.Add(ExpectName());
+        key.Collations.Add(_tok.TryConsume(TokenType.Collate) ? ExpectName() : null);
+        if (!_tok.TryConsume(TokenType.Asc))
+            _tok.TryConsume(TokenType.Desc);
+        if (key.Type == TableConstraint.Kind.PrimaryKey && _tok.TryConsume(TokenType.Autoincrement))
+            key.Autoincrement = true;
+    }
+
+    private static bool StartsTableConstraint(Token token)
+        => token.Type is TokenType.Primary or TokenType.Unique or TokenType.Check or TokenType.Foreign or TokenType.Constraint;
+
     private TableConstraint ParseTableConstraint()
     {
         var tc = new TableConstraint();
@@ -781,7 +809,7 @@ internal sealed partial class Parser
             _tok.Next(); _tok.Expect(TokenType.Key);
             tc.Type = TableConstraint.Kind.PrimaryKey;
             _tok.Expect(TokenType.LParen);
-            do { tc.Columns.Add(ExpectName()); _tok.TryConsume(TokenType.Asc); _tok.TryConsume(TokenType.Desc); }
+            do { ParseKeyColumn(tc); }
             while (_tok.TryConsume(TokenType.Comma));
             CheckColumnCount(tc.Columns.Count);
             _tok.Expect(TokenType.RParen);
@@ -792,7 +820,7 @@ internal sealed partial class Parser
             _tok.Next();
             tc.Type = TableConstraint.Kind.Unique;
             _tok.Expect(TokenType.LParen);
-            do { tc.Columns.Add(ExpectName()); _tok.TryConsume(TokenType.Asc); _tok.TryConsume(TokenType.Desc); }
+            do { ParseKeyColumn(tc); }
             while (_tok.TryConsume(TokenType.Comma));
             CheckColumnCount(tc.Columns.Count);
             _tok.Expect(TokenType.RParen);

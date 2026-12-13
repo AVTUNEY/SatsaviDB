@@ -61,7 +61,10 @@ internal static partial class DdlCompiler
             if (ct.OriginalSql != null)
                 SchemaObjectFactory.UseCheckNamesFromSource(ti, sqlText);
             if (!ct.IsView)
+            {
+                DefinitionRules.CheckTable(ct, ti);
                 NameResolver.CheckTableDefinition(ti, schema);
+            }
             var autoIndexes = SchemaObjectFactory.CreateAutoIndexes(
                 ct, ti, requireColumns: true, schema.IndexKeyOrderOf(targetSchema));
             AutoincrementSequence.ValidateDefinition(ti);
@@ -191,6 +194,7 @@ internal static partial class DdlCompiler
     {
         if (AutoincrementSequence.IsSequenceTable(ct.Table) && AutoincrementSequence.Find(schema) == null)
             throw new SatsaviException($"object name reserved for internal use: {ct.Table}", ResultCode.Error);
+        DefinitionRules.CheckName(ct.Table);
         var existing = schema.FindTable(ct.Table, targetSchema);
         if (existing != null)
         {
@@ -230,6 +234,7 @@ internal static partial class DdlCompiler
             return;
         }
 
+        DefinitionRules.CheckIndex(ci);
         foreach (var indexedColumn in ci.Columns)
             KnownCollations.Require(indexedColumn.Collation ?? indexedColumn.Expr.Collation);
         var table = schema.FindTable(ci.Table, targetSchema);

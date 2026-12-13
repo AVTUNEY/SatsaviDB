@@ -118,5 +118,56 @@ internal static partial class DmlCompiler
         EmitGeneratedColumns(table, rowBase, tableName, ctx, virtualOnly: true);
     }
 
+    internal static void EmitConstraintCheckOfStoredRows(TableInfo stored, TableInfo rebuilt, DatabaseSchema schema, VdbeBuilder b)
+    {
+        const int cursor = 3;
+        b.AllocCursor(cursor + 1);
+        var ctx = new CompileContext { Builder = b, Schema = schema };
+        ctx.Tables.Add((rebuilt.Name, rebuilt, cursor));
+        int rowidReg = ctx.AllocTemp();
+        int rowBase = ctx.AllocTemp(rebuilt.Columns.Count);
+        int end = b.MakeLabel();
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenRead, cursor, stored.RootPage > 0 ? stored.RootPage : 1, stored);
+        b.AddOp2(Opcode.Rewind, cursor, end);
+        int next = b.Vdbe.NOp;
+        b.AddOp2(Opcode.Rowid, cursor, rowidReg);
+        EmitStoredRowRead(rebuilt, rebuilt.Name, cursor, rowidReg, rowBase, ctx);
+        EmitAddedColumnCheck(rebuilt, rowBase, ctx);
+        b.AddOp2(Opcode.Next, cursor, next);
+        b.ResolveLabel(end);
+        b.AddOp1(Opcode.Close, cursor);
+    }
+
+    private static void EmitAddedColumnCheck(TableInfo table, int rowBase, CompileContext ctx)
+    {
+        VdbeBuilder b = ctx.Builder;
+        int failed = b.MakeLabel();
+        int valid = b.MakeLabel();
+        int addedIndex = table.Columns.Count - 1;
+        if (table.Columns[addedIndex].NotNull)
+        {
+            int present = b.MakeLabel();
+            b.AddOp2(Opcode.NotNull, rowBase + addedIndex, present);
+            b.AddOp4Str(Opcode.Halt, (int)ResultCode.Error, 0, 0, "NOT NULL constraint failed");
+            b.ResolveLabel(present);
+        }
+
+        CompileContext rowContext = CreateRowContext(ctx, rowBase, table, table.Name);
+        foreach (Expr check in table.CheckExprs)
+        {
+            int condition = ctx.AllocTemp();
+            int holds = b.MakeLabel();
+            ExprCompiler.Compile(check, condition, rowContext);
+            b.AddOp2(Opcode.IsNull, condition, holds);
+            b.AddOp2(Opcode.IfNot, condition, failed);
+            b.ResolveLabel(holds);
+        }
+
+        b.AddOp2(Opcode.Goto, 0, valid);
+        b.ResolveLabel(failed);
+        b.AddOp4Str(Opcode.Halt, (int)ResultCode.Error, 0, 0, "CHECK constraint failed");
+        b.ResolveLabel(valid);
+    }
+
     private readonly record struct ReplacedRow(int RowidReg, int RowBase, int DeletedReg);
 }

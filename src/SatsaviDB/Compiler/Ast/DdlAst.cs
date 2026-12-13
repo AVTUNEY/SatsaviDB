@@ -38,6 +38,8 @@ internal class TableConstraint
     public enum Kind { PrimaryKey, Unique, Check, ForeignKey }
     public Kind Type;
     public ConflictClause Conflict;
+    public bool Autoincrement;
+    public List<string?> Collations = new();
     public List<string> Columns = new();
     public Expr? CheckExpr;
     public string? CheckText;

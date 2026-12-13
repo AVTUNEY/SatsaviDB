@@ -110,10 +110,10 @@ internal static class SchemaObjectFactory
         {
             if (constraint.Type == TableConstraint.Kind.PrimaryKey && !declaredByColumn && primaryKey is { Count: > 0 })
                 AddAutoIndex(indexes, ct.Table, table, primaryKey, requireColumns, isPrimaryKey: true, keyOrder,
-                    PrimaryKeyConflict(ct));
+                    PrimaryKeyConflict(ct), constraint.Collations);
             if (constraint.Type == TableConstraint.Kind.Unique && constraint.Columns.Count > 0)
                 AddAutoIndex(indexes, ct.Table, table, constraint.Columns, requireColumns, isPrimaryKey: false, keyOrder,
-                    constraint.Conflict);
+                    constraint.Conflict, constraint.Collations);
         }
 
         return indexes;
@@ -220,7 +220,8 @@ internal static class SchemaObjectFactory
         bool requireColumns,
         bool isPrimaryKey,
         IndexKeyOrder keyOrder,
-        ConflictClause conflict)
+        ConflictClause conflict,
+        IReadOnlyList<string?>? collations = null)
     {
         foreach (string column in columns)
         {
@@ -231,7 +232,7 @@ internal static class SchemaObjectFactory
             return;
         }
 
-        var index = CreateAutoIndex(tableName, table, columns, keyOrder);
+        var index = CreateAutoIndex(tableName, table, columns, keyOrder, collations);
         index.IsPrimaryKey = isPrimaryKey;
         index.Conflict = conflict;
         IndexInfo? declared = indexes.Find(existing => SqlIdentifier.Equals(existing.Name, index.Name));
@@ -399,7 +400,8 @@ internal static class SchemaObjectFactory
     }
 
     private static IndexInfo CreateAutoIndex(
-        string tableName, TableInfo table, IReadOnlyList<string> columns, IndexKeyOrder keyOrder)
+        string tableName, TableInfo table, IReadOnlyList<string> columns, IndexKeyOrder keyOrder,
+        IReadOnlyList<string?>? collations)
     {
         var index = new IndexInfo
         {
@@ -407,16 +409,19 @@ internal static class SchemaObjectFactory
             Unique = true,
             IsAutoIndex = true,
         };
-        index.AssignName(table.Schema, $"satsavi_autoindex_{tableName}_{string.Join("_", columns)}");
+        string name = $"satsavi_autoindex_{tableName}_{string.Join("_", columns)}";
+        foreach (string? collation in collations ?? [])
+            name += collation == null ? "" : "_" + collation.ToLowerInvariant();
+        index.AssignName(table.Schema, name);
         index.UseKeyOrder(keyOrder);
-        foreach (string column in columns)
-            index.TryAddIndexedColumn(table, AutoIndexColumn(column));
+        for (int i = 0; i < columns.Count; i++)
+            index.TryAddIndexedColumn(table, AutoIndexColumn(columns[i], collations?[i]));
 
         return index;
     }
 
-    private static IndexedColumn AutoIndexColumn(string columnName)
-        => new() { Expr = new Expr { Kind = ExprKind.Column, Name = columnName } };
+    private static IndexedColumn AutoIndexColumn(string columnName, string? collation)
+        => new() { Collation = collation, Expr = new Expr { Kind = ExprKind.Column, Name = columnName } };
 
     private static void AddSelectColumns(TableInfo table, Select select, DatabaseSchema schema)
     {
@@ -470,7 +475,9 @@ internal static class SchemaObjectFactory
                 continue;
             if (!IsStrictType(definition.TypeName))
                 throw new SatsaviException(
-                    $"unknown datatype for {ct.Table}.{definition.Name}: \"{definition.TypeName ?? ""}\"",
+                    definition.TypeName == null
+                        ? $"missing datatype for {ct.Table}.{definition.Name}"
+                        : $"unknown datatype for {ct.Table}.{definition.Name}: \"{definition.TypeName}\"",
                     ResultCode.Error);
         }
     }

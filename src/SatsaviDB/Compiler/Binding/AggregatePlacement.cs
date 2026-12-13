@@ -37,7 +37,7 @@ internal static class AggregatePlacement
         }
     }
 
-    private static void RejectAggregates(Expr? expression, System.Func<string, string> message)
+    internal static void RejectAggregates(Expr? expression, System.Func<string, string> message)
     {
         if (!SqlCompilerUtilities.ContainsAggCall(expression))
             return;
