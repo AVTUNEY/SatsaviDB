@@ -319,6 +319,22 @@ public sealed class RemainingGapDifferentialTests
         SqliteScriptDifferential.AssertSameTranscript(Statements(Tables + LoadsIndex + query + LoadsIndex + query.Replace("(7,", "(8,", StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData("INSERT INTO t VALUES (7, 2, 'z')", "ROLLBACK")]
+    [InlineData("DELETE FROM t WHERE a = 1", "ROLLBACK")]
+    [InlineData("UPDATE t SET a = 9 WHERE id = 5", "ROLLBACK")]
+    [InlineData("INSERT INTO t VALUES (7, 2, 'z')", "ROLLBACK TO s")]
+    [InlineData("DELETE FROM t WHERE a = 1", "ROLLBACK TO s")]
+    [InlineData("INSERT INTO t VALUES (7, 2, 'z')", "COMMIT")]
+    public void IndexesLoadedInsideATransaction_ForgetItsChangesOnRollback(string change, string end)
+    {
+        const string Reads = "SELECT a, count(*) FROM t GROUP BY a ORDER BY a; SELECT id, b FROM t WHERE a = 2 ORDER BY id; SELECT count(*) FROM t WHERE a >= 1; PRAGMA integrity_check; ";
+        SqliteScriptDifferential.AssertSameTranscript(Statements(
+            "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); CREATE INDEX ta ON t(a); " +
+            "INSERT INTO t VALUES (2, 1, 'a'), (4, 1, NULL), (5, 2, 'ab'), (6, NULL, 'b'); " +
+            Reads + "BEGIN; SAVEPOINT s; " + change + "; " + Reads + end + "; " + Reads));
+    }
+
     private static string[] Statements(string script)
     {
         var statements = new List<string>();
