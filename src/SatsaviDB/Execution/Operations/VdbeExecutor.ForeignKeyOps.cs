@@ -41,8 +41,19 @@ internal sealed partial class VdbeExecutor
     {
         _v.Rc = ExtendedResultCode.ConstraintForeignKey;
         _v.ZErrMsg = ForeignKeyTiming.FailureMessage;
-        if (_v.NChange == 1 && !atCommit)
+        if (_v.NChange == 1 && !atCommit && !FinishesRowsBeforeForeignKeyChecks())
             RestoreLastInsertRowid();
+    }
+
+    private bool FinishesRowsBeforeForeignKeyChecks()
+    {
+        for (int i = 0; i < _v.NOp; i++)
+        {
+            if (_v.AOp[i].Opcode is Opcode.VCallStmt or Opcode.ResultRow)
+                return true;
+        }
+
+        return false;
     }
 }
 
