@@ -83,6 +83,8 @@ internal sealed partial class Pager : IDisposable
     private bool _dbModified;
     private bool _dbFileModified;
     private bool _changeCountDone;
+    private bool _imageShrunk;
+    private ulong _sizeSequence;
     private const int MaxWalReaderRegistrationAttempts = 100;
     private const int YieldingRegistrationAttempts = 10;
     private WalReaderRegistration? _walReaderSnapshot;
@@ -211,16 +213,18 @@ internal sealed partial class Pager : IDisposable
 
     private void ReadDbSize()
     {
-        if (_memDb) return;
-        if (_fd == null) { _dbSize = 0; return; }
-        if (_wal is { DbSize: > 0 } wal)
-        {
-            _dbSize = wal.DbSize;
-            return;
-        }
+        if (!_memDb)
+            _dbSize = CommittedPageCount();
+    }
 
-        _fd.FileSize(out long sz);
-        _dbSize = (uint)(sz / _pageSize);
+    private uint CommittedPageCount()
+    {
+        if (_fd == null)
+            return 0;
+        if (_wal is { DbSize: > 0 } wal)
+            return wal.DbSize;
+        _fd.FileSize(out long size);
+        return (uint)(size / _pageSize);
     }
 
     public ResultCode SharedLock()
@@ -476,6 +480,7 @@ internal sealed partial class Pager : IDisposable
         _dbModified = false;
         _dbFileModified = false;
         _changeCountDone = false;
+        _imageShrunk = false;
         if (_memDb)
             _memTransactionSnapshot = _pcache.TakeWriteSnapshot(_dbSize);
         if (_pInJournal == null)
@@ -570,6 +575,8 @@ internal sealed partial class Pager : IDisposable
                 }
 
                 rc = WriteDirtyPages();
+                if (rc == ResultCode.OK)
+                    rc = TruncateFileToShrunkImage();
                 if (rc != ResultCode.OK) return rc;
                 RememberCommittedFileVersion();
 
@@ -796,6 +803,41 @@ internal sealed partial class Pager : IDisposable
         _pcache.Truncate(pages);
     }
 
+    internal uint ImageSize => _dbSize;
+
+    internal ResultCode ShrinkImage(uint pages)
+    {
+        if (!_memDb && _journalMode is not (JournalMode.Off or JournalMode.Wal))
+        {
+            uint lastOriginal = Math.Min(_dbSize, _dbOrigSize);
+            for (uint pgno = pages + 1; pgno <= lastOriginal; pgno++)
+            {
+                if (_pInJournal?.Test(pgno) == true) continue;
+                var rc = Get(pgno, out var page);
+                if (rc != ResultCode.OK) return rc;
+                CaptureWriteSnapshots(page!);
+                rc = JournalPage(page!);
+                Unref(page!);
+                if (rc != ResultCode.OK) return rc;
+            }
+        }
+        TruncateImage(pages);
+        _imageShrunk = true;
+        _dbModified = true;
+        return ResultCode.OK;
+    }
+
+    private ResultCode TruncateFileToShrunkImage()
+    {
+        if (!_imageShrunk || _dbSize >= _dbOrigSize)
+            return ResultCode.OK;
+        _dbFileModified = true;
+        var rc = _fd!.Truncate((long)_dbSize * _pageSize);
+        if (rc == ResultCode.OK)
+            PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterDatabaseTruncate);
+        return rc;
+    }
+
     public uint MaxPageCount(uint mxPage)
     {
 
@@ -898,8 +940,7 @@ internal sealed partial class Pager : IDisposable
                 _wal = null;
                 return rc;
             }
-            if (_wal.DbSize > _dbSize)
-                _dbSize = _wal.DbSize;
+            AdoptCommittedSize();
         }
         isOpen = true;
         return ResultCode.OK;
@@ -978,14 +1019,8 @@ internal sealed partial class Pager : IDisposable
                 Interlocked.Increment(ref _checkpointCompletions);
                 Interlocked.Add(ref _checkpointPages, nCkpt);
             }
-            if (rc == ResultCode.OK && _wal.DbSize > _dbSize)
-                _dbSize = _wal.DbSize;
-            if (rc == ResultCode.OK && _fd!.FileSize(out var fileSize) == ResultCode.OK)
-            {
-                uint filePages = (uint)((fileSize + _pageSize - 1) / _pageSize);
-                if (filePages > _dbSize)
-                    _dbSize = filePages;
-            }
+            if (rc == ResultCode.OK)
+                AdoptCommittedSize();
             return rc;
         }
         finally
@@ -1034,6 +1069,8 @@ internal sealed partial class Pager : IDisposable
             if (rc != ResultCode.OK) return rc;
             rc = _fd.FileSize(out long size);
             if (rc != ResultCode.OK) return rc;
+            if (_wal is { DbSize: > 0 })
+                size = Math.Min(size, (long)_wal.DbSize * _pageSize);
             progress?.Report(new SatsaviBackupProgress(0, size));
 
             byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
@@ -1073,10 +1110,21 @@ internal sealed partial class Pager : IDisposable
             if (joinRc != ResultCode.OK || _wal == null) return joinRc;
         }
         var rc = _wal.RefreshSnapshot();
-        if (rc != ResultCode.OK) return rc;
-        if (_wal.DbSize > _dbSize)
-            _dbSize = _wal.DbSize;
-        return ResultCode.OK;
+        if (rc == ResultCode.OK && _wal.SnapshotSequence != _sizeSequence)
+            AdoptCommittedSize();
+        return rc;
+    }
+
+    private void AdoptCommittedSize()
+    {
+        if (_state >= PagerState.Writer_Locked && _dbModified)
+        {
+            if (_wal!.DbSize > _dbSize)
+                _dbSize = _wal.DbSize;
+            return;
+        }
+        ReadDbSize();
+        _sizeSequence = _wal!.SnapshotSequence;
     }
 
     internal ResultCode PromotePendingWalCommits()
@@ -1087,7 +1135,7 @@ internal sealed partial class Pager : IDisposable
         if (_wal == null) return ResultCode.OK;
         var rc = _wal.RefreshStagedWriterSnapshot();
         if (rc != ResultCode.OK) return rc;
-        if (_wal.DbSize > _dbSize) _dbSize = _wal.DbSize;
+        AdoptCommittedSize();
         return ResultCode.OK;
     }
 
@@ -1368,6 +1416,8 @@ internal sealed partial class Pager : IDisposable
 
     private ResultCode WritePagesThroughWal()
     {
+        if (!_imageShrunk)
+            _dbSize = Math.Max(_dbSize, CommittedPageCount());
         var dirty = _pcache.DirtyList();
         PgHdr? lastToWrite = null;
         for (var pg = dirty; pg != null; pg = pg.DirtyNext)

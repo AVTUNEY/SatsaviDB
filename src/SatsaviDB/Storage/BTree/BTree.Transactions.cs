@@ -112,15 +112,12 @@ internal sealed partial class BTree
         if (rc != ResultCode.OK) return rc;
         bool versionChanged = bt.Pager.WalSnapshotVersion != priorWalVersion;
         bool sequenceChanged = bt.Pager.WalSnapshotSequence != priorWalSequence;
-        if (!versionChanged && !sequenceChanged)
-        {
-            if (!forceCacheReload) return ResultCode.OK;
-        }
-        else
+        if (!versionChanged && !sequenceChanged && !forceCacheReload)
+            return ResultCode.OK;
+        if (versionChanged || sequenceChanged || bt.Pager.UsesWal)
         {
             bt.Pager.PageCount(out int pageCount);
             bt.NPage = (uint)Math.Max(0, pageCount);
-            TripAllCursors((int)ResultCode.Abort, writeOnly: false);
         }
 
         TripAllCursors((int)ResultCode.Abort, writeOnly: false);
@@ -166,10 +163,12 @@ internal sealed partial class BTree
         if (bt.Pager.WalSnapshotVersion == priorVersion &&
             bt.Pager.WalSnapshotSequence == priorSequence)
             return ResultCode.OK;
+        uint priorPageCount = bt.NPage;
         bt.Pager.PageCount(out int pageCount);
         bt.NPage = (uint)Math.Max(0, pageCount);
         TripAllCursors((int)ResultCode.Abort, writeOnly: false);
-        if (bt.Pager.TryInvalidateIncrementalWalPages(out bool pageOneChanged))
+        if (bt.NPage >= priorPageCount &&
+            bt.Pager.TryInvalidateIncrementalWalPages(out bool pageOneChanged))
         {
             if (pageOneChanged)
             {
@@ -323,6 +322,10 @@ internal sealed partial class BTree
         else if (bt.Pager?.UsesWal == true)
         {
             DiscardRolledBackWalPages(bt);
+        }
+        else if (bt.Pager != null)
+        {
+            bt.NPage = bt.Pager.ImageSize;
         }
         return rc;
     }

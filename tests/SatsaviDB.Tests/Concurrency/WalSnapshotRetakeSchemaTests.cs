@@ -86,6 +86,45 @@ public sealed class WalSnapshotRetakeSchemaTests : IDisposable
         Assert.Equal("ok", DbHelper.Scalar(reader, "PRAGMA integrity_check"));
     }
 
+    [Fact]
+    public void TablesMovedBeforeAnyWalReadOfOpen_OpenReadsOneConsistentSchema()
+    {
+        int commits = 0;
+        for (int readsToSkip = 0; ; readsToSkip++)
+        {
+            string path = Path.Combine(_tempDir, $"moved{readsToSkip}.satsavi");
+            using SatsaviConnection writer = DbHelper.OpenFile(path);
+            writer.WalAutoCheckpoint = 0;
+            DbHelper.Exec(writer, "PRAGMA journal_mode=wal");
+            DbHelper.Exec(writer, "CREATE TABLE first(a UNIQUE, b)");
+            for (int i = 0; i < 4; i++)
+                DbHelper.Exec(writer, $"CREATE TABLE gone{i}(a)");
+            DbHelper.Exec(writer, "CREATE TABLE t(a UNIQUE, b)");
+            DbHelper.Exec(writer, "INSERT INTO first VALUES (9, NULL)");
+            DbHelper.Exec(writer, "INSERT INTO t VALUES (1, 'one'), (2, 'two')");
+
+            WalHookVfs vfs = new(new DefaultVfs());
+            vfs.ArmBeforeWalRead(() =>
+            {
+                for (int i = 0; i < 4; i++)
+                    DbHelper.Exec(writer, $"DROP TABLE gone{i}");
+                DbHelper.Exec(writer, "VACUUM");
+                DbHelper.Exec(writer, "INSERT INTO first VALUES (10, printf('%050000d', 1))");
+                commits++;
+            }, readsToSkip);
+            using SatsaviConnection reader = WalHookVfs.Open(path, vfs);
+            if (!vfs.ReadHookFired)
+                break;
+
+            Assert.Equal(["one", "two"], DbHelper.Column(reader, "SELECT b FROM t WHERE a > 0 ORDER BY a"));
+            Assert.Equal(["first", "t"], DbHelper.Column(reader, "SELECT name FROM satsavi_master WHERE type = 'table' ORDER BY name"));
+            Assert.Equal("ok", DbHelper.Scalar(reader, "PRAGMA integrity_check"));
+            Assert.Throws<SatsaviException>(() => DbHelper.Exec(reader, "INSERT INTO t VALUES (2, 'again')"));
+        }
+
+        Assert.True(commits > 10, $"only {commits} read positions were covered");
+    }
+
     private SatsaviConnection OpenWalWriter()
     {
         SatsaviConnection writer = DbHelper.OpenFile(_path);

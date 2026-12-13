@@ -169,13 +169,18 @@ internal static class MetadataCompiler
         b.SetNumCols(0);
     }
 
-    internal static void CompileVacuum(VdbeBuilder b, DatabaseSchema schema)
+    internal static void CompileVacuum(string schemaName, VdbeBuilder b, DatabaseSchema schema)
     {
-        b.AddOp0(Opcode.Vacuum);
-        if (IndexKeyOrderUpgrade.IsPending(schema, "main") && IndexKeyOrderUpgrade.HasIndexes(schema, "main"))
+        if (!schema.HasSchema(schemaName))
+            throw new SatsaviException($"unknown database {schemaName}");
+        b.AddOp4Str(Opcode.Vacuum, VacuumOperation.CheckOnly, 0, 0, schemaName);
+        if (!DdlCompiler.IsTempSchema(schemaName))
         {
             b.AddOp3(Opcode.Transaction, 0, 1, 0);
-            IndexKeyOrderUpgrade.Emit(b, schema, "main");
+            if (IndexKeyOrderUpgrade.IsPending(schema, schemaName) && IndexKeyOrderUpgrade.HasIndexes(schema, schemaName))
+                IndexKeyOrderUpgrade.Emit(b, schema, schemaName);
+            b.AddOp4Str(Opcode.Vacuum, VacuumOperation.Compact, 0, 0, schemaName);
+            CatalogWriter.EmitSchemaCookieIncrement(b, schemaName);
         }
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);

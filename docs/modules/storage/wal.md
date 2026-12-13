@@ -162,6 +162,11 @@ it) and return `Busy` if it is held, then copy safe frames and fsync the DB.
 | Restart | copy safe prefix, `Busy` | copy all, reset WAL, keep file length |
 | Truncate | copy safe prefix, `Busy` | copy all, reset WAL, truncate to 32 bytes |
 
+Frames past the committed size are skipped. When a checkpoint resets the WAL and
+the file is longer than the committed size (after `VACUUM`), `TruncateDatabase`
+cuts and syncs the file before the new WAL header is written. No reader is
+registered at that point, and a crash in between finds the whole commit in the WAL.
+
 Triggers: `PRAGMA wal_checkpoint` / `SatsaviConnection.Checkpoint`;
 `SatsaviConnection.AutoCheckpointWalIfNeeded` when frames >=
 `WalAutoCheckpoint` (default 1000) runs Passive inline, or schedules

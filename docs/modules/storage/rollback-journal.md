@@ -103,6 +103,12 @@ Recovery runs while holding only SHARED. Two connections may both replay the
 same journal; replay is idempotent. The database file is not truncated back to
 the original size, but the page count in the header bounds what is read.
 
+A shrinking transaction (`Pager.ShrinkImage`) journals every page past the new
+end, and `TruncateFileToShrunkImage` cuts the file between the page writes and
+the database sync. Until the journal is finalised, replay restores those pages.
+The `_pInJournal` bitmap must therefore never forget a page: a second record
+would carry changed bytes and win the replay (`BitvecTests`).
+
 In-process rollback (`Pager.Rollback`) calls `PlaybackJournal`, which replays
 all complete records even when the count is still `-1`. When the transaction
 already wrote the database file (`_dbFileModified`, set by `WriteDirtyPages`;
