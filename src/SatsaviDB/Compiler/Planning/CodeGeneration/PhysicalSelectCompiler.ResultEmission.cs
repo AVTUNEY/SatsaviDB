@@ -257,6 +257,7 @@ internal static partial class PhysicalSelectCompiler
                 RowTable = table,
                 RowTableName = ctx.Tables.Count > 0 ? ctx.Tables[0].Alias ?? table.Name : table.Name,
             };
+        int firstOp = b.Vdbe.NOp;
         for (int ri = 0; ri < nRet; ri++)
         {
             var rc = returning[ri];
@@ -278,6 +279,7 @@ internal static partial class PhysicalSelectCompiler
 
             ExprCompiler.Compile(rc.Expression, retBase + ri, rowContext);
         }
+        ReturnedRows.EvaluateSubqueriesForEachRow(b, firstOp);
         ReturnedRows.EmitStore(retBase, nRet, ctx);
     }
 

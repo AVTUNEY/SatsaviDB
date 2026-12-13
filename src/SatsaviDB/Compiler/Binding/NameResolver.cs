@@ -516,7 +516,7 @@ internal sealed partial class NameResolver
             foreach (OrderByItem item in update.OrderBy)
                 ResolveExpr(item.Expr, scope, allowAliases: false);
         }
-        ResolveReturning(update.Returning, scope);
+        ResolveReturning(update.Returning, ReturningScope(parent, update.Table, update.Schema));
     }
 
     private void ResolveDelete(DeleteStmt delete, Scope? root)
@@ -553,8 +553,10 @@ internal sealed partial class NameResolver
             return;
         foreach (ResultColumn column in returning)
         {
-            if (column.Expression != null && !column.IsStar)
-                ResolveExpr(column.Expression, scope, allowAliases: false);
+            if (column.Expression == null || column.IsStar)
+                continue;
+            ResolveExpr(column.Expression, scope, allowAliases: false);
+            AggregatePlacement.RejectAggregates(column.Expression, static name => $"misuse of aggregate function {name}()");
         }
     }
 

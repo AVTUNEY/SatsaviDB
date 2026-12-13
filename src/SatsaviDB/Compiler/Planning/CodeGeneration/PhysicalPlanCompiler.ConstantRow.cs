@@ -260,7 +260,7 @@ internal static partial class PhysicalPlanCompiler
              schema.TriggerOldRow != null);
 
         return hasPseudoRow &&
-               schema.TriggerTableInfo.ColumnIndex(expression.Name) >= 0;
+               ExprCompiler.TriggerRowPosition(expression, schema.TriggerTableInfo) >= 0;
     }
 
     private static int CountConstantDerivedOutputColumns(

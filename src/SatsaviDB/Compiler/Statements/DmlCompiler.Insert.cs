@@ -84,6 +84,15 @@ internal static partial class DmlCompiler
         b.ResolveLabel(endLabel);
     }
 
+    private static void EmitReturnedViewRow(List<ResultColumn>? returning, TableInfo view, int rowBase, CompileContext ctx)
+    {
+        if (returning is not { Count: > 0 })
+            return;
+        int rowidReg = ctx.AllocTemp();
+        ctx.Builder.AddOp2(Opcode.Null, 0, rowidReg);
+        EmitReturningFromRegs(returning, rowBase, view.Columns.Count, rowidReg, view, ctx, ctx.Builder);
+    }
+
     private static void CompileInsertIntoView(InsertStmt ins, TableInfo view, VdbeBuilder b, DatabaseSchema schema)
     {
         var targets = ins.DefaultValues ? new List<int>() : ResolveInsertTargets(ins, view);
@@ -91,6 +100,7 @@ internal static partial class DmlCompiler
             ? StatementSerializer.SelectWithCtesToSql(ins.Ctes, ins.SelectSource)
             : null;
         CheckInsertValueCount(ins, targets, selectSql, schema);
+        ReturnedRows.EmitOpen(ins.Returning, b);
         var ctx = new CompileContext { Builder = b, Schema = schema };
         if (selectSql == null && ins.Ctes is { Count: > 0 })
             SetupDmlCtes(ins.Ctes, [], ctx, b, schema, 200);
@@ -110,6 +120,7 @@ internal static partial class DmlCompiler
             int rowDone = b.MakeLabel();
             TriggerCompiler.EmitTriggers(view, TriggerEvent.Insert, TriggerTiming.InsteadOf, schema, b, rowDone,
                 newRowBase: rowBase, nCols: columnCount);
+            EmitReturnedViewRow(ins.Returning, view, rowBase, ctx);
             b.ResolveLabel(rowDone);
         }
 
@@ -127,8 +138,9 @@ internal static partial class DmlCompiler
             EmitInsertSelectLoop(selectSql, targets.Count, b, EmitViewRow);
         }
 
+        ReturnedRows.EmitReturn(ins.Returning, b);
         b.AddOp0(Opcode.Halt);
-        b.SetNumCols(0);
+        SetReturningColumnNames(b, ins.Returning, view);
     }
 
     private static bool UpsertTargetIsRowid(UpsertClause clause, string keyName)

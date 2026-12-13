@@ -311,9 +311,13 @@ internal sealed partial class Parser
             string? raiseMsg = null;
             if (_tok.TryConsume(TokenType.Comma))
             {
-                var msgTok = _tok.Peek();
-                if (msgTok.Type == TokenType.String) { _tok.Next(); raiseMsg = msgTok.Value; }
-                else if (msgTok.Type == TokenType.Id) { _tok.Next(); raiseMsg = msgTok.Value; }
+                Expr message = ParseExpr();
+                if (message.Kind != ExprKind.Lit_String)
+                {
+                    _tok.Expect(TokenType.RParen);
+                    return new Expr { Kind = ExprKind.Raise, RaiseHow = raiseHow, Args = new List<Expr> { message } };
+                }
+                raiseMsg = message.StrVal;
             }
             _tok.Expect(TokenType.RParen);
             return new Expr { Kind = ExprKind.Raise, RaiseHow = raiseHow, StrVal = raiseMsg };

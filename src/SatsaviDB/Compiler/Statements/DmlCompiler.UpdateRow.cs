@@ -259,7 +259,8 @@ internal static partial class DmlCompiler
             ExprCompiler.EmitStorageAffinity(_b, _table, _newBase, _columnCount);
             EmitGeneratedColumns(_table, _newBase, _upd.Table, _ctx, virtualOnly: false);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.Before, _schema, _b, skipLabel,
-                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns, conflict: _upd.OnConflict);
+                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns, conflict: _upd.OnConflict,
+                newRowidReg: _newRowid, oldRowidReg: _oldRowid);
             if (_hasBeforeTriggers)
             {
                 _b.AddOp3(Opcode.NotExists, _tableCursor, skipLabel, _oldRowid);
@@ -297,7 +298,8 @@ internal static partial class DmlCompiler
             if (_upd.Returning is { Count: > 0 })
                 EmitReturningFromRegs(_upd.Returning, _newBase, _columnCount, _newRowid, _table, _ctx, _b);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Update, TriggerTiming.After, _schema, _b, skipLabel,
-                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns, conflict: _upd.OnConflict);
+                newRowBase: _newBase, nCols: _columnCount, oldRowBase: _oldBase, updatedCols: _updatedColumns, conflict: _upd.OnConflict,
+                newRowidReg: _newRowid, oldRowidReg: _oldRowid);
         }
 
         private void EmitNewRowid(int skipLabel)

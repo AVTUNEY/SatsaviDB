@@ -186,7 +186,7 @@ internal static partial class DmlCompiler
             if (_ins.Returning is { Count: > 0 })
                 EmitReturningFromRegs(_ins.Returning, _baseReg, _columnCount, _rowidReg, _table, Context, _b);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.After, _schema, _b, rowDone,
-                newRowBase: _baseReg, nCols: _columnCount, conflict: _ins.OnConflict);
+                newRowBase: _baseReg, nCols: _columnCount, conflict: _ins.OnConflict, newRowidReg: _rowidReg);
 
             for (int i = 0; i < upsertLabels.Length; i++)
             {
@@ -232,9 +232,11 @@ internal static partial class DmlCompiler
             int triggerRow = Context.AllocTemp(_columnCount);
             for (int i = 0; i < _columnCount; i++)
                 _b.AddOp2(Opcode.SCopy, _baseReg + i, triggerRow + i);
+            int suppliedRowid = 0;
             if (RowidComesFromValue)
             {
                 int rowid = _rowidAlias >= 0 ? triggerRow + _rowidAlias : Context.AllocTemp();
+                suppliedRowid = rowid;
                 EmitTriggerRowid(rowid);
                 EmitIntegerCheck(rowid);
             }
@@ -244,7 +246,7 @@ internal static partial class DmlCompiler
             }
             EmitGeneratedColumns(_table, triggerRow, _ins.Table, Context, virtualOnly: false);
             TriggerCompiler.EmitTriggers(_table, TriggerEvent.Insert, TriggerTiming.Before, _schema, _b, rowDone,
-                newRowBase: triggerRow, nCols: _columnCount, conflict: _ins.OnConflict);
+                newRowBase: triggerRow, nCols: _columnCount, conflict: _ins.OnConflict, newRowidReg: suppliedRowid);
         }
 
         private void EmitTriggerRowid(int aliasReg)

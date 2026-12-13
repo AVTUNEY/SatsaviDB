@@ -51,6 +51,11 @@ internal static class SqlStatementSplitter
                 state = new StatementState();
                 i++;
             }
+            else if (c == ';')
+            {
+                state.NoteSemicolon();
+                i++;
+            }
             else
             {
                 state.NoteToken(null);
@@ -112,15 +117,23 @@ internal static class SqlStatementSplitter
         private bool _afterTemp;
         private bool _isTrigger;
         private bool _lastWasEnd;
+        private bool _lastWasSemicolon;
 
         public bool HasTokens { get; private set; }
 
         public readonly bool CanEndStatement => !_isTrigger || _lastWasEnd;
 
+        public void NoteSemicolon()
+        {
+            NoteToken(null);
+            _lastWasSemicolon = true;
+        }
+
         public void NoteToken(string? word)
         {
             HasTokens = true;
-            _lastWasEnd = word != null && word.Equals("END", StringComparison.OrdinalIgnoreCase);
+            _lastWasEnd = _lastWasSemicolon && word != null && word.Equals("END", StringComparison.OrdinalIgnoreCase);
+            _lastWasSemicolon = false;
             if (_leadingWords >= 3) return;
             if (word == null)
             {

@@ -15,6 +15,15 @@ internal static class ReturnedRows
         b.AddOp2(Opcode.OpenEphemeral, Cursor, returning.Count);
     }
 
+    internal static void EvaluateSubqueriesForEachRow(VdbeBuilder b, int firstOp)
+    {
+        for (int i = firstOp; i < b.Vdbe.NOp; i++)
+        {
+            if (b.Vdbe.AOp[i].Opcode == Opcode.SubQueryEval)
+                b.Vdbe.AOp[i].P2 |= VdbeExecutor.SubqueryResultChanges;
+        }
+    }
+
     internal static void EmitStore(int valueBase, int valueCount, CompileContext ctx)
     {
         int recordReg = ctx.AllocTemp();

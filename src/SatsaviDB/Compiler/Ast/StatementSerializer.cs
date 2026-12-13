@@ -377,6 +377,10 @@ internal static class StatementSerializer
                     sb.Append(", ");
                     AppendStringLiteral(sb, e.StrVal);
                 }
+                else if (e.Args is [{ } message])
+                {
+                    sb.Append(", ").Append(ExprToSql(message));
+                }
                 sb.Append(')');
                 break;
             case ExprKind.Case:

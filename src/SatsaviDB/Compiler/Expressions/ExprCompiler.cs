@@ -270,7 +270,7 @@ internal static partial class ExprCompiler
                         if (SqlIdentifier.Equals(expr.TableName, "NEW")
                             && ctx.Schema.TriggerNewRow != null)
                         {
-                            int ci = ctx.Schema.TriggerTableInfo.ColumnIndex(expr.Name ?? "");
+                            int ci = TriggerRowPosition(expr, ctx.Schema.TriggerTableInfo);
                             if (ci >= 0 && ci < ctx.Schema.TriggerNewRow.Length)
                             {
                                 EmitMemLiteral(ctx.Schema.TriggerNewRow[ci], targetReg, b);
@@ -280,7 +280,7 @@ internal static partial class ExprCompiler
                         if (SqlIdentifier.Equals(expr.TableName, "OLD")
                             && ctx.Schema.TriggerOldRow != null)
                         {
-                            int ci = ctx.Schema.TriggerTableInfo.ColumnIndex(expr.Name ?? "");
+                            int ci = TriggerRowPosition(expr, ctx.Schema.TriggerTableInfo);
                             if (ci >= 0 && ci < ctx.Schema.TriggerOldRow.Length)
                             {
                                 EmitMemLiteral(ctx.Schema.TriggerOldRow[ci], targetReg, b);
@@ -720,6 +720,15 @@ internal static partial class ExprCompiler
         return targetReg;
     }
 
+    internal static int TriggerRowPosition(Expr reference, TableInfo table)
+    {
+        int column = table.ColumnIndex(reference.Name ?? "");
+        if (column >= 0 || table.IsView || table.WithoutRowid || !SqlIdentifier.IsRowidName(reference.Name ?? ""))
+            return column;
+        int rowidAlias = SchemaObjectFactory.RowidAliasColumn(table);
+        return rowidAlias >= 0 ? rowidAlias : table.Columns.Count;
+    }
+
     private static void EmitRaise(Expr expr, CompileContext ctx)
     {
         if (ctx.Schema.TriggerTableInfo == null)
@@ -736,7 +745,13 @@ internal static partial class ExprCompiler
             RaiseType.Rollback => ConstraintAction.Rollback,
             _ => ConstraintAction.Abort,
         };
-        ctx.Builder.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintTrigger, action, 0, expr.StrVal ?? "");
+        int messageReg = 0;
+        if (expr.Args is [{ } message])
+        {
+            messageReg = ctx.AllocTemp();
+            Compile(message, messageReg, ctx);
+        }
+        ctx.Builder.AddOp4Str(Opcode.Halt, ExtendedResultCode.ConstraintTrigger, action, messageReg, expr.StrVal ?? "");
     }
 
     private static string KeyWithoutCollation(Expr expr)

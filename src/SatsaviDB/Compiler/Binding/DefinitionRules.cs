@@ -50,6 +50,25 @@ internal static class DefinitionRules
         CheckStoredExpression(statement.Where, "partial index WHERE clauses");
     }
 
+    internal static void CheckTrigger(CreateTriggerStmt statement)
+    {
+        CheckName(statement.Name);
+        if (SchemaSqlRewriter.Tokenize(statement.OriginalSql!).Exists(static token => token.Type == TokenType.Variable))
+            throw new SatsaviException("trigger cannot use variables");
+        foreach (Statement body in statement.Body)
+        {
+            string? schema = body switch
+            {
+                InsertStmt insert => insert.Schema,
+                UpdateStmt update => update.Schema,
+                DeleteStmt delete => delete.Schema,
+                _ => null,
+            };
+            if (schema != null)
+                throw new SatsaviException("qualified table names are not allowed on INSERT, UPDATE, and DELETE statements within triggers");
+        }
+    }
+
     internal static void CheckExpression(Expr? expression, string place)
     {
         Visit(expression, part =>

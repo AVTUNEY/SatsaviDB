@@ -27,9 +27,12 @@ internal static partial class DmlCompiler
             if (schema.TriggersForTable(table, TriggerEvent.Update, TriggerTiming.InsteadOf,
                 updatedColNames).Any())
             {
+                upd.Returning = ExpandReturning(upd.Returning, table);
+                ReturnedRows.EmitOpen(upd.Returning, b);
                 CompileUpdateOfView(upd, table, updatedColNames, b, schema);
+                ReturnedRows.EmitReturn(upd.Returning, b);
                 b.AddOp0(Opcode.Halt);
-                b.SetNumCols(0);
+                SetReturningColumnNames(b, upd.Returning, table);
                 return;
             }
         }
@@ -634,6 +637,7 @@ internal static partial class DmlCompiler
             b.AddOp2(Opcode.SCopy, valueBase + i, newBase + setColumns[i]);
         TriggerCompiler.EmitTriggers(view, TriggerEvent.Update, TriggerTiming.InsteadOf, schema, b, rowDone,
             newRowBase: newBase, nCols: columnCount, oldRowBase: oldBase, updatedCols: updatedColumns);
+        EmitReturnedViewRow(upd.Returning, view, newBase, ctx);
         b.ResolveLabel(rowDone);
         b.AddOp2(Opcode.Next, viewCursor, loopTop);
         b.ResolveLabel(scanEnd);
