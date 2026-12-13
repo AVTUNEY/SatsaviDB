@@ -165,7 +165,30 @@ internal static class JsonFunctions
         return false;
     }
 
-    private static string MinifyJson(string json)
+    internal static ReadOnlySpan<byte> WithoutWhitespace(ReadOnlySpan<byte> json)
+    {
+        if (json.IndexOfAny(" \t\n\r"u8) < 0)
+            return json;
+
+        var compact = new byte[json.Length];
+        int length = 0;
+        bool inString = false;
+        for (int i = 0; i < json.Length; i++)
+        {
+            byte c = json[i];
+            if (!inString && IsJsonWhitespace((char)c))
+                continue;
+            compact[length++] = c;
+            if (c == (byte)'"')
+                inString = !inString;
+            else if (inString && c == (byte)'\\')
+                compact[length++] = json[++i];
+        }
+
+        return compact.AsSpan(0, length);
+    }
+
+    internal static string MinifyJson(string json)
     {
         bool needsCopy = false;
         bool inString = false;
@@ -740,7 +763,10 @@ internal static class JsonFunctions
     private static void JsonArrow(SatsaviContext ctx, Mem[] args, bool asJson)
     {
         if ((args[0].Flags & MemFlags.Null) != 0 || (args[1].Flags & MemFlags.Null) != 0) { ctx.SetNull(); return; }
-        var parts = GetPathParts(AbbreviatedPath(in args[1]));
+        string label = PathStr(in args[1]) ?? "";
+        var parts = label.Contains('"', StringComparison.Ordinal) && label[0] != '$' && label[0] != '['
+            ? [(false, label, 0)]
+            : GetPathParts(AbbreviatedPath(in args[1]));
         if (parts == null)
         {
             ctx.SetError($"bad JSON path: '{PathStr(in args[1])}'");
@@ -1033,8 +1059,7 @@ internal static class JsonFunctions
             case JsonValueKind.True: ctx.SetJson("true"); break;
             case JsonValueKind.False: ctx.SetJson("false"); break;
             case JsonValueKind.Number:
-                if (el.TryGetInt64(out long lv)) ctx.SetInt64(lv);
-                else ctx.SetDouble(el.GetDouble());
+                ctx.SetJson(el.GetRawText());
                 break;
             case JsonValueKind.String:
                 ctx.SetJson(JsonValueWriter.Serialize(el.GetString()));

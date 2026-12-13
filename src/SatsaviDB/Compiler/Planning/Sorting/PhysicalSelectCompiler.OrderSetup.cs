@@ -175,13 +175,13 @@ internal static partial class PhysicalSelectCompiler
         if (sel.Limit != null)
         {
             output.LimitReg = ctx.AllocTemp();
-            ExprCompiler.Compile(sel.Limit, output.LimitReg, ctx);
+            ExprCompiler.CompileRowCount(sel.Limit, output.LimitReg, ctx);
         }
 
         if (sel.Offset != null)
         {
             output.OffsetReg = ctx.AllocTemp();
-            ExprCompiler.Compile(sel.Offset, output.OffsetReg, ctx);
+            ExprCompiler.CompileOffset(sel.Offset, output.OffsetReg, ctx);
         }
 
         if (isStreamingGroupBy && orderByMatchesGroupBy)

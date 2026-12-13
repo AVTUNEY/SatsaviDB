@@ -64,6 +64,9 @@ b-tree always agree. The exact-integer position cache
 entry has a REAL key in the searched columns: an equal run for integer `K` can
 contain REAL keys equal to `K` that the cache does not cover (`v = 12` lost
 `12.0` before W5.53).
+A rollback of a transaction that wrote discards every mirror
+(`SatsaviConnection.DiscardLoadedIndexes`); a mirror loaded inside that transaction
+contains its changes.
 
 ### Upgrade to the collated order
 A statement that needs order 2 on a file below format 7 runs the upgrade block

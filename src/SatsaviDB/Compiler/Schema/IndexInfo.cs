@@ -11,6 +11,7 @@ internal class IndexInfo
     public int TableRootPage;
     public int RootPage;
     public bool Unique;
+    public ConflictClause Conflict;
     public List<string> Columns = new();
     public List<int> ColumnIndexes = new();
     public List<bool> Descending = new();

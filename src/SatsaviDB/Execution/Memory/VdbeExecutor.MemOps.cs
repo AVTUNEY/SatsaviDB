@@ -1,3 +1,4 @@
+using SatsaviDB.Functions;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -73,14 +74,19 @@ internal sealed partial class VdbeExecutor
     private static long IntVal(in Mem m)
     {
         if ((m.Flags & (MemFlags.Int | MemFlags.IntReal)) != 0) return m.I;
-        if ((m.Flags & MemFlags.Real) != 0) return (long)m.R;
-        if ((m.Flags & MemFlags.Str) != 0 && m.Z != null)
-        {
-            if (System.Buffers.Text.Utf8Parser.TryParse(m.Z.AsSpan(0, m.N), out long v, out _))
-                return v;
-        }
+        if ((m.Flags & MemFlags.Real) != 0) return SqlNumericText.RealToInt64(m.R);
+        return (m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0 && m.Z != null ? IntegerPrefix(m.Z.AsSpan(0, m.N)) : 0;
+    }
 
-        return 0;
+    private void MatchColumnPrefix(in VdbeOp op, ref Mem value)
+    {
+        if ((value.Flags & MemFlags.Null) != 0)
+            return;
+        byte[] prefix = op.P4.Blob ?? Encoding.UTF8.GetBytes(op.P4.Z ?? "");
+        bool caseSensitive = _v.Db is SatsaviConnection { CaseSensitiveLike: true };
+        bool matched = (value.Flags & MemFlags.Str) != 0 && value.Z != null &&
+                       LikePrefixMatch(prefix, value.Z.AsSpan(0, value.N), caseSensitive);
+        value.SetInt64(matched != (op.P5 != 0) ? 1 : 0);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

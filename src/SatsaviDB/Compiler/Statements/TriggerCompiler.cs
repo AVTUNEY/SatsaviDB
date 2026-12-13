@@ -1,3 +1,4 @@
+using System.Linq;
 using SatsaviDB.Execution;
 using VdbeType = SatsaviDB.Execution.Vdbe;
 using SatsaviDB.Infrastructure.Common;
@@ -37,6 +38,7 @@ internal static class TriggerCompiler
         if (ct.OriginalSql == null)
             throw new SatsaviException("CREATE TRIGGER requires its source text", ResultCode.Error);
 
+        DefinitionRules.CheckTrigger(ct);
         string sql = SchemaSqlRewriter.CatalogStatementText(ct.OriginalSql);
         var trigger = SchemaObjectFactory.CreateTrigger(ct, sql, targetSchema, table.Schema);
         trigger.Table = table.Name;
@@ -81,8 +83,18 @@ internal static class TriggerCompiler
     internal static void EmitTriggers(TableInfo table, TriggerEvent evt, TriggerTiming timing,
         DatabaseSchema schema, VdbeBuilder b, int ignoredRowLabel,
         int newRowBase = 0, int nCols = 0, int oldRowBase = 0,
-        IReadOnlyList<string>? updatedCols = null, ConflictClause conflict = ConflictClause.None)
+        IReadOnlyList<string>? updatedCols = null, ConflictClause conflict = ConflictClause.None,
+        int newRowidReg = 0, int oldRowidReg = 0)
     {
+        bool suppliesRowid = !table.IsView && !table.WithoutRowid && SchemaObjectFactory.RowidAliasColumn(table) < 0 &&
+                             schema.TriggersForTable(table, evt, timing, updatedCols).Any(MentionsRowid);
+        if (suppliesRowid)
+        {
+            newRowBase = EmitRowWithRowid(b, newRowBase, nCols, newRowidReg);
+            oldRowBase = EmitRowWithRowid(b, oldRowBase, nCols, oldRowidReg);
+            nCols++;
+        }
+
         foreach (var trig in schema.TriggersForTable(table, evt, timing, updatedCols))
         {
             string whenSql = trig.When != null ? StatementSerializer.ExprToSql(trig.When) : "";
@@ -100,6 +112,25 @@ internal static class TriggerCompiler
             if (mayIgnoreRow)
                 b.AddOp2(Opcode.IfTriggerIgnoredRow, 0, ignoredRowLabel);
         }
+    }
+
+    private static bool MentionsRowid(TriggerInfo trigger)
+        => trigger.Sql is { } sql && (SchemaSqlRewriter.ContainsName(sql, "rowid") ||
+                                      SchemaSqlRewriter.ContainsName(sql, "_rowid_") ||
+                                      SchemaSqlRewriter.ContainsName(sql, "oid"));
+
+    private static int EmitRowWithRowid(VdbeBuilder b, int rowBase, int columnCount, int rowidReg)
+    {
+        if (rowBase <= 0)
+            return rowBase;
+        int row = b.AllocReg(columnCount + 1);
+        for (int i = 0; i < columnCount; i++)
+            b.AddOp2(Opcode.SCopy, rowBase + i, row + i);
+        if (rowidReg > 0)
+            b.AddOp2(Opcode.SCopy, rowidReg, row + columnCount);
+        else
+            b.AddOp2(Opcode.Integer, -1, row + columnCount);
+        return row;
     }
 
     private static string SqlWithConflict(Statement statement, ConflictClause conflict)

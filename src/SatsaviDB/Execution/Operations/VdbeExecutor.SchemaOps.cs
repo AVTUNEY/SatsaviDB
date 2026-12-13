@@ -73,7 +73,7 @@ internal sealed partial class VdbeExecutor
         if (btree != null)
         {
             btree.GetMeta(op.P3, out uint value);
-            registers[op.P2].SetInt64(value);
+            registers[op.P2].SetInt64((int)value);
         }
         else
         {
@@ -86,8 +86,11 @@ internal sealed partial class VdbeExecutor
     {
         if (!TryResolveDatabaseBtree(op.P4.Z, write: true, out BTree? btree))
             return false;
-        btree?.UpdateMeta(op.P3, (uint)registers[op.P2].I);
-        return true;
+        ResultCode rc = btree?.UpdateMeta(op.P3, (uint)registers[op.P2].I) ?? ResultCode.OK;
+        if (rc == ResultCode.OK)
+            return true;
+        SetExecutionError(rc, $"cannot change the database header: {rc}");
+        return false;
     }
 
     private void ExecuteIntegrityCheck(in VdbeOp op, Mem[] registers)

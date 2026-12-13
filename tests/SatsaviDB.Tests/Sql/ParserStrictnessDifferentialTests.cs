@@ -81,15 +81,4 @@ public sealed class ParserStrictnessDifferentialTests : IDisposable
         _db.ExecBoth("BEGIN", "DELETE FROM n WHERE x = 6", "ROLLBACK");
         _db.AssertSameRows("SELECT count(*) FROM n");
     }
-
-    [Fact]
-    public void VacuumInto_FailsExplicitlyAndCreatesNoFile()
-    {
-        string target = Path.Combine(Path.GetTempPath(), $"satsavi_vacuum_into_{Guid.NewGuid():N}.db");
-        var error = Assert.Throws<SatsaviException>(() => DbHelper.Exec(_db.Satsavi, $"VACUUM INTO '{target}'"));
-        Assert.Equal("VACUUM INTO is not supported", error.Message);
-        Assert.False(File.Exists(target));
-        DbHelper.Exec(_db.Satsavi, "VACUUM");
-        Assert.Equal("5", DbHelper.Scalar(_db.Satsavi, "SELECT count(*) FROM n"));
-    }
 }

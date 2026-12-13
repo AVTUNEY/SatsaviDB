@@ -209,8 +209,6 @@ Items marked "observed" were reproduced against the built library.
   expression indexes whose text relied on the old reading (`WHERE NOT a = 1`,
   `a & 1 << 2`, any `<<`/`>>`); `REINDEX` rebuilds them. `PRAGMA integrity_check`
   does not detect the difference.
-- `VACUUM INTO 'f'` parses (`ParseVacuum`) but `SqlStatementCompiler`
-  rejects it with "VACUUM INTO is not supported".
 - `INDEXED BY name` / `NOT INDEXED` after a FROM table are accepted and
   ignored (`SkipIndexHint`); the index name is not checked.
 - `MATCH name` after REFERENCES is not accepted.

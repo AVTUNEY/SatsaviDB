@@ -23,7 +23,9 @@ internal static partial class BuiltinFunctions
 
         if ((a.Flags & MemFlags.Str) != 0 && a.Z != null)
         {
-            ctx.SetInt64(CountUtf8CodePoints(a.Z.AsSpan(0, a.N)));
+            ReadOnlySpan<byte> text = a.Z.AsSpan(0, a.N);
+            int end = text.IndexOf((byte)0);
+            ctx.SetInt64(CountUtf8CodePoints(end < 0 ? text : text[..end]));
             return;
         }
         string s = Str(a) ?? "";
@@ -382,6 +384,9 @@ internal static partial class BuiltinFunctions
             ctx.SetText(QuoteReal(args[0].R)); return;
         }
         string s = Str(args[0]) ?? "";
+        int end = s.IndexOf('\0', StringComparison.Ordinal);
+        if (end >= 0)
+            s = s[..end];
         ctx.SetText(string.Concat("'", s.Replace("'", "''", StringComparison.Ordinal), "'"));
     }
 

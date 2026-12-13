@@ -126,6 +126,12 @@ internal static partial class BuiltinFunctions
         SetMathResult(ctx, fn(x));
     }
 
+    private static double NumberPrefix(in Mem value)
+        => SqlNumericText.NumericType(value, out _, out double number) == SqlNumericKind.None &&
+           (value.Flags & (MemFlags.Str | MemFlags.Blob)) != 0 && value.Z != null
+            ? SqlNumericText.PrefixDouble(value.Z.AsSpan(0, value.N))
+            : number;
+
     private static void MathLog(SatsaviContext ctx, Mem[] args)
     {
         if (ctx.ArgCount == 1)
@@ -134,11 +140,19 @@ internal static partial class BuiltinFunctions
             return;
         }
         if (SqlNumericText.NumericType(args[0], out _, out double b) == SqlNumericKind.None || b <= 0.0 ||
-            SqlNumericText.NumericType(args[1], out _, out double x) == SqlNumericKind.None || x <= 0.0)
+            IsNull(args[1]))
         {
             ctx.SetNull();
             return;
         }
+
+        double x = NumberPrefix(args[1]);
+        if (x <= 0.0)
+        {
+            ctx.SetNull();
+            return;
+        }
+
         double logBase = Math.Log(b);
         if (logBase <= 0.0) { ctx.SetNull(); return; }
         SetMathResult(ctx, Math.Log(x) / logBase);

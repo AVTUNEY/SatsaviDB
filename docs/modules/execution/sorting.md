@@ -29,6 +29,9 @@
 `TopKHeap` keeps `k` row indexes (`ArrayPool<int>.Shared`) ordered by the sorter comparer, with a fast path for a single key without collation. It is created lazily when `UseExternalSort && ExternalSortLimit.HasValue` (`ExecuteSorterInsert`, `ShouldJumpSorterCheck`). `SorterSort` extracts it into `SortedIdx`.
 
 ## External sort (spill)
+
+Spill files are unlinked right after they are opened (Windows: deleted on close), so a killed process leaves none behind
+(`SorterSpillState.CreateTemporaryStream`).
 - `SorterSpillState.CreateTemporaryStream` creates `Path.GetTempPath()/satsavidb-sort-{Guid:N}.tmp` with `FileOptions.DeleteOnClose`, `FileMode.CreateNew`, `FileShare.Read | Delete`. Names are random per run, so concurrent connections never share a file.
 - Run format per `Mem`: 28-byte header (flags without ownership bits, `Enc`, `ESubtype`, `NZero`, `I`, `R` bits, payload length) then payload bytes (`WriteMem` / `ReadMem`).
 - Merge: k-way via `PriorityQueue<SpillRun, SpillRun>` with `SpillRunComparer`. If the program uses `SorterRow` or `WindowRow` on the cursor (detected by scanning `AOp` in `ExecuteSorterOpen`), the merge is materialised into one random-access temp file with a row-offset index; otherwise it streams and rows must be read in ascending order (`ReadStreamingRow` throws otherwise).

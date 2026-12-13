@@ -37,6 +37,42 @@ public sealed class SchemaPersistenceTests : IDisposable
         AssertSameAsSqliteAfterReopen(setup, afterReopen, "SELECT x FROM log ORDER BY x");
     }
 
+    [Theory]
+    [InlineData("c UNIQUE")]
+    [InlineData("id INTEGER PRIMARY KEY, c UNIQUE")]
+    [InlineData("a TEXT, c unique NOT NULL")]
+    [InlineData("a TEXT, c INT UNIQUE")]
+    [InlineData("a, c")]
+    [InlineData("a INT NOT NULL, c TEXT NOT NULL")]
+    [InlineData("a TEXT PRIMARY KEY, c TEXT")]
+    [InlineData("c PRIMARY KEY")]
+    [InlineData("a VARCHAR(10), c DEFAULT 'x'")]
+    public void Table_KeepsItsTypesAndUniqueRulesAfterReopen(string columns)
+    {
+        string[] probes =
+        {
+            "PRAGMA table_xinfo(t)",
+            "PRAGMA index_list(t)",
+            "SELECT c, typeof(c) FROM t",
+        };
+        List<string[]>[] before;
+        using (var connection = DbHelper.OpenFile(_path))
+        {
+            DbHelper.Exec(connection, $"CREATE TABLE t({columns})");
+            DbHelper.Exec(connection, columns.Contains("a ", StringComparison.Ordinal)
+                ? "INSERT INTO t(a, c) VALUES ('1', '1')"
+                : "INSERT INTO t(c) VALUES ('1')");
+            before = probes.Select(probe => DbHelper.Query(connection, probe)).ToArray();
+        }
+
+        using var reopened = DbHelper.OpenFile(_path);
+        for (int i = 0; i < probes.Length; i++)
+            Assert.Equal(before[i], DbHelper.Query(reopened, probes[i]));
+        bool rejectsDuplicates = before[1].Count > 0;
+        var duplicate = Record.Exception(() => DbHelper.Exec(reopened, "INSERT INTO t SELECT * FROM t"));
+        Assert.Equal(rejectsDuplicates || columns.Contains("PRIMARY KEY", StringComparison.Ordinal), duplicate != null);
+    }
+
     [Fact]
     public void Trigger_IsVisibleToSecondConnectionAndDropPersists()
     {

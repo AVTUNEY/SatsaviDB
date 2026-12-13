@@ -22,6 +22,8 @@ internal static partial class DmlCompiler
         {
             if (schema.HasTriggerForTable(table!, TriggerEvent.Delete, TriggerTiming.InsteadOf))
             {
+                del.Returning = ExpandReturning(del.Returning, table);
+                ReturnedRows.EmitOpen(del.Returning, b);
                 var ctx2 = new CompileContext { Builder = b, Schema = schema };
                 int nCols2 = table.Columns.Count > 0 ? table.Columns.Count : 1;
                 int viewCur = 50;
@@ -44,11 +46,13 @@ internal static partial class DmlCompiler
                 }
                 TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.InsteadOf, schema, b, rowDone,
                     oldRowBase: oldReg, nCols: nCols2);
+                EmitReturnedViewRow(del.Returning, table, oldReg, ctx2);
                 b.ResolveLabel(rowDone);
                 b.AddOp2(Opcode.Next, viewCur, viewLoopTop);
                 b.ResolveLabel(viewEnd);
+                ReturnedRows.EmitReturn(del.Returning, b);
                 b.AddOp0(Opcode.Halt);
-                b.SetNumCols(0);
+                SetReturningColumnNames(b, del.Returning, table);
                 return;
             }
         }
@@ -86,6 +90,7 @@ internal static partial class DmlCompiler
         const int delIdxBase = 100;
         for (int ii = 0; ii < delIndexes.Count; ii++)
             b.AddOp4Str(Opcode.OpenIndex, delIdxBase + ii, 0, 0, delIndexes[ii].Name);
+        ReturnedRows.EmitOpen(del.Returning, b);
         bool canUseRowidFastDelete = CanUseRowidDeleteFastPath(del, ti, schema, delIndexes);
 
         bool delNeedsSort = del.OrderBy != null && del.OrderBy.Count > 0;
@@ -103,7 +108,7 @@ internal static partial class DmlCompiler
             int rowidForFk2 = ctx.AllocTemp();
             b.AddOp2(Opcode.Rowid, rowCursor, rowidForFk2);
             TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.Before, schema, b, rowSkipped,
-                oldRowBase: delOldBase, nCols: nOldCols);
+                oldRowBase: delOldBase, nCols: nOldCols, oldRowidReg: rowidForFk2);
             if (!ti.IsFts5 && !ti.IsRTree && schema.TriggersForTable(ti, TriggerEvent.Delete, TriggerTiming.Before).Any())
                 b.AddOp3(Opcode.NotExists, rowCursor, rowSkipped, rowidForFk2);
             var foreignKeys = schema.ForeignKeysEnabled && table != null && IsReferencedByForeignKey(del.Table, schema)
@@ -124,10 +129,10 @@ internal static partial class DmlCompiler
             b.AddOp1(Opcode.Delete, rowCursor);
             foreignKeys?.EmitParentActions(table!, delOldBase, 0, onDelete: true, null);
             foreignKeys?.EmitParentRestrictChecks(table!, delOldBase, 0, restrictOnly: false, onDelete: true, null);
-            TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.After, schema, b, rowSkipped,
-                oldRowBase: delOldBase, nCols: nOldCols);
             if (del.Returning is { Count: > 0 })
                 EmitReturningFromRegs(del.Returning, delOldBase, nOldCols, rowidForFk2, table, ctx, b);
+            TriggerCompiler.EmitTriggers(table!, TriggerEvent.Delete, TriggerTiming.After, schema, b, rowSkipped,
+                oldRowBase: delOldBase, nCols: nOldCols, oldRowidReg: rowidForFk2);
             b.ResolveLabel(rowSkipped);
         }
 
@@ -365,6 +370,7 @@ internal static partial class DmlCompiler
             }
         }
 
+        ReturnedRows.EmitReturn(del.Returning, b);
         b.AddOp0(Opcode.Halt);
         SetReturningColumnNames(b, del.Returning, table);
     }

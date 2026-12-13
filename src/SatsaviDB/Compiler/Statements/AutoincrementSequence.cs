@@ -26,7 +26,7 @@ internal static class AutoincrementSequence
         foreach (var column in table.Columns)
         {
             if (column.Autoincrement &&
-                (!column.PrimaryKey || !PhysicalSelectCompiler.IsIntegerPrimaryKey(column) ||
+                ((!column.PrimaryKey && !column.IsRowidAlias) || !PhysicalSelectCompiler.IsIntegerPrimaryKey(column) ||
                  table.PrimaryKeyColumns.Count != 1))
                 throw new SatsaviException("AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
         }

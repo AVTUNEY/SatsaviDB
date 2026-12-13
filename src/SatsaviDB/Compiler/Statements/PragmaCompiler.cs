@@ -37,29 +37,20 @@ internal static class PragmaCompiler
                     if (extended)
                         b.SetColName(6, 0, "hidden");
 
-                    int hiddenCount = 0;
-                    for (int ci = 0; ci < tbl.Columns.Count; ci++)
+                    foreach (TableInfoRow column in TableInfoRows(tbl, schema, extended))
                     {
-                        var col = tbl.Columns[ci];
-                        int hidden = col.IsGenerated ? (col.IsStored ? 3 : 2) : 0;
-                        if (hidden != 0 && !extended)
-                        {
-                            hiddenCount++;
-                            continue;
-                        }
-
                         int r = b.AllocReg(columnCount);
-                        b.AddOp2(Opcode.Integer, ci - hiddenCount, r);
-                        b.AddOp4Str(Opcode.String8, 0, r + 1, 0, col.Name);
-                        b.AddOp4Str(Opcode.String8, 0, r + 2, 0, DisplayedColumnType(col.TypeName));
-                        b.AddOp2(Opcode.Integer, col.NotNull ? 1 : 0, r + 3);
-                        if (col.DefaultValue != null)
-                            b.AddOp4Str(Opcode.String8, 0, r + 4, 0, col.DefaultValue);
+                        b.AddOp2(Opcode.Integer, column.Position, r);
+                        b.AddOp4Str(Opcode.String8, 0, r + 1, 0, column.Name);
+                        b.AddOp4Str(Opcode.String8, 0, r + 2, 0, column.Type);
+                        b.AddOp2(Opcode.Integer, column.NotNull ? 1 : 0, r + 3);
+                        if (column.Default != null)
+                            b.AddOp4Str(Opcode.String8, 0, r + 4, 0, column.Default);
                         else
                             b.AddOp2(Opcode.Null, 0, r + 4);
-                        b.AddOp2(Opcode.Integer, PrimaryKeyPosition(tbl, ci, col), r + 5);
+                        b.AddOp2(Opcode.Integer, column.KeyPosition, r + 5);
                         if (extended)
-                            b.AddOp2(Opcode.Integer, hidden, r + 6);
+                            b.AddOp2(Opcode.Integer, column.Hidden, r + 6);
                         b.AddOp2(Opcode.ResultRow, r, columnCount);
                     }
                     b.AddOp0(Opcode.Halt);
@@ -120,14 +111,14 @@ internal static class PragmaCompiler
                     b.SetColName(4, 0, "partial");
                     int seq = 0;
                     var indexedTable = schema.FindTable(tblName2, pr.Schema ?? "main");
-                    foreach (var idx in indexedTable == null ? Array.Empty<IndexInfo>() : schema.IndexesForTable(indexedTable))
+                    foreach (IndexInfo idx in indexedTable == null ? [] : schema.IndexesForTable(indexedTable).Reverse())
                     {
                         int r = b.AllocReg(5);
                         b.AddOp2(Opcode.Integer, seq++, r);
                         b.AddOp4Str(Opcode.String8, 0, r + 1, 0, CatalogWriter.NameOf(idx));
                         b.AddOp2(Opcode.Integer, idx.Unique ? 1 : 0, r + 2);
-                        b.AddOp4Str(Opcode.String8, 0, r + 3, 0, "c");
-                        b.AddOp2(Opcode.Integer, 0, r + 4);
+                        b.AddOp4Str(Opcode.String8, 0, r + 3, 0, IndexOrigin(idx));
+                        b.AddOp2(Opcode.Integer, idx.WhereExpr == null ? 0 : 1, r + 4);
                         b.AddOp2(Opcode.ResultRow, r, 5);
                     }
                     b.AddOp0(Opcode.Halt);
@@ -160,50 +151,12 @@ internal static class PragmaCompiler
                 }
 
             case "schema_version":
-                {
-                    b.SetNumCols(1);
-                    b.SetColName(0, 0, "schema_version");
-                    if (pr.Value != null)
-                    {
-                        int newVal = pr.Value is Expr sv ? (int)(ExprLiteralInt(sv) ?? 0) : 0;
-                        int r = b.AllocReg();
-                        b.AddOp2(Opcode.Integer, newVal, r);
-                        b.AddOp3(Opcode.SetCookie, 0, r, 1);
-                        b.AddOp0(Opcode.Halt);
-                        b.SetNumCols(0);
-                    }
-                    else
-                    {
-                        int r = b.AllocReg();
-                        b.AddOp3(Opcode.ReadCookie, 0, r, 1);
-                        b.AddOp2(Opcode.ResultRow, r, 1);
-                        b.AddOp0(Opcode.Halt);
-                    }
-                    return;
-                }
+                CompileHeaderValue(pr, "schema_version", 1, b, schema);
+                return;
 
             case "user_version":
-                {
-                    b.SetNumCols(1);
-                    b.SetColName(0, 0, "user_version");
-                    if (pr.Value != null)
-                    {
-                        int newVal = pr.Value is Expr uv ? (int)(ExprLiteralInt(uv) ?? 0) : 0;
-                        int r = b.AllocReg();
-                        b.AddOp2(Opcode.Integer, newVal, r);
-                        b.AddOp3(Opcode.SetCookie, 0, r, 6);
-                        b.AddOp0(Opcode.Halt);
-                        b.SetNumCols(0);
-                    }
-                    else
-                    {
-                        int r = b.AllocReg();
-                        b.AddOp3(Opcode.ReadCookie, 0, r, 6);
-                        b.AddOp2(Opcode.ResultRow, r, 1);
-                        b.AddOp0(Opcode.Halt);
-                    }
-                    return;
-                }
+                CompileHeaderValue(pr, "user_version", 6, b, schema);
+                return;
 
             case "integrity_check":
             case "quick_check":
@@ -310,27 +263,8 @@ internal static class PragmaCompiler
                 }
 
             case "application_id":
-                {
-                    b.SetNumCols(1);
-                    b.SetColName(0, 0, "application_id");
-                    if (pr.Value != null)
-                    {
-                        var newAppId = pr.Value is Expr av ? (int)(ExprLiteralInt(av) ?? 0) : 0;
-                        var r = b.AllocReg();
-                        b.AddOp2(Opcode.Integer, newAppId, r);
-                        b.AddOp3(Opcode.SetCookie, 0, r, 8);
-                        b.AddOp0(Opcode.Halt);
-                        b.SetNumCols(0);
-                    }
-                    else
-                    {
-                        var r = b.AllocReg();
-                        b.AddOp3(Opcode.ReadCookie, 0, r, 8);
-                        b.AddOp2(Opcode.ResultRow, r, 1);
-                        b.AddOp0(Opcode.Halt);
-                    }
-                    return;
-                }
+                CompileHeaderValue(pr, "application_id", 8, b, schema);
+                return;
 
 
             case "index_info":
@@ -338,36 +272,13 @@ internal static class PragmaCompiler
                 {
                     string idxName = pr.Value is Expr vIdx ? ExprLiteralString(vIdx) ?? "" : "";
                     var idx2 = schema.FindIndex(idxName, pr.Schema ?? "main");
-                    b.SetNumCols(3);
-                    b.SetColName(0, 0, "seqno");
-                    b.SetColName(1, 0, "cid");
-                    b.SetColName(2, 0, "name");
+                    bool withStorage = name == "index_xinfo";
+                    string[] columnNames = TableFunctions.ColumnsOfPragma("pragma_" + name)!;
+                    b.SetNumCols(columnNames.Length);
+                    for (int i = 0; i < columnNames.Length; i++)
+                        b.SetColName(i, 0, columnNames[i]);
                     if (idx2 != null)
-                    {
-                        var tblI = schema.TableOf(idx2);
-                        for (int ci = 0; ci < idx2.Columns.Count; ci++)
-                        {
-                            string colN = idx2.Columns[ci];
-                            var columnExpr = ci < idx2.ColumnExprs.Count ? idx2.ColumnExprs[ci] : null;
-                            if (columnExpr is { Kind: ExprKind.Column } && tblI != null)
-                            {
-                                colN = columnExpr.Name ?? "";
-                                columnExpr = null;
-                            }
-                            bool isExpressionColumn = columnExpr != null;
-                            int colId = isExpressionColumn ? -2
-                                : idx2.ColumnIndexes.Count > ci && idx2.ColumnIndexes[ci] >= 0 ? idx2.ColumnIndexes[ci]
-                                : tblI?.ColumnIndex(colN) ?? -1;
-                            int r = b.AllocReg(3);
-                            b.AddOp2(Opcode.Integer, ci, r);
-                            b.AddOp2(Opcode.Integer, colId, r + 1);
-                            if (isExpressionColumn)
-                                b.AddOp2(Opcode.Null, 0, r + 2);
-                            else
-                                b.AddOp4Str(Opcode.String8, 0, r + 2, 0, colN);
-                            b.AddOp2(Opcode.ResultRow, r, 3);
-                        }
-                    }
+                        EmitIndexColumns(idx2, schema.TableOf(idx2), withStorage, b);
                     b.AddOp0(Opcode.Halt);
                     return;
                 }
@@ -895,6 +806,63 @@ internal static class PragmaCompiler
     }
 
 
+    private static string IndexOrigin(IndexInfo index)
+        => index.IsPrimaryKey ? "pk" : index.IsAutoIndex ? "u" : "c";
+
+    private static void EmitIndexColumns(IndexInfo index, TableInfo? table, bool withStorage, VdbeBuilder b)
+    {
+        for (int i = 0; i < index.Columns.Count; i++)
+        {
+            string column = index.Columns[i];
+            Expr? expression = i < index.ColumnExprs.Count ? index.ColumnExprs[i] : null;
+            if (expression is { Kind: ExprKind.Column } && table != null)
+            {
+                column = expression.Name ?? "";
+                expression = null;
+            }
+
+            int position = expression != null ? -2 : table?.ColumnIndex(column) ?? -1;
+            EmitIndexColumn(i, position, expression == null ? column : null, index, i, withStorage, b);
+        }
+
+        if (!withStorage || table == null)
+            return;
+        if (!table.WithoutRowid)
+        {
+            EmitIndexColumn(index.Columns.Count, -1, null, index, NotAKey, withStorage, b);
+            return;
+        }
+
+        int next = index.Columns.Count;
+        foreach (int key in table.PrimaryKeyColumns)
+        {
+            if (!index.Columns.Exists(name => SqlIdentifier.Equals(name, table.Columns[key].Name)))
+                EmitIndexColumn(next++, key, table.Columns[key].Name, index, NotAKey, withStorage, b);
+        }
+    }
+
+    private const int NotAKey = -1;
+
+    private static void EmitIndexColumn(
+        int sequence, int position, string? name, IndexInfo index, int key, bool withStorage, VdbeBuilder b)
+    {
+        int row = b.AllocReg(withStorage ? 6 : 3);
+        b.AddOp2(Opcode.Integer, sequence, row);
+        b.AddOp2(Opcode.Integer, position, row + 1);
+        if (name == null)
+            b.AddOp2(Opcode.Null, 0, row + 2);
+        else
+            b.AddOp4Str(Opcode.String8, 0, row + 2, 0, name);
+        if (withStorage)
+        {
+            b.AddOp2(Opcode.Integer, key >= 0 && index.Descending.ElementAtOrDefault(key) ? 1 : 0, row + 3);
+            b.AddOp4Str(Opcode.String8, 0, row + 4, 0, (key >= 0 ? index.KeyCollations.ElementAtOrDefault(key) : null) ?? "BINARY");
+            b.AddOp2(Opcode.Integer, key >= 0 ? 1 : 0, row + 5);
+        }
+
+        b.AddOp2(Opcode.ResultRow, row, withStorage ? 6 : 3);
+    }
+
     private static string ForeignKeyActionText(FkAction action) => action switch
     {
         FkAction.Cascade => "CASCADE",
@@ -903,6 +871,33 @@ internal static class PragmaCompiler
         FkAction.Restrict => "RESTRICT",
         _ => "NO ACTION",
     };
+
+    internal readonly record struct TableInfoRow(
+        int Position, string Name, string Type, bool NotNull, string? Default, int KeyPosition, int Hidden);
+
+    internal static List<TableInfoRow> TableInfoRows(TableInfo table, DatabaseSchema schema, bool extended)
+    {
+        var rows = new List<TableInfoRow>(table.Columns.Count);
+        if (table.IsView && DerivedTableColumns.ViewSelect(table) is { } body &&
+            DerivedTableColumns.OutputNames(body, schema, null) is { } names)
+        {
+            for (int i = 0; i < names.Count; i++)
+                rows.Add(new TableInfoRow(i, names[i],
+                    DisplayedColumnType(DeclaredColumnTypes.Of(body, i, schema, null)), false, null, 0, 0));
+            return rows;
+        }
+
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            ColumnInfo column = table.Columns[i];
+            int hidden = column.IsGenerated ? (column.IsStored ? 3 : 2) : 0;
+            if (hidden == 0 || extended)
+                rows.Add(new TableInfoRow(rows.Count, column.Name, DisplayedColumnType(column.TypeName), column.NotNull,
+                    column.DefaultValue, PrimaryKeyPosition(table, i, column), hidden));
+        }
+
+        return rows;
+    }
 
     private static string DisplayedColumnType(string? typeName)
     {
@@ -925,6 +920,42 @@ internal static class PragmaCompiler
         if (position >= 0)
             return position + 1;
         return info.PrimaryKey ? 1 : 0;
+    }
+
+    private static void CompileHeaderValue(PragmaStmt pragma, string name, int field, VdbeBuilder b, DatabaseSchema schema)
+    {
+        string schemaName = schema.CanonicalSchema(pragma.Schema);
+        int register = b.AllocReg();
+        b.AddOp3(Opcode.Transaction, 0, pragma.Value != null ? 1 : 0, 0);
+        if (pragma.Value is Expr value)
+        {
+            b.AddOp2(Opcode.Integer, HeaderValue(value), register);
+            b.AddOp4Str(Opcode.SetCookie, 0, register, field, schemaName);
+            b.AddOp0(Opcode.Halt);
+            b.SetNumCols(0);
+            return;
+        }
+
+        b.SetNumCols(1);
+        b.SetColName(0, 0, name);
+        b.AddOp4Str(Opcode.ReadCookie, 0, register, field, schemaName);
+        b.AddOp2(Opcode.ResultRow, register, 1);
+        b.AddOp0(Opcode.Halt);
+    }
+
+    private static int HeaderValue(Expr value)
+    {
+        string text = value.Kind == ExprKind.Unary && value.Args is [{ } operand]
+            ? value.Name + (ExprLiteralString(operand) ?? StatementSerializer.ExprToSql(operand))
+            : ExprLiteralString(value) ?? StatementSerializer.ExprToSql(value);
+        int digits = text.StartsWith('-') || text.StartsWith('+') ? 1 : 0;
+        int end = digits;
+        while (end < text.Length && char.IsAsciiDigit(text[end]))
+            end++;
+        return int.TryParse(text.AsSpan(0, end), System.Globalization.NumberStyles.AllowLeadingSign,
+            System.Globalization.CultureInfo.InvariantCulture, out int parsed)
+            ? parsed
+            : 0;
     }
 
     private static bool PragmaBooleanValue(Expr? value)

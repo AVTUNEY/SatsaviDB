@@ -93,6 +93,10 @@ helpers via `Match`, `ParseQueryTerms`, `Docs`).
 | `GetSortedVocab` | `(term, doc, cnt)` rows for `fts5vocab` |
 | `RTreeIndex` (`Schema/SchemaTypes.cs`) | Cache of an R-tree table: id -> coordinates, linear range filter |
 
+`TableFunctions` lists the table functions. `pragma_X(arg, schema)` runs `PRAGMA schema.X(arg)` as a nested statement
+(`ReadPragmaRows`); `pragma_table_info` reads `PragmaCompiler.TableInfoRows` directly. The name may be written without
+parentheses when no table or CTE has it. An unknown name fails with `no such table`.
+
 ## Flow
 
 `CREATE VIRTUAL TABLE docs USING fts5(title, body)` ->

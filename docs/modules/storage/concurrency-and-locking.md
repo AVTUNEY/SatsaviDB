@@ -78,7 +78,11 @@ another connection held PENDING or EXCLUSIVE failed in `DefaultVfs.Open` with
   the same group-commit batch).
 - **L3. Every file database goes through the writer gate**, in both journal
   modes: `SatsaviConnection.EnterWriterGate` returns a no-op only for
-  `:memory:`.
+  `:memory:`. `StatementClassifier` decides which statements write. ANALYZE,
+  REINDEX, VACUUM and the PRAGMAs that store a value (`user_version`,
+  `application_id`, `schema_version`, `optimize`) are writers: without the gate they
+  wrote from an old catalog and could overwrite the row of a table that another
+  connection had just created (`MaintenanceStatementCoordinationTests`).
 - **L4. Rollback publication excludes readers.** `CommitPhaseOne` requires
   EXCLUSIVE before writing the main file.
 - **L5. A timed-out writer cannot block the queue.** `WriterAdmissionQueue`

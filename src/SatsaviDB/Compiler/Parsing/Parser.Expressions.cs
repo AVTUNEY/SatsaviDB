@@ -164,7 +164,7 @@ internal sealed partial class Parser
             if (magnitude.Type == TokenType.Integer && magnitude.Value.Replace("_", "") == "9223372036854775808")
             {
                 _tok.Next();
-                return new Expr { Kind = ExprKind.Lit_Int, IntVal = long.MinValue };
+                return WithCollations(new Expr { Kind = ExprKind.Lit_Int, IntVal = long.MinValue });
             }
             var operand = RequireScalar(ParseUnary(), pk.Pos);
             return new Expr { Kind = ExprKind.Unary, Name = "-", Args = new List<Expr> { operand } };
@@ -186,10 +186,10 @@ internal sealed partial class Parser
         return ParsePostfix();
     }
 
-    private Expr ParsePostfix()
-    {
-        var e = ParsePrimary();
+    private Expr ParsePostfix() => WithCollations(ParsePrimary());
 
+    private Expr WithCollations(Expr e)
+    {
         while (_tok.Check(TokenType.Collate))
             RequireScalar(e, _tok.Next().Pos).Collation = ExpectName();
         return e;
@@ -311,9 +311,13 @@ internal sealed partial class Parser
             string? raiseMsg = null;
             if (_tok.TryConsume(TokenType.Comma))
             {
-                var msgTok = _tok.Peek();
-                if (msgTok.Type == TokenType.String) { _tok.Next(); raiseMsg = msgTok.Value; }
-                else if (msgTok.Type == TokenType.Id) { _tok.Next(); raiseMsg = msgTok.Value; }
+                Expr message = ParseExpr();
+                if (message.Kind != ExprKind.Lit_String)
+                {
+                    _tok.Expect(TokenType.RParen);
+                    return new Expr { Kind = ExprKind.Raise, RaiseHow = raiseHow, Args = new List<Expr> { message } };
+                }
+                raiseMsg = message.StrVal;
             }
             _tok.Expect(TokenType.RParen);
             return new Expr { Kind = ExprKind.Raise, RaiseHow = raiseHow, StrVal = raiseMsg };

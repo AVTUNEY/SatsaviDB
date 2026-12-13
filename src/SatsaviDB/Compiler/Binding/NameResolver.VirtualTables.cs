@@ -110,4 +110,14 @@ internal sealed partial class NameResolver
         qualifier = column.TableStar ?? (column.Expression?.Kind == ExprKind.Star ? column.Expression.TableName : null);
         return column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star;
     }
+
+    private void ReadAsTableFunction(FromItem item, Scope parent)
+    {
+        if (item.TableName == null || item.SchemaName != null || !TableFunctions.IsKnown(item.TableName) ||
+            parent.FindCte(item.TableName) != null || _schema.FindTable(item.TableName) != null)
+            return;
+        item.FuncName = item.TableName;
+        item.FuncArgs = new List<Expr>();
+        item.TableName = null;
+    }
 }

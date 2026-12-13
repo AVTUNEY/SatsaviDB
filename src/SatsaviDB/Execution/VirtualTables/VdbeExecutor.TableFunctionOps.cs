@@ -34,40 +34,10 @@ internal sealed partial class VdbeExecutor
         cursor.PVCur = null;
         ResetMaterializedTableCursor(cursor);
 
-        if (SqlIdentifier.Equals(functionName, "pragma_table_info") ||
-            SqlIdentifier.Equals(functionName, "pragma_table_xinfo"))
+        if (SatsaviDB.Compiler.TableFunctions.IsPragma(functionName))
         {
-            string? tableName = null;
-            Mem argument = _v.AMem[argumentRegister];
-            if ((argument.Flags & MemFlags.Str) != 0 && argument.Z != null)
-                tableName = Utf8Cache.GetOrCreate(argument.Z, 0, argument.N);
-            string? schemaName = null;
-            if (argumentCount >= 2)
-            {
-                Mem schemaArgument = _v.AMem[argumentRegister + 1];
-                if ((schemaArgument.Flags & MemFlags.Str) != 0 && schemaArgument.Z != null)
-                    schemaName = Utf8Cache.GetOrCreate(schemaArgument.Z, 0, schemaArgument.N);
-            }
-            if (tableName != null && _v.Db is SatsaviConnection connection)
-            {
-                schemaName ??= connection.Schema.SearchSchemaOf(tableName) ?? "main";
-                var table = connection.Schema.FindTable(tableName, schemaName);
-                if (table != null)
-                {
-                    var row = new Mem[6];
-                    for (int columnIndex = 0; columnIndex < table.Columns.Count; columnIndex++)
-                    {
-                        var column = table.Columns[columnIndex];
-                        row[0] = new Mem { Flags = MemFlags.Int, I = columnIndex };
-                        row[1] = StringMem(column.Name);
-                        row[2] = StringMem(column.TypeName ?? "");
-                        row[3] = new Mem { Flags = MemFlags.Int, I = column.NotNull ? 1 : 0 };
-                        row[4] = column.DefaultValue == null ? new Mem { Flags = MemFlags.Null } : StringMem(column.DefaultValue);
-                        row[5] = new Mem { Flags = MemFlags.Int, I = column.PrimaryKey ? 1 : 0 };
-                        AddSerializedEphRow(cursor.EphRows!, row);
-                    }
-                }
-            }
+            ReadPragmaRows(cursor, functionName, TextArgument(argumentRegister, argumentCount, 0),
+                TextArgument(argumentRegister, argumentCount, 1));
         }
         else if (SqlIdentifier.Equals(functionName, "generate_series"))
         {
@@ -92,6 +62,45 @@ internal sealed partial class VdbeExecutor
                 for (long value = start; value >= stop; value += step)
                     AddSeriesRow(cursor, row, value);
             }
+        }
+    }
+
+    private string? TextArgument(int argumentRegister, int argumentCount, int index)
+        => index < argumentCount ? MemAsJsonText(in _v.AMem[argumentRegister + index]) : null;
+
+    private void ReadPragmaRows(VdbeCursor cursor, string functionName, string? argument, string? schema)
+    {
+        if (_v.Db is not SatsaviConnection connection)
+            return;
+        if (SqlIdentifier.Equals(functionName, "pragma_table_info") && argument != null)
+        {
+            ReadTableInfo(cursor, connection.Schema, argument, schema);
+            return;
+        }
+
+        string sql = SatsaviDB.Compiler.TableFunctions.PragmaStatement(functionName, argument, schema);
+        SatsaviStatement pragma = GetOrPrepareStatement(connection, sql, sql);
+        pragma.Vdbe.NoAutoCommit = true;
+        while (StepSubquery(pragma))
+            AddSerializedEphRow(cursor.EphRows!, pragma.Vdbe.PResultRow.AsSpan(0, pragma.Vdbe.NResColumn));
+    }
+
+    private static void ReadTableInfo(
+        VdbeCursor cursor, SatsaviDB.Compiler.DatabaseSchema catalog, string tableName, string? schema)
+    {
+        if (catalog.FindTable(tableName, schema ?? catalog.SearchSchemaOf(tableName) ?? "main") is not { } table)
+            return;
+        var row = new Mem[6];
+        foreach (SatsaviDB.Compiler.PragmaCompiler.TableInfoRow column in
+                 SatsaviDB.Compiler.PragmaCompiler.TableInfoRows(table, catalog, extended: false))
+        {
+            row[0] = new Mem { Flags = MemFlags.Int, I = column.Position };
+            row[1] = StringMem(column.Name);
+            row[2] = StringMem(column.Type);
+            row[3] = new Mem { Flags = MemFlags.Int, I = column.NotNull ? 1 : 0 };
+            row[4] = column.Default == null ? new Mem { Flags = MemFlags.Null } : StringMem(column.Default);
+            row[5] = new Mem { Flags = MemFlags.Int, I = column.KeyPosition };
+            AddSerializedEphRow(cursor.EphRows!, row);
         }
     }
 

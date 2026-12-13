@@ -167,6 +167,7 @@ public sealed partial class SatsaviConnection
         {
             _transactionContext?.BeginRollback();
             _deferredForeignKeys.Clear();
+            bool wroteStorage = HasOpenWriteTransaction();
             RollbackAttachedDatabases();
             ResultCode rc = _btree?.Rollback(0, 0) ?? ResultCode.OK;
             if (rc != ResultCode.OK)
@@ -177,7 +178,7 @@ public sealed partial class SatsaviConnection
                 MarkConnectionPoisoned(failure, "rollback");
                 throw failure;
             }
-            RollbackIndexChanges();
+            RollbackIndexChanges(wroteStorage);
             _transactionContext?.MarkRolledBack();
             restoreSchema = _schemaChangedInTransaction;
         }
@@ -214,11 +215,34 @@ public sealed partial class SatsaviConnection
     internal void RecordIndexDelete(IndexInfo index, IndexEntry entry)
         => _transactionContext?.RecordDelete(index, entry);
 
-    private void RollbackIndexChanges()
+    private bool HasOpenWriteTransaction()
+    {
+        if (_btree?.TxnState() == (int)TransactionStatePublic.Write)
+            return true;
+        foreach (AttachedDatabase database in _attachedDatabases)
+        {
+            if (database.Storage.Btree?.TxnState() == (int)TransactionStatePublic.Write)
+                return true;
+        }
+        return false;
+    }
+
+    private void RollbackIndexChanges(bool wroteStorage)
     {
         _nextRowidCache.Clear();
         _transactionContext?.RollbackIndexChanges();
         MarkVirtualTablesStale();
+        if (wroteStorage)
+            DiscardLoadedIndexes();
+    }
+
+    private void DiscardLoadedIndexes()
+    {
+        foreach (IndexInfo index in Schema.AllIndexes())
+        {
+            if (index.RootPage > 0)
+                index.MarkStorageStale();
+        }
     }
 
     private SatsaviException CompleteFailedCommit(SatsaviException commitFailure)
@@ -229,7 +253,7 @@ public sealed partial class SatsaviConnection
             RollbackAttachedDatabases();
             rollbackRc = _btree?.Rollback(0, 0) ?? ResultCode.OK;
             if (rollbackRc == ResultCode.OK)
-                RollbackIndexChanges();
+                RollbackIndexChanges(wroteStorage: true);
         }
         catch (PagerCrashInjectionException)
         {

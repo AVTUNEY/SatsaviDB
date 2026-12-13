@@ -85,7 +85,10 @@ internal sealed partial class VdbeExecutor
                     _v.EVdbeState = VdbeState.Halt;
                     _v.Rc = op.P1;
                     _haltConstraintAction = op.P1 != 0 ? op.P2 : ConstraintAction.Abort;
-                    if (!string.IsNullOrEmpty(op.P4.Z)) _v.ZErrMsg = op.P4.Z;
+                    if (op.P3 > 0)
+                        _v.ZErrMsg = MemToInvariantString(in aMem[op.P3]);
+                    else if (!string.IsNullOrEmpty(op.P4.Z))
+                        _v.ZErrMsg = op.P4.Z;
                     if (op.P1 == 0)
                     {
                         if (op.P2 == ConstraintAction.IgnoreRow)
@@ -100,7 +103,7 @@ internal sealed partial class VdbeExecutor
                         {
                             if (_v.Db is global::SatsaviDB.SatsaviConnection fkConnection && !fkConnection.DeferredForeignKeysHold())
                             {
-                                ReportForeignKeyFailure();
+                                ReportForeignKeyFailure(atCommit: true);
                                 return StepResult.Error;
                             }
                             bool wasWrite = _v.Btree?.TxnState() == (int)TransactionStatePublic.Write;
@@ -891,6 +894,13 @@ internal sealed partial class VdbeExecutor
                             aMem[op.P3].SetNull();
                             break;
                         }
+                        if (cur.IndexData != null && !UsesNativePersistentIndex(cur))
+                        {
+                            ExecuteColumn(in op, nOp, nOp, aOp, aMem);
+                            MatchColumnPrefix(in op, ref aMem[op.P3]);
+                            break;
+                        }
+
                         if (op.P4.Z != null)
                         {
                             byte[] prefix = op.P4.Blob ??= Encoding.UTF8.GetBytes(op.P4.Z);
@@ -1517,7 +1527,7 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.Vacuum:
-                    ExecuteVacuum();
+                    ExecuteVacuum(in op, aMem);
                     break;
 
                 case Opcode.RowSetAdd:
@@ -1642,7 +1652,7 @@ internal sealed partial class VdbeExecutor
                             continue;
                         }
 
-                        _v.ZErrMsg = "type mismatch";
+                        _v.ZErrMsg = "datatype mismatch";
                         _v.EVdbeState = VdbeState.Halt;
                         _v.Rc = 20;
                         return StepResult.Error;

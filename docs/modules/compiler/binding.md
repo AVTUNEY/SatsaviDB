@@ -109,6 +109,12 @@ rewrite references; code generation still resolves them its own way.
 
 ## Invariants
 
+- A view is resolved with errors when a statement reads it (`NameResolver.CheckViewDefinition`): unknown columns, circular
+  views and a wrong number of column names fail. `QueryOptimizer` resolves a view again before it inlines its text.
+- CREATE TABLE resolves CHECK expressions and rejects non-constant defaults (`CheckTableDefinition`); loading an existing
+  file does not.
+- ON may not read a later table when its join, or a later RIGHT or FULL JOIN, is an outer join (`JoinConditionOrder`).
+
 - Binder failures are signalled only by `SatsaviException` with a message
   starting `binder failure:` or `binder invariant validation failure:`;
   `PhysicalPlanCompiler.TryCompile` turns that into a rejection reason and

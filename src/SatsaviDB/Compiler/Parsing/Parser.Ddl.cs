@@ -115,11 +115,10 @@ internal sealed partial class Parser
         do
         {
             var pk = _tok.Peek();
-            if (pk.Type == TokenType.Primary || pk.Type == TokenType.Unique ||
-                pk.Type == TokenType.Check || pk.Type == TokenType.Foreign ||
-                pk.Type == TokenType.Constraint)
+            if (StartsTableConstraint(pk))
             {
-                stmt.Constraints.Add(ParseTableConstraint());
+                do { stmt.Constraints.Add(ParseTableConstraint()); }
+                while (StartsTableConstraint(_tok.Peek()));
             }
             else
             {
@@ -129,6 +128,7 @@ internal sealed partial class Parser
         } while (_tok.TryConsume(TokenType.Comma) && !_tok.Check(TokenType.RParen));
 
         _tok.Expect(TokenType.RParen);
+        MarkAutoincrementKey(stmt);
 
         while (_tok.Check(TokenType.Without) || _tok.Check(TokenType.Strict) ||
                (_tok.Check(TokenType.Id) &&
@@ -153,6 +153,21 @@ internal sealed partial class Parser
         }
 
         return stmt;
+    }
+
+    private static void MarkAutoincrementKey(CreateTableStmt statement)
+    {
+        foreach (TableConstraint constraint in statement.Constraints)
+        {
+            if (!constraint.Autoincrement)
+                continue;
+            ColumnDef? key = constraint.Columns.Count == 1
+                ? statement.Columns.Find(column => SqlIdentifier.Equals(column.Name, constraint.Columns[0]))
+                : null;
+            if (key == null)
+                throw new SatsaviException("AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
+            key.Autoincrement = true;
+        }
     }
 
     private Statement ParseCreateView(bool temp)
@@ -184,13 +199,15 @@ internal sealed partial class Parser
         _tok.Expect(TokenType.As);
         var sel = ParseSelect();
         if (columnNames != null)
-            sel = WithColumnNames(name + " columns", columnNames, sel);
+            sel = WithColumnNames(name + ViewColumnsSuffix, columnNames, sel);
 
         return new CreateTableStmt
         {
             Table = name, Schema = schemaName, Temp = temp, IfNotExists = ifNotExists, AsSelect = sel, IsView = true,
         };
     }
+
+    internal const string ViewColumnsSuffix = " columns";
 
     private static Select WithColumnNames(string sourceName, List<string> columnNames, Select select) => new()
     {
@@ -256,7 +273,7 @@ internal sealed partial class Parser
         if (_tok.TryConsume(TokenType.Before)) stmt.Timing = TriggerTiming.Before;
         else if (_tok.TryConsume(TokenType.After)) stmt.Timing = TriggerTiming.After;
         else if (_tok.TryConsume(TokenType.Instead)) { _tok.Expect(TokenType.Of); stmt.Timing = TriggerTiming.InsteadOf; }
-        else throw new SatsaviParseException("Expected BEFORE/AFTER/INSTEAD OF in trigger", _tok.Peek().Pos);
+        else stmt.Timing = TriggerTiming.Before;
 
         if (_tok.TryConsume(TokenType.Insert)) stmt.Event = TriggerEvent.Insert;
         else if (_tok.TryConsume(TokenType.Delete)) stmt.Event = TriggerEvent.Delete;
@@ -597,7 +614,7 @@ internal sealed partial class Parser
         t.Type == TokenType.Unique || t.Type == TokenType.Check ||
         t.Type == TokenType.Default || t.Type == TokenType.Collate ||
         t.Type == TokenType.Constraint || t.Type == TokenType.References ||
-        t.Type == TokenType.Autoincrement;
+        t.Type == TokenType.Autoincrement || t.Type == TokenType.Null;
 
     private void ParseInlineConstraint(ColumnDef col)
     {
@@ -626,12 +643,17 @@ internal sealed partial class Parser
             _tok.Next();
             _tok.Expect(TokenType.Null);
             col.NotNull = true;
-            TryConflictClause();
+            col.NotNullConflict = TryConflictClause();
         }
         else if (pk.Type == TokenType.Unique)
         {
             _tok.Next();
             col.Unique = true;
+            col.UniqueConflict = TryConflictClause();
+        }
+        else if (pk.Type == TokenType.Null)
+        {
+            _tok.Next();
             TryConflictClause();
         }
         else if (pk.Type == TokenType.Check)
@@ -731,7 +753,11 @@ internal sealed partial class Parser
             }
             return new Expr { Kind = ExprKind.Unary, Name = "-", Args = new List<Expr> { ParsePrimary() } };
         }
-        return ParsePrimary();
+
+        Expr value = ParsePrimary();
+        return value is { Kind: ExprKind.Column, TableName: null }
+            ? new Expr { Kind = ExprKind.Lit_String, StrVal = value.Name }
+            : value;
     }
 
     private ConflictClause TryConflictClause()
@@ -756,6 +782,19 @@ internal sealed partial class Parser
         return ConflictClause.None;
     }
 
+    private void ParseKeyColumn(TableConstraint key)
+    {
+        key.Columns.Add(ExpectName());
+        key.Collations.Add(_tok.TryConsume(TokenType.Collate) ? ExpectName() : null);
+        if (!_tok.TryConsume(TokenType.Asc))
+            _tok.TryConsume(TokenType.Desc);
+        if (key.Type == TableConstraint.Kind.PrimaryKey && _tok.TryConsume(TokenType.Autoincrement))
+            key.Autoincrement = true;
+    }
+
+    private static bool StartsTableConstraint(Token token)
+        => token.Type is TokenType.Primary or TokenType.Unique or TokenType.Check or TokenType.Foreign or TokenType.Constraint;
+
     private TableConstraint ParseTableConstraint()
     {
         var tc = new TableConstraint();
@@ -770,20 +809,22 @@ internal sealed partial class Parser
             _tok.Next(); _tok.Expect(TokenType.Key);
             tc.Type = TableConstraint.Kind.PrimaryKey;
             _tok.Expect(TokenType.LParen);
-            do { tc.Columns.Add(ExpectName()); _tok.TryConsume(TokenType.Asc); _tok.TryConsume(TokenType.Desc); }
+            do { ParseKeyColumn(tc); }
             while (_tok.TryConsume(TokenType.Comma));
             CheckColumnCount(tc.Columns.Count);
             _tok.Expect(TokenType.RParen);
+            tc.Conflict = TryConflictClause();
         }
         else if (pk.Type == TokenType.Unique)
         {
             _tok.Next();
             tc.Type = TableConstraint.Kind.Unique;
             _tok.Expect(TokenType.LParen);
-            do { tc.Columns.Add(ExpectName()); _tok.TryConsume(TokenType.Asc); _tok.TryConsume(TokenType.Desc); }
+            do { ParseKeyColumn(tc); }
             while (_tok.TryConsume(TokenType.Comma));
             CheckColumnCount(tc.Columns.Count);
             _tok.Expect(TokenType.RParen);
+            tc.Conflict = TryConflictClause();
         }
         else if (pk.Type == TokenType.Check)
         {
@@ -796,6 +837,7 @@ internal sealed partial class Parser
             if (constraintName != null)
                 tc.CheckExpr.Alias = constraintName;
             _tok.Expect(TokenType.RParen);
+            TryConflictClause();
         }
         else if (pk.Type == TokenType.Foreign)
         {

@@ -307,7 +307,9 @@ internal static class CorrelatedSubqueryBinder
             if (columnName == null || IsRowidName(columnName) || table.ColumnIndex(columnName) >= 0)
                 return true;
         }
-        return false;
+
+        return tableName != null && outer.RowTable != null && SqlIdentifier.Equals(outer.RowTableName, tableName) &&
+               (columnName == null || IsRowidName(columnName) || outer.RowTable.ColumnIndex(columnName) >= 0);
     }
 
     private static bool IsRowidName(string name)

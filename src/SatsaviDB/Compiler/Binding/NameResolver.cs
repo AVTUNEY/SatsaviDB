@@ -89,6 +89,7 @@ internal sealed partial class NameResolver
                 Fail($"duplicate WITH table name: {cte.Name}");
             scope.Ctes[cte.Name] = cte;
             ResolveSelect(cte.Body, scope);
+            CheckCommonTableColumns(cte, scope);
         }
         return scope;
     }
@@ -117,6 +118,8 @@ internal sealed partial class NameResolver
 
         foreach (FromItem item in select.From)
             ResolveExpr(item.JoinOn, scope, allowAliases: true);
+        if (_reportErrors)
+            JoinConditionOrder.Check(select, _schema);
         ResolveExpr(select.Where, scope, allowAliases: true);
         ResolveExprs(select.GroupBy, scope, allowAliases: true);
         ResolveExpr(select.Having, scope, allowAliases: true);
@@ -180,8 +183,13 @@ internal sealed partial class NameResolver
             return new Source(item.Alias, OutputColumns(item.SubSelect, parent), hasRowid: false) { IsDerived = true };
         }
 
+        ReadAsTableFunction(item, parent);
         if (item.TableName == null)
+        {
+            if (item.FuncName != null && !TableFunctions.IsKnown(item.FuncName))
+                Fail($"no such table: {item.FuncName}");
             return Source.Open(item.Alias ?? item.FuncName);
+        }
 
         string bindingName = item.Alias ?? item.TableName;
         if (item.SchemaName == null && parent.FindCte(item.TableName) is { } cte)
@@ -191,6 +199,8 @@ internal sealed partial class NameResolver
         if (item.IndexedBy != null && table != null &&
             !_schema.IndexesForTable(table).Any(index => SqlIdentifier.Equals(index.Name, item.IndexedBy)))
             Fail($"no such index: {item.IndexedBy}");
+        if (table is { IsView: true, ViewSql: not null })
+            CheckViewDefinition(table);
         return table is { IsView: true }
             ? new Source(bindingName, DerivedTableColumns.SourceColumns(item, _schema, null), hasRowid: false) { IsDerived = true }
             : TableSource(bindingName, table);
@@ -456,20 +466,23 @@ internal sealed partial class NameResolver
 
         var targetScope = new Scope(scope);
         targetScope.Sources.Add(target);
-        if (insert.UpsertSetClauses != null)
+        foreach (UpsertClause clause in insert.Upserts)
         {
+            ResolveExprs(clause.Target, targetScope, allowAliases: false);
+            ResolveExpr(clause.TargetWhere, targetScope, allowAliases: false);
+            if (clause.Sets == null)
+                continue;
             var upsertScope = new Scope(scope);
             upsertScope.Sources.Add(target);
             upsertScope.Sources.Add(new Source("excluded", target.Columns, target.HasRowid, qualifiedOnly: true) { Table = target.Table });
-            foreach ((string column, Expr value) in insert.UpsertSetClauses)
+            foreach ((string column, Expr value) in clause.Sets)
             {
                 EnsureSetColumn(target, column);
                 ResolveExpr(value, upsertScope, allowAliases: false);
             }
-            ResolveExpr(insert.UpsertDoUpdateWhere, upsertScope, allowAliases: false);
+            ResolveExpr(clause.Where, upsertScope, allowAliases: false);
         }
 
-        ResolveExpr(insert.UpsertConflictWhere, targetScope, allowAliases: false);
         ResolveReturning(insert.Returning, ReturningScope(scope, insert.Table, insert.Schema));
     }
 
@@ -503,7 +516,7 @@ internal sealed partial class NameResolver
             foreach (OrderByItem item in update.OrderBy)
                 ResolveExpr(item.Expr, scope, allowAliases: false);
         }
-        ResolveReturning(update.Returning, scope);
+        ResolveReturning(update.Returning, ReturningScope(parent, update.Table, update.Schema));
     }
 
     private void ResolveDelete(DeleteStmt delete, Scope? root)
@@ -540,8 +553,10 @@ internal sealed partial class NameResolver
             return;
         foreach (ResultColumn column in returning)
         {
-            if (column.Expression != null && !column.IsStar)
-                ResolveExpr(column.Expression, scope, allowAliases: false);
+            if (column.Expression == null || column.IsStar)
+                continue;
+            ResolveExpr(column.Expression, scope, allowAliases: false);
+            AggregatePlacement.RejectAggregates(column.Expression, static name => $"misuse of aggregate function {name}()");
         }
     }
 
@@ -627,7 +642,7 @@ internal sealed partial class NameResolver
 
     private void RequireSingleColumn(Select subquery, Scope scope)
     {
-        int columnCount = OutputColumns(subquery, WithCteNames(subquery.Ctes, scope))?.Count ?? 1;
+        int columnCount = SuppliedColumns(subquery, scope) ?? 1;
         if (columnCount != 1)
             Fail($"sub-select returns {columnCount} columns - expected 1");
     }

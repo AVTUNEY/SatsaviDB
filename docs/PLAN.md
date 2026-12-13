@@ -208,16 +208,19 @@ differential test; random comparisons and the full suite run at the end.
 | ID | Item | Status |
 |---|---|---|
 | W6.1 | `commit failed: Busy` seen once in `GroupCommitCoordinatorTests.ExistingWriterObservesEveryPublishedConcurrentCommit` | done: `WalIndexFile.ReadState` could return an older state (`WalIndexStateReadTests`) |
-| W6.2 | `INSERT INTO t(a, a) VALUES (1, 2)` stores the last value (SQLite: the first) | not started |
-| W6.3 | `LIMIT`/`OFFSET` with text, a fraction or NULL is accepted (SQLite: datatype mismatch) | not started |
-| W6.4 | `UPDATE ... SET (a, b) = (...)`, also in upserts, does not parse | not started |
-| W6.5 | Accepted without an error: unknown columns in views, nested aggregates, ON reading a later table, MATCH over an outer join, misplaced outer aggregates | not started |
-| W6.6 | `json_each`/`json_tree`: `id` and `parent` numbering, whitespace kept in containers | not started |
-| W6.7 | `PRAGMA index_list` (order, origin, partial), `index_xinfo` columns, `pragma_index_list()` empty, column types and names of views | not started |
+| W6.2 | `INSERT INTO t(a, a) VALUES (1, 2)` stores the last value (SQLite: the first) | done |
+| W6.3 | `LIMIT`/`OFFSET` with text, a fraction or NULL is accepted (SQLite: datatype mismatch) | done (`ExprCompiler.CompileRowCount`) |
+| W6.4 | `UPDATE ... SET (a, b) = (...)`, also in upserts, does not parse | done (`Parser.ParseAssignments`) |
+| W6.5 | Accepted without an error: unknown columns in views, nested aggregates, ON reading a later table, MATCH over an outer join, misplaced outer aggregates | done, except MATCH over an outer join or under OR (answered, SQLite refuses) and aggregates of outer columns next to window functions |
+| W6.6 | `json_each`/`json_tree`: `id` and `parent` numbering, whitespace kept in containers | containers are compact now; `id`/`parent` still count in visit order (SQLite: offsets in its binary form) |
+| W6.7 | `PRAGMA index_list` (order, origin, partial), `index_xinfo` columns, `pragma_index_list()` empty, column types and names of views | done, with every read-only `pragma_...()` function and an error for unknown table functions (`TableFunctions`) |
 | W6.8 | Correlated subqueries over joins are several times slower than in SQLite | not started |
-| W6.9 | `VACUUM INTO` | not started |
+| W6.9 | `VACUUM INTO` | done (`SatsaviConnection.VacuumInto`, a page copy). Open: `VACUUM` does not shrink the file (G19), needs a decision |
 | W6.10 | AUTOINCREMENT, FTS5/R-tree and ANALYZE in attached and temp databases (G26, W5.55) | not started |
-| W6.11 | Recheck of W5.13, W5.24, W5.59, G23 | not started |
+| W6.12 | Found on the way: plain columns in an expression with an aggregate were empty (`name \|\| count(*)`, `HAVING a = 1`, `ORDER BY` a plain column); constants beside an aggregate were empty without rows; `excluded.x` in subqueries of an upsert; spill files stayed behind after a crash; `SELECT DISTINCT` over GROUP BY kept duplicates; `a IN (1, b), b` over a join returned `b` of another row; `json -> 0` returned a number; `%`, `&`, `<<` read `'1e2'` and `' 12'` wrongly; `length()` counted past a NUL; `LIMIT 0` after UNION, EXCEPT or INTERSECT returned every row; OFFSET past the last sorted group returned a NULL row; after a GROUP BY had loaded an index, EXISTS and `LIKE 'a%'` missed rows; a join with `LIKE 'a%'` over a covering index returned nothing | done (`AggregateSourceIsolation`, `RemainingGapDifferentialTests`) |
+| W6.11 | Recheck of W5.13, W5.24, W5.59, G23 | W5.13: ten scripts with shared CTE cursors and nested changes match SQLite; W5.24 done (`NameResolver.CheckViewDefinition`); W5.59 and G23 not started |
+| W6.14 | Data loss: ANALYZE, REINDEX, VACUUM and PRAGMAs that store a value skipped the writer gate, so ANALYZE on a connection with an older catalog removed a table that another connection had just created; it also waited without a timeout | done (`StatementClassifier`, `MaintenanceStatementCoordinationTests`) |
+| W6.13 | Found by random sessions with transactions, reopened files, declared conflict rules, triggers and foreign keys: an index loaded in a transaction kept its rows after ROLLBACK; `c UNIQUE` without a type lost the rule (and became a numeric type) after a reopen; reading only the first row of `RETURNING` left the other rows unchanged and skipped triggers; `ON CONFLICT` on constraints was ignored; invalid definitions were accepted; `NULL` as a column constraint, several upsert clauses, expression targets, triggers without a timing, `new.rowid`, RAISE with an expression and RETURNING on views failed | done ([constraints-and-triggers.md](modules/compiler/constraints-and-triggers.md)) |
 | W5.5 | `INSERT … SELECT` uses the old CTAS loop: wrong rows with aggregates/DISTINCT/LIMIT, crash with FROM-subquery; recursive CTE in `INSERT … SELECT` fails "no such table" | schema, tooling | done (wave 2) |
 | W5.6 | Multi-row INSERT into an AUTOINCREMENT table fails with a UNIQUE error | tooling | done (wave 2, ADR-0019: `satsavi_sequence`; main database only) |
 | W5.7 | A subquery that fails at run time returns partial results without an error | schema review | done (wave 2) |

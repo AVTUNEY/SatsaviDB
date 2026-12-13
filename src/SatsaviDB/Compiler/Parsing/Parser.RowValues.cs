@@ -148,6 +148,65 @@ internal sealed partial class Parser
         return query;
     }
 
+    private List<(string Col, Expr Val)> ParseAssignments()
+    {
+        var assignments = new List<(string Col, Expr Val)>();
+        do
+        {
+            if (_tok.TryConsume(TokenType.LParen))
+            {
+                ParseRowAssignment(assignments);
+            }
+            else
+            {
+                string column = ExpectName();
+                _tok.Expect(TokenType.Eq);
+                assignments.Add((column, ParseExpr()));
+            }
+
+            CheckColumnCount(assignments.Count);
+        }
+        while (_tok.TryConsume(TokenType.Comma));
+        return assignments;
+    }
+
+    private void ParseRowAssignment(List<(string Col, Expr Val)> assignments)
+    {
+        var columns = new List<string>();
+        do { columns.Add(ExpectName()); }
+        while (_tok.TryConsume(TokenType.Comma));
+        _tok.Expect(TokenType.RParen);
+        int position = _tok.Expect(TokenType.Eq).Pos;
+        Expr value = ParseBinaryExpr(0);
+        if (columns.Count == 1 && value.Kind != ExprKind.Row)
+        {
+            assignments.Add((columns[0], value));
+            return;
+        }
+
+        int supplied = value.Kind switch
+        {
+            ExprKind.Row => value.Args!.Count,
+            ExprKind.Subquery => WrittenColumnCount(value.SubSelect!) ?? columns.Count,
+            _ => 1,
+        };
+        if (supplied != columns.Count)
+            throw new SatsaviException($"{columns.Count} columns assigned {supplied} values");
+        List<Expr> fields = RowFields(value, columns.Count, position);
+        for (int i = 0; i < columns.Count; i++)
+            assignments.Add((columns[i], fields[i]));
+    }
+
+    private static int? WrittenColumnCount(Select source)
+    {
+        while (source.Prior != null)
+            source = source.Prior;
+        return source.Columns.Exists(
+            column => column.IsStar || column.TableStar != null || column.Expression?.Kind == ExprKind.Star)
+            ? null
+            : source.Columns.Count;
+    }
+
     private static string RowSourceColumnName(int index) => $"__field{index + 1}";
 
     private static Expr RowSourceColumn(int index)

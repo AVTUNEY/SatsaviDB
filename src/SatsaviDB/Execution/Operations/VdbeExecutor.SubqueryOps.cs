@@ -330,7 +330,7 @@ internal sealed partial class VdbeExecutor
 
             if (mode == 2)
             {
-                if (!correlated && _frame.ScalarSubqueryCache.TryGetValue(cacheKey, out Mem? cachedScalar))
+                if (!correlated && (op.P2 & SubqueryResultChanges) == 0 && _frame.ScalarSubqueryCache.TryGetValue(cacheKey, out Mem? cachedScalar))
                 {
                     if (cachedScalar.HasValue)
                         Copy(cachedScalar.Value, ref aMem[op.P1]);
@@ -795,6 +795,7 @@ internal sealed partial class VdbeExecutor
 
     internal const int CompoundKeepsFirstPerBranch = 0x100;
     internal const int SubqueryRowsOnDemand = 0x200;
+    internal const int SubqueryResultChanges = 0x100000;
 
     private void AddDistinctCompoundRow(
         VdbeCursor eph,

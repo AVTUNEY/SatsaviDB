@@ -130,27 +130,27 @@ internal static class StatementSerializer
 
     private static void AppendUpsert(StringBuilder sb, InsertStmt ins)
     {
-        if (!ins.UpsertDoNothing && ins.UpsertSetClauses == null)
-            return;
-
-        sb.Append(" ON CONFLICT");
-        if (ins.UpsertConflictCols != null)
+        foreach (UpsertClause clause in ins.Upserts)
         {
-            sb.Append(" (");
-            AppendJoined(sb, ins.UpsertConflictCols, QuoteIdentifier);
-            sb.Append(')');
-            AppendClause(sb, " WHERE ", ins.UpsertConflictWhere);
-        }
+            sb.Append(" ON CONFLICT");
+            if (clause.Target != null)
+            {
+                sb.Append(" (");
+                AppendJoined(sb, clause.Target.ConvertAll(ExprToSql), static text => text);
+                sb.Append(')');
+                AppendClause(sb, " WHERE ", clause.TargetWhere);
+            }
 
-        if (ins.UpsertDoNothing)
-        {
-            sb.Append(" DO NOTHING");
-            return;
-        }
+            if (clause.DoNothing)
+            {
+                sb.Append(" DO NOTHING");
+                continue;
+            }
 
-        sb.Append(" DO UPDATE SET ");
-        AppendAssignments(sb, ins.UpsertSetClauses!);
-        AppendClause(sb, " WHERE ", ins.UpsertDoUpdateWhere);
+            sb.Append(" DO UPDATE SET ");
+            AppendAssignments(sb, clause.Sets!);
+            AppendClause(sb, " WHERE ", clause.Where);
+        }
     }
 
     private static string UpdateToSql(UpdateStmt upd)
@@ -275,7 +275,9 @@ internal static class StatementSerializer
                     sb.Append(QuoteIdentifier(e.SchemaName)).Append('.');
                 if (e.TableName != null)
                     sb.Append(QuoteIdentifier(e.TableName)).Append('.');
-                sb.Append(QuoteIdentifier(e.Name ?? string.Empty));
+                sb.Append(e is { DoubleQuoted: true, TableName: null, Name: { } quoted }
+                    ? "\"" + quoted.Replace("\"", "\"\"", StringComparison.Ordinal) + "\""
+                    : QuoteIdentifier(e.Name ?? string.Empty));
                 break;
             case ExprKind.Star:
                 if (e.TableName != null)
@@ -374,6 +376,10 @@ internal static class StatementSerializer
                 {
                     sb.Append(", ");
                     AppendStringLiteral(sb, e.StrVal);
+                }
+                else if (e.Args is [{ } message])
+                {
+                    sb.Append(", ").Append(ExprToSql(message));
                 }
                 sb.Append(')');
                 break;

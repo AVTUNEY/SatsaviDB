@@ -137,9 +137,11 @@ internal static partial class PhysicalSelectCompiler
 
     private static int EmitRowLimit(Expr? limit, int endLabel, CompileContext ctx, VdbeBuilder b)
     {
-        int limitReg = EmitRowOffset(limit, ctx, b);
-        if (limitReg >= 0)
-            b.AddOp2(Opcode.IfNot, limitReg, endLabel);
+        if (limit == null)
+            return -1;
+        int limitReg = ctx.AllocTemp();
+        ExprCompiler.CompileRowCount(limit, limitReg, ctx);
+        b.AddOp2(Opcode.IfNot, limitReg, endLabel);
         return limitReg;
     }
 
@@ -148,7 +150,7 @@ internal static partial class PhysicalSelectCompiler
         if (offset == null)
             return -1;
         int offsetReg = ctx.AllocTemp();
-        ExprCompiler.Compile(offset, offsetReg, ctx);
+        ExprCompiler.CompileOffset(offset, offsetReg, ctx);
         return offsetReg;
     }
 

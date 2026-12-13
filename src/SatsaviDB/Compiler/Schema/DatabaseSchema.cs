@@ -428,8 +428,9 @@ internal class DatabaseSchema
             yield break;
 
         HashSet<string>? updatedColSet = null;
-        foreach (var tr in candidates)
+        for (int position = candidates.Count - 1; position >= 0; position--)
         {
+            TriggerInfo tr = candidates[position];
             if (tr.Event != evt || tr.Timing != timing) continue;
             if (evt == TriggerEvent.Update && tr.UpdateCols != null && tr.UpdateCols.Count > 0
                 && updatedCols != null && updatedCols.Count > 0)
