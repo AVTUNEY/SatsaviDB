@@ -485,6 +485,8 @@ public sealed partial class SatsaviConnection : IDisposable
                 !TryReadSimpleToken(ref definition, out var typeName) ||
                 !IsSimpleIdentifier(columnName) ||
                 !IsSimpleIdentifier(typeName) ||
+                StartsConstraint(columnName) ||
+                StartsConstraint(typeName) ||
                 !TryParseSimpleColumnTail(
                     definition,
                     out bool notNull,
@@ -571,6 +573,22 @@ public sealed partial class SatsaviConnection : IDisposable
                 return false;
         return true;
     }
+
+    private static bool StartsConstraint(ReadOnlySpan<char> word)
+    {
+        foreach (string keyword in ConstraintKeywords)
+        {
+            if (word.Equals(keyword, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static readonly string[] ConstraintKeywords =
+    [
+        "CONSTRAINT", "PRIMARY", "UNIQUE", "NOT", "NULL", "CHECK", "DEFAULT", "COLLATE",
+        "REFERENCES", "GENERATED", "AS", "FOREIGN", "AUTOINCREMENT",
+    ];
 
     private static bool TryParseSimpleColumnTail(
         ReadOnlySpan<char> tail,
