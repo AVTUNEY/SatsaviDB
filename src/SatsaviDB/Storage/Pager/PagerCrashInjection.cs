@@ -26,6 +26,8 @@ internal enum PagerCrashPoint
     AfterSuperJournalSync,
     AfterSuperJournalTrailerWrite,
     AfterSuperJournalDelete,
+    AfterDatabaseTruncate,
+    AfterWalCheckpointTruncate,
 }
 
 internal sealed class PagerCrashInjectionException : Exception

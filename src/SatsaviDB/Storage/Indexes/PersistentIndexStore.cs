@@ -664,6 +664,14 @@ internal static class PersistentIndexStore
         return record;
     }
 
+    internal static byte[] EncodeRecord(ReadOnlySpan<Mem> fields)
+    {
+        TryEncodeRecord(fields, Span<byte>.Empty, out int length);
+        var record = new byte[length];
+        TryEncodeRecord(fields, record, out _);
+        return record;
+    }
+
     internal static Mem[] DecodeRecord(ReadOnlySpan<byte> record)
     {
         int position = 0;

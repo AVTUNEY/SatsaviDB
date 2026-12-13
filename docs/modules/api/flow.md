@@ -62,8 +62,8 @@ OR-ed over all statements. `DataWrite` (INSERT/REPLACE/UPDATE/DELETE, any
 conflict clause, WITH-prefixed) and `SchemaWrite` (CREATE/DROP/ALTER) take the
 gate; a pure `DataWrite` uses a transient lease, anything with `SchemaWrite`
 retains it. `PlanAffecting` (DDL, PRAGMA, ANALYZE) and `DataWrite` drive
-`InvalidateCachesAfterExecution`. PRAGMA, ANALYZE, VACUUM and REINDEX do not
-take the gate up front (unchanged). Tests:
+`InvalidateCachesAfterExecution`. ANALYZE, REINDEX, VACUUM and PRAGMAs that store
+a value take the gate like DDL (`MaintenanceStatementCoordinationTests`). Tests:
 `Concurrency/WriterStatementFormConcurrencyTests.cs` (each form, four
 connections, no lost updates, `integrity_check`).
 

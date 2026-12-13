@@ -8,11 +8,14 @@ internal sealed class WalHookVfs(IVirtualFileSystem inner) : IVirtualFileSystem
     private const int WalHeaderSize = 32;
     private Action? _atEndOfScan;
     private Action? _beforeFrameWrite;
+    private Action? _beforeRead;
+    private int _readsToSkip;
     private long _walSyncs;
     private int _failingWalSyncs;
 
     public bool ScanHookFired { get; private set; }
     public bool FrameWriteHookFired { get; private set; }
+    public bool ReadHookFired { get; private set; }
     public long WalSyncCount => Interlocked.Read(ref _walSyncs);
     public string Name => "wal-hook-" + inner.Name;
     public int MaxPathLength => inner.MaxPathLength;
@@ -27,6 +30,13 @@ internal sealed class WalHookVfs(IVirtualFileSystem inner) : IVirtualFileSystem
     {
         FrameWriteHookFired = false;
         _beforeFrameWrite = action;
+    }
+
+    public void ArmBeforeWalRead(Action action, int readsToSkip)
+    {
+        ReadHookFired = false;
+        _readsToSkip = readsToSkip;
+        _beforeRead = action;
     }
 
     public void FailNextWalSyncs(int count) => Volatile.Write(ref _failingWalSyncs, count);
@@ -44,6 +54,16 @@ internal sealed class WalHookVfs(IVirtualFileSystem inner) : IVirtualFileSystem
         {
             SatsaviConnection.VirtualFileSystemFactory = null;
         }
+    }
+
+    internal void BeforeWalRead()
+    {
+        if (_beforeRead == null || _readsToSkip-- > 0)
+            return;
+        Action action = _beforeRead;
+        _beforeRead = null;
+        ReadHookFired = true;
+        action();
     }
 
     internal void AfterWalRead(ResultCode rc)
@@ -105,6 +125,7 @@ internal sealed class WalHookFile(IVirtualFile inner, WalHookVfs owner) : IVirtu
 
     public ResultCode Read(Span<byte> buf, int count, long offset)
     {
+        owner.BeforeWalRead();
         ResultCode rc = inner.Read(buf, count, offset);
         owner.AfterWalRead(rc);
         return rc;

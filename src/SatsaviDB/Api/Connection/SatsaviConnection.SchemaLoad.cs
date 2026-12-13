@@ -125,7 +125,7 @@ public sealed partial class SatsaviConnection
         if (Schema.FindTable(row.Name, schemaName) != null)
             throw new SatsaviException($"Malformed schema: duplicate table '{row.Name}'.", ResultCode.Corrupt);
 
-        if (IsVirtualTableSql(row.Sql))
+        if (CatalogRecord.IsVirtualTable(row.Sql))
         {
             if (!DatabaseSchema.IsMainSchema(schemaName))
                 throw new SatsaviException(
@@ -232,12 +232,6 @@ public sealed partial class SatsaviConnection
         if (!string.Equals(trigger.Name, row.Name, StringComparison.Ordinal))
             trigger.CatalogName = row.Name;
         Schema.AddTrigger(trigger);
-    }
-
-    private static bool IsVirtualTableSql(string sql)
-    {
-        var tokenizer = new Tokenizer(sql);
-        return tokenizer.Next().Type == TokenType.Create && tokenizer.Next().Type == TokenType.Virtual2;
     }
 
     private TableInfo? ParseCreateVirtualTable(string sql, string name)
