@@ -280,6 +280,59 @@ public sealed class GroupCommitCoordinatorTests
         }
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(8)]
+    [InlineData(40)]
+    public async Task CommitsSucceedWhileCheckpointsResetTheLog(int walAutoCheckpoint)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"SatsaviDB_GroupCommitReset_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "reset.satsavi");
+        const int writerCount = 8;
+        const int rowsPerWriter = 150;
+        var connections = new SatsaviConnection[writerCount];
+        try
+        {
+            using (var setup = DbHelper.OpenFile(path))
+            {
+                DbHelper.Exec(setup, "PRAGMA journal_mode=WAL");
+                DbHelper.Exec(setup, "CREATE TABLE commits(id INTEGER PRIMARY KEY, writer INTEGER)");
+            }
+
+            for (int writer = 0; writer < writerCount; writer++)
+            {
+                connections[writer] = new SatsaviConnection(path)
+                {
+                    BusyTimeout = 30_000,
+                    BackgroundWalCheckpoint = false,
+                };
+                connections[writer].Open();
+                connections[writer].Synchronous = 2;
+                connections[writer].WalAutoCheckpoint = walAutoCheckpoint;
+            }
+
+            using var start = new ManualResetEventSlim();
+            Task[] tasks = Enumerable.Range(0, writerCount).Select(writer => StartLongRunning(() =>
+            {
+                start.Wait();
+                for (int row = 0; row < rowsPerWriter; row++)
+                    DbHelper.Exec(connections[writer], $"INSERT INTO commits VALUES ({writer * 1000 + row}, {writer})");
+            })).ToArray();
+            start.Set();
+            await Task.WhenAll(tasks);
+
+            using var verifier = DbHelper.OpenFile(path);
+            Assert.Equal($"{writerCount * rowsPerWriter}", DbHelper.Scalar(verifier, "SELECT count(*) FROM commits"));
+            Assert.Equal("ok", DbHelper.Scalar(verifier, "PRAGMA integrity_check"));
+        }
+        finally
+        {
+            foreach (var connection in connections) connection?.Dispose();
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
+
     private static Task StartLongRunning(Action action)
         => Task.Factory.StartNew(action, CancellationToken.None,
             TaskCreationOptions.LongRunning, TaskScheduler.Default);
