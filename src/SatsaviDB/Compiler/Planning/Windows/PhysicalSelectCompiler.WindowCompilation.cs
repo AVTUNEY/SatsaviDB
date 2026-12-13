@@ -279,7 +279,7 @@ internal static partial class PhysicalSelectCompiler
             if (_select.Offset != null)
             {
                 offsetReg = _ctx.AllocTemp();
-                ExprCompiler.CompileRowCount(_select.Offset, offsetReg, _ctx);
+                ExprCompiler.CompileOffset(_select.Offset, offsetReg, _ctx);
             }
 
             return (limitReg, offsetReg);

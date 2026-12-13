@@ -186,6 +186,18 @@ internal static partial class ExprCompiler
         }
     }
 
+    internal static void CompileOffset(Expr offset, int targetReg, CompileContext ctx)
+    {
+        CompileRowCount(offset, targetReg, ctx);
+        if (offset is { Kind: ExprKind.Lit_Int, IntVal: >= 0 })
+            return;
+        VdbeBuilder b = ctx.Builder;
+        int positive = b.MakeLabel();
+        b.AddOp3(Opcode.IfPos, targetReg, positive, 0);
+        b.AddOp2(Opcode.Integer, 0, targetReg);
+        b.ResolveLabel(positive);
+    }
+
     internal static void CompileRowCount(Expr count, int targetReg, CompileContext ctx)
     {
         Compile(count, targetReg, ctx);
@@ -749,7 +761,8 @@ internal static partial class ExprCompiler
         }
 
         var (cursor, column, colInfo) = ctx.ResolveColumnFull(lhs.TableName, lhs.Name ?? "");
-        if (!IsTextLikeColumn(colInfo) || HasMissingFieldDefault(colInfo))
+        if (!IsTextLikeColumn(colInfo) || HasMissingFieldDefault(colInfo) ||
+            ctx.CachedColumns?.ContainsKey((cursor, column)) == true)
             return false;
 
         var b = ctx.Builder;

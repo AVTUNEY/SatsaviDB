@@ -891,6 +891,13 @@ internal sealed partial class VdbeExecutor
                             aMem[op.P3].SetNull();
                             break;
                         }
+                        if (cur.IndexData != null && !UsesNativePersistentIndex(cur))
+                        {
+                            ExecuteColumn(in op, nOp, nOp, aOp, aMem);
+                            MatchColumnPrefix(in op, ref aMem[op.P3]);
+                            break;
+                        }
+
                         if (op.P4.Z != null)
                         {
                             byte[] prefix = op.P4.Blob ??= Encoding.UTF8.GetBytes(op.P4.Z);

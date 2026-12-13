@@ -168,38 +168,29 @@ internal sealed partial class VdbeExecutor
             }
             if (cur?.IndexData != null)
             {
-                if (nCols == 1 &&
-                    !cur.NullRow &&
-                    cur.IndexReadIdx >= 0 &&
-                    cur.IndexReadIdx < cur.IndexData.Entries.Count &&
-                    cur.IndexData.CompareFirstKey(cur.IndexData.Entries[cur.IndexReadIdx].Keys, in aMem[op.P3]) == 0)
+                if (nCols == 1 && cur.IndexData.TryFindExactIntKeyPosition(in aMem[op.P3], out var exactPos))
                 {
+                    cur.IndexReadIdx = exactPos;
+                    cur.IndexReadEnd = -1;
+                }
+                else if (nCols == 2 &&
+                         (aMem[op.P3].Flags & MemFlags.Int) != 0 &&
+                         (aMem[op.P3 + 1].Flags & MemFlags.Int) != 0 &&
+                         cur.IndexData.TryFindExactTwoIntKeyRange(aMem[op.P3].I, aMem[op.P3 + 1].I, out exactPos, out var exactEnd))
+                {
+                    cur.IndexReadIdx = exactPos;
+                    cur.IndexReadEnd = exactEnd;
                 }
                 else
                 {
-                    if (nCols == 1 && cur.IndexData.TryFindExactIntKeyPosition(in aMem[op.P3], out var exactPos))
-                    {
-                        cur.IndexReadIdx = exactPos;
-                        cur.IndexReadEnd = -1;
-                    }
-                    else if (nCols == 2 &&
-                             (aMem[op.P3].Flags & MemFlags.Int) != 0 &&
-                             (aMem[op.P3 + 1].Flags & MemFlags.Int) != 0 &&
-                             cur.IndexData.TryFindExactTwoIntKeyRange(aMem[op.P3].I, aMem[op.P3 + 1].I, out exactPos, out var exactEnd))
-                    {
-                        cur.IndexReadIdx = exactPos;
-                        cur.IndexReadEnd = exactEnd;
-                    }
-                    else
-                    {
-                        cur.IndexReadEnd = -1;
-                        cur.IndexReadIdx = cur.IndexData.TryFindExactIntKeyPosition(aMem, op.P3, nCols, out exactPos)
-                            ? exactPos
-                            : nCols == 1
-                                ? cur.IndexData.FindFirstGE(in aMem[op.P3])
-                                : cur.IndexData.FindFirstGE(aMem, op.P3, nCols);
-                    }
+                    cur.IndexReadEnd = -1;
+                    cur.IndexReadIdx = cur.IndexData.TryFindExactIntKeyPosition(aMem, op.P3, nCols, out exactPos)
+                        ? exactPos
+                        : nCols == 1
+                            ? cur.IndexData.FindFirstGE(in aMem[op.P3])
+                            : cur.IndexData.FindFirstGE(aMem, op.P3, nCols);
                 }
+
                 if (cur.IndexReadIdx >= cur.IndexData.Entries.Count)
                 {
                     cur.NullRow = true;

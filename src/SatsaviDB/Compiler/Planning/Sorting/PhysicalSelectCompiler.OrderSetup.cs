@@ -181,7 +181,7 @@ internal static partial class PhysicalSelectCompiler
         if (sel.Offset != null)
         {
             output.OffsetReg = ctx.AllocTemp();
-            ExprCompiler.CompileRowCount(sel.Offset, output.OffsetReg, ctx);
+            ExprCompiler.CompileOffset(sel.Offset, output.OffsetReg, ctx);
         }
 
         if (isStreamingGroupBy && orderByMatchesGroupBy)

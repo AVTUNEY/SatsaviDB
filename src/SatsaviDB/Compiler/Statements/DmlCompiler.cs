@@ -138,7 +138,7 @@ internal static partial class DmlCompiler
         if (offset != null)
         {
             offsetReg = ctx.AllocTemp();
-            ExprCompiler.CompileRowCount(offset, offsetReg, ctx);
+            ExprCompiler.CompileOffset(offset, offsetReg, ctx);
         }
         return new DmlLimit(true, limitReg, countReg, offsetReg, offset != null);
     }

@@ -278,6 +278,47 @@ public sealed class RemainingGapDifferentialTests
     public void OperatorsAndFunctions_ConvertLikeSqlite(string expression)
         => SqliteScriptDifferential.AssertSameTranscript($"SELECT {expression}, typeof({expression})");
 
+    [Theory]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t UNION SELECT b FROM t ORDER BY 1 LIMIT 0;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t UNION SELECT b FROM t LIMIT 0;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t UNION ALL SELECT b FROM t LIMIT 0;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t UNION ALL SELECT b FROM t ORDER BY 1 LIMIT 0 OFFSET 1;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t EXCEPT SELECT b FROM t LIMIT 0;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t INTERSECT SELECT a FROM t ORDER BY 1 LIMIT 0;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a, count(*) FROM t GROUP BY a ORDER BY 1 LIMIT 0;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a, count(*) FROM t GROUP BY a ORDER BY 1, 2 LIMIT 3 OFFSET 3;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a, count(*) FROM t GROUP BY a LIMIT 3 OFFSET 3;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t ORDER BY a LIMIT 0;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT DISTINCT a FROM t ORDER BY a LIMIT 0;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT count(*) FROM t LIMIT 0;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT count(*) FROM t LIMIT 1 OFFSET 1;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t LIMIT 5 OFFSET -1;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t ORDER BY a LIMIT 5 OFFSET -2;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a, count(*) FROM t GROUP BY a ORDER BY 1 LIMIT 5 OFFSET -2;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t UNION SELECT b FROM t ORDER BY 1 LIMIT 5 OFFSET -2;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t UNION ALL SELECT b FROM t LIMIT -1 OFFSET 3;")]
+    [InlineData("CREATE TABLE t(a,b); INSERT INTO t VALUES(1,2),(3,4); SELECT DISTINCT a FROM t LIMIT 5 OFFSET (SELECT -1);")]
+    [InlineData("CREATE TABLE t(a INTEGER PRIMARY KEY,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t WHERE a>0 UNION ALL SELECT a FROM t WHERE a>1 LIMIT 2 OFFSET 1;")]
+    [InlineData("CREATE TABLE t(a INTEGER PRIMARY KEY,b); INSERT INTO t VALUES(1,2),(3,4); SELECT a FROM t WHERE a>0 UNION ALL SELECT a FROM t WHERE a>1 LIMIT 0;")]
+    public void LimitsOfZeroAndPastTheEnd_MatchSqlite(string script)
+        => SqliteScriptDifferential.AssertSameTranscript(Statements(script));
+
+    [Theory]
+    [InlineData("SELECT x.id FROM t x WHERE NOT EXISTS (SELECT 1 FROM t z WHERE z.a = x.a AND z.id <> x.id) ORDER BY 1;")]
+    [InlineData("SELECT x.id FROM t x WHERE NOT EXISTS (SELECT 1 FROM t z WHERE z.a = x.a AND z.id <> x.id) AND x.a BETWEEN 1 AND 2 ORDER BY 1;")]
+    [InlineData("SELECT x.id, z.id FROM t x JOIN t z ON z.a = x.a ORDER BY 1, 2;")]
+    [InlineData("SELECT a, b FROM t WHERE a BETWEEN 1 AND 2 AND b LIKE 'a%' ORDER BY 1, 2;")]
+    [InlineData("SELECT a, b FROM t WHERE a BETWEEN 1 AND 2 AND b NOT LIKE 'ab%' ORDER BY 1, 2;")]
+    [InlineData("SELECT x.a, x.b FROM t x JOIN t y ON y.a = x.a WHERE x.b LIKE 'a%' ORDER BY 1, 2;")]
+    [InlineData("INSERT INTO t VALUES (7, 1, 'c'); SELECT x.id FROM t x WHERE EXISTS (SELECT 1 FROM t z WHERE z.a = x.a AND z.id > x.id) ORDER BY 1;")]
+    public void QueriesAfterAnIndexWasLoaded_ReturnTheSameRows(string query)
+    {
+        const string Tables = "CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT); CREATE INDEX ta ON t(a, b); INSERT INTO t VALUES (2, 1, 'a'), (4, 1, NULL), (5, 2, 'ab'), (6, NULL, 'b'); ";
+        const string LoadsIndex = "SELECT a, count(*) FROM t GROUP BY a ORDER BY a; ";
+        SqliteScriptDifferential.AssertSameTranscript(Statements(Tables + query));
+        SqliteScriptDifferential.AssertSameTranscript(Statements(Tables + LoadsIndex + query + LoadsIndex + query.Replace("(7,", "(8,", StringComparison.Ordinal)));
+    }
+
     private static string[] Statements(string script)
     {
         var statements = new List<string>();

@@ -78,6 +78,17 @@ internal sealed partial class VdbeExecutor
         return (m.Flags & (MemFlags.Str | MemFlags.Blob)) != 0 && m.Z != null ? IntegerPrefix(m.Z.AsSpan(0, m.N)) : 0;
     }
 
+    private void MatchColumnPrefix(in VdbeOp op, ref Mem value)
+    {
+        if ((value.Flags & MemFlags.Null) != 0)
+            return;
+        byte[] prefix = op.P4.Blob ?? Encoding.UTF8.GetBytes(op.P4.Z ?? "");
+        bool caseSensitive = _v.Db is SatsaviConnection { CaseSensitiveLike: true };
+        bool matched = (value.Flags & MemFlags.Str) != 0 && value.Z != null &&
+                       LikePrefixMatch(prefix, value.Z.AsSpan(0, value.N), caseSensitive);
+        value.SetInt64(matched != (op.P5 != 0) ? 1 : 0);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool LikePrefixMatch(ReadOnlySpan<byte> prefix, ReadOnlySpan<byte> text, bool caseSensitive)
     {

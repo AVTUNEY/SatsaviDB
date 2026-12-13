@@ -291,34 +291,23 @@ internal static partial class PhysicalSelectCompiler
         if (limitReg >= 0)
             b.AddOp2(Opcode.IfNot, limitReg, drainEndLabel);
 
-        if (offsetReg >= 0)
-        {
-            int dontSkipLabel = b.MakeLabel();
-            b.AddOp2(Opcode.IfNot, offsetReg, dontSkipLabel);
-            b.AddOp2(Opcode.AddImm, offsetReg, -1);
-            b.AddOp2(Opcode.SorterNext, sorterCursor, drainLoopTop);
-            b.ResolveLabel(dontSkipLabel);
-        }
-
+        int skipRowLabel = b.MakeLabel();
+        EmitOffsetSkip(offsetReg, skipRowLabel, b);
         b.AddOp3(Opcode.SorterData, sorterCursor, drainBase, columnCount);
         b.AddOp2(Opcode.ResultRow, drainBase, columnCount);
 
         if (limitReg >= 0)
             b.AddOp2(Opcode.DecrJumpZero, limitReg, drainEndLabel);
 
+        b.ResolveLabel(skipRowLabel);
         b.AddOp2(Opcode.SorterNext, sorterCursor, drainLoopTop);
         b.ResolveLabel(drainEndLabel);
     }
 
     private static void EmitOffsetSkip(int offsetReg, int skipRowLabel, VdbeBuilder b)
     {
-        if (offsetReg < 0)
-            return;
-        int offsetUsedUp = b.MakeLabel();
-        b.AddOp2(Opcode.IfNot, offsetReg, offsetUsedUp);
-        b.AddOp2(Opcode.AddImm, offsetReg, -1);
-        b.AddOp2(Opcode.Goto, 0, skipRowLabel);
-        b.ResolveLabel(offsetUsedUp);
+        if (offsetReg >= 0)
+            b.AddOp3(Opcode.IfPos, offsetReg, skipRowLabel, 1);
     }
 
     private static void EmitPhysicalFullOuterUnmatchedRows(

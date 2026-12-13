@@ -36,7 +36,7 @@ internal static partial class PhysicalPlanCompiler
         if (select.Offset != null)
         {
             offsetReg = ctx.AllocTemp();
-            ExprCompiler.CompileRowCount(select.Offset, offsetReg, ctx);
+            ExprCompiler.CompileOffset(select.Offset, offsetReg, ctx);
         }
 
         return new LimitState(limitReg, offsetReg);

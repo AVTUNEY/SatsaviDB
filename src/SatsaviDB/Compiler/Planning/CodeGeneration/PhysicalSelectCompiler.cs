@@ -83,7 +83,7 @@ internal static partial class PhysicalSelectCompiler
             if (sel.Offset != null)
             {
                 offsetReg = ctx.AllocTemp();
-                ExprCompiler.CompileRowCount(sel.Offset, offsetReg, ctx);
+                ExprCompiler.CompileOffset(sel.Offset, offsetReg, ctx);
             }
 
             int limitZeroLabel = -1;

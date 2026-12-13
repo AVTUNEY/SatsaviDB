@@ -142,10 +142,12 @@ internal static class CompoundSelectCompiler
         if (offsetExpr != null)
         {
             offsetReg = ctx.AllocTemp();
-            ExprCompiler.CompileRowCount(offsetExpr, offsetReg, ctx);
+            ExprCompiler.CompileOffset(offsetExpr, offsetReg, ctx);
         }
 
         int haltLabel = b.MakeLabel();
+        if (limitReg >= 0)
+            b.AddOp2(Opcode.IfNot, limitReg, haltLabel);
 
         if (hasOrderBy)
         {
@@ -191,50 +193,16 @@ internal static class CompoundSelectCompiler
             int drainTop = b.Vdbe.NOp;
 
             int dataBase = ctx.AllocTemp(nCols);
+            int skipRow = b.MakeLabel();
             if (offsetReg >= 0)
-            {
-                int dontSkip = b.MakeLabel();
-                int skipRow = b.MakeLabel();
-                b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
-                b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                b.AddOp2(Opcode.Goto, 0, skipRow);
-                b.ResolveLabel(dontSkip);
-                b.AddOp3(Opcode.SorterData, sortCsr, dataBase, nCols);
-                b.AddOp2(Opcode.ResultRow, dataBase, nCols);
-                if (limitReg >= 0)
-                {
-                    int limHit = b.MakeLabel();
-                    b.AddOp2(Opcode.DecrJumpZero, limitReg, limHit);
-                    b.ResolveLabel(skipRow);
-                    b.AddOp2(Opcode.SorterNext, sortCsr, drainTop);
-                    b.ResolveLabel(haltLabel);
-                    b.ResolveLabel(limHit);
-                }
-                else
-                {
-                    b.ResolveLabel(skipRow);
-                    b.AddOp2(Opcode.SorterNext, sortCsr, drainTop);
-                    b.ResolveLabel(haltLabel);
-                }
-            }
-            else
-            {
-                b.AddOp3(Opcode.SorterData, sortCsr, dataBase, nCols);
-                b.AddOp2(Opcode.ResultRow, dataBase, nCols);
-                if (limitReg >= 0)
-                {
-                    int limHit = b.MakeLabel();
-                    b.AddOp2(Opcode.DecrJumpZero, limitReg, limHit);
-                    b.AddOp2(Opcode.SorterNext, sortCsr, drainTop);
-                    b.ResolveLabel(haltLabel);
-                    b.ResolveLabel(limHit);
-                }
-                else
-                {
-                    b.AddOp2(Opcode.SorterNext, sortCsr, drainTop);
-                    b.ResolveLabel(haltLabel);
-                }
-            }
+                b.AddOp3(Opcode.IfPos, offsetReg, skipRow, 1);
+            b.AddOp3(Opcode.SorterData, sortCsr, dataBase, nCols);
+            b.AddOp2(Opcode.ResultRow, dataBase, nCols);
+            if (limitReg >= 0)
+                b.AddOp2(Opcode.DecrJumpZero, limitReg, haltLabel);
+            b.ResolveLabel(skipRow);
+            b.AddOp2(Opcode.SorterNext, sortCsr, drainTop);
+            b.ResolveLabel(haltLabel);
         }
         else
         {
@@ -243,52 +211,17 @@ internal static class CompoundSelectCompiler
             int loopTop = b.Vdbe.NOp;
 
             int baseReg = ctx.AllocTemp(nCols);
+            int skipRow = b.MakeLabel();
             if (offsetReg >= 0)
-            {
-                int dontSkip = b.MakeLabel();
-                int skipRow = b.MakeLabel();
-                b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
-                b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                b.AddOp2(Opcode.Goto, 0, skipRow);
-                b.ResolveLabel(dontSkip);
-                for (int i = 0; i < nCols; i++)
-                    b.AddOp3(Opcode.Column, outCsr, i, baseReg + i);
-                b.AddOp2(Opcode.ResultRow, baseReg, nCols);
-                if (limitReg >= 0)
-                {
-                    int limHit = b.MakeLabel();
-                    b.AddOp2(Opcode.DecrJumpZero, limitReg, limHit);
-                    b.ResolveLabel(skipRow);
-                    b.AddOp2(Opcode.Next, outCsr, loopTop);
-                    b.ResolveLabel(haltLabel);
-                    b.ResolveLabel(limHit);
-                }
-                else
-                {
-                    b.ResolveLabel(skipRow);
-                    b.AddOp2(Opcode.Next, outCsr, loopTop);
-                    b.ResolveLabel(haltLabel);
-                }
-            }
-            else
-            {
-                for (int i = 0; i < nCols; i++)
-                    b.AddOp3(Opcode.Column, outCsr, i, baseReg + i);
-                b.AddOp2(Opcode.ResultRow, baseReg, nCols);
-                if (limitReg >= 0)
-                {
-                    int limHit = b.MakeLabel();
-                    b.AddOp2(Opcode.DecrJumpZero, limitReg, limHit);
-                    b.AddOp2(Opcode.Next, outCsr, loopTop);
-                    b.ResolveLabel(haltLabel);
-                    b.ResolveLabel(limHit);
-                }
-                else
-                {
-                    b.AddOp2(Opcode.Next, outCsr, loopTop);
-                    b.ResolveLabel(haltLabel);
-                }
-            }
+                b.AddOp3(Opcode.IfPos, offsetReg, skipRow, 1);
+            for (int i = 0; i < nCols; i++)
+                b.AddOp3(Opcode.Column, outCsr, i, baseReg + i);
+            b.AddOp2(Opcode.ResultRow, baseReg, nCols);
+            if (limitReg >= 0)
+                b.AddOp2(Opcode.DecrJumpZero, limitReg, haltLabel);
+            b.ResolveLabel(skipRow);
+            b.AddOp2(Opcode.Next, outCsr, loopTop);
+            b.ResolveLabel(haltLabel);
         }
 
         b.AddOp0(Opcode.Halt);
@@ -377,10 +310,12 @@ internal static class CompoundSelectCompiler
         if (offsetExpr != null)
         {
             offsetReg = ctx.AllocTemp();
-            ExprCompiler.CompileRowCount(offsetExpr, offsetReg, ctx);
+            ExprCompiler.CompileOffset(offsetExpr, offsetReg, ctx);
         }
 
         int haltLabel = b.MakeLabel();
+        if (limitReg >= 0)
+            b.AddOp2(Opcode.IfNot, limitReg, haltLabel);
         int baseReg = ctx.AllocTemp(nCols);
         const int streamCsr = 0;
 
@@ -401,35 +336,15 @@ internal static class CompoundSelectCompiler
             b.AddOp2(Opcode.Rewind, streamCsr, nextBranchLabel);
             int loopTop = b.Vdbe.NOp;
 
+            int skipRow = b.MakeLabel();
             if (offsetReg >= 0)
-            {
-                int skipToNext = b.MakeLabel();
-                int dontSkip = b.MakeLabel();
-
-                b.AddOp2(Opcode.IfNot, offsetReg, dontSkip);
-                b.AddOp2(Opcode.AddImm, offsetReg, -1);
-                b.AddOp2(Opcode.Goto, 0, skipToNext);
-
-                b.ResolveLabel(dontSkip);
-                for (int i = 0; i < nCols; i++)
-                    b.AddOp3(Opcode.Column, streamCsr, i, baseReg + i);
-                b.AddOp2(Opcode.ResultRow, baseReg, nCols);
-
-                if (limitReg >= 0)
-                    b.AddOp2(Opcode.DecrJumpZero, limitReg, haltLabel);
-
-                b.ResolveLabel(skipToNext);
-            }
-            else
-            {
-                for (int i = 0; i < nCols; i++)
-                    b.AddOp3(Opcode.Column, streamCsr, i, baseReg + i);
-                b.AddOp2(Opcode.ResultRow, baseReg, nCols);
-
-                if (limitReg >= 0)
-                    b.AddOp2(Opcode.DecrJumpZero, limitReg, haltLabel);
-            }
-
+                b.AddOp3(Opcode.IfPos, offsetReg, skipRow, 1);
+            for (int i = 0; i < nCols; i++)
+                b.AddOp3(Opcode.Column, streamCsr, i, baseReg + i);
+            b.AddOp2(Opcode.ResultRow, baseReg, nCols);
+            if (limitReg >= 0)
+                b.AddOp2(Opcode.DecrJumpZero, limitReg, haltLabel);
+            b.ResolveLabel(skipRow);
             b.AddOp2(Opcode.Next, streamCsr, loopTop);
             b.ResolveLabel(nextBranchLabel);
         }
@@ -475,10 +390,12 @@ internal static class CompoundSelectCompiler
         if (offsetExpr != null)
         {
             offsetReg = ctx.AllocTemp();
-            ExprCompiler.CompileRowCount(offsetExpr, offsetReg, ctx);
+            ExprCompiler.CompileOffset(offsetExpr, offsetReg, ctx);
         }
 
         int haltLabel = b.MakeLabel();
+        if (limitReg >= 0)
+            b.AddOp2(Opcode.IfNot, limitReg, haltLabel);
         b.AllocCursor(plans.Count);
 
         for (int i = 0; i < plans.Count; i++)
@@ -508,8 +425,10 @@ internal static class CompoundSelectCompiler
             {
                 int emitLabel = b.MakeLabel();
                 int advanceLabel = b.MakeLabel();
-                b.AddOp2(Opcode.IfNot, offsetReg, emitLabel);
-                b.AddOp2(Opcode.AddImm, offsetReg, -1);
+                int skipLabel = b.MakeLabel();
+                b.AddOp3(Opcode.IfPos, offsetReg, skipLabel, 1);
+                b.AddOp2(Opcode.Goto, 0, emitLabel);
+                b.ResolveLabel(skipLabel);
                 b.AddOp2(Opcode.Next, cursor, advanceLabel);
                 b.AddOp2(Opcode.Goto, 0, branchEnd);
                 b.ResolveLabel(advanceLabel);
