@@ -305,7 +305,8 @@ internal sealed unsafe class WalIndexFile : IDisposable
             : 1;
         uint firstMappedFrame;
         uint writeFirst;
-        if (extendsBatch)
+        bool extendsMap = extendsBatch && prior.CommittedFrame > published.CommittedFrame;
+        if (extendsMap)
         {
             if (prior.FirstMappedFrame == 0) return 0;
             firstMappedFrame = Math.Max(retainedFirst, prior.FirstMappedFrame);

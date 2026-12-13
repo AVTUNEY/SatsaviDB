@@ -275,4 +275,36 @@ public sealed class WalIndexFileTests
         Directory.CreateDirectory(directory);
         return directory;
     }
+
+    [Theory]
+    [InlineData(0u)]
+    [InlineData(1u)]
+    public void StagedBatch_KeepsItsFrameMapAfterACommitWithoutPages(uint publishedFrame)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"SatsaviDB_Test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using var index = new WalIndexFile(Path.Combine(directory, "shared.db"));
+            var frames = new[]
+            {
+                (FrameNo: 1u, Pgno: 1u),
+                (FrameNo: 2u, Pgno: 7u),
+                (FrameNo: 3u, Pgno: 9u),
+            };
+            var initial = index.Publish(6, 41, 42, publishedFrame, 3, frames[..(int)publishedFrame]);
+
+            Assert.True(index.TryStage(initial.Sequence, 6, 41, 42, publishedFrame, 3,
+                out _, frames[..(int)publishedFrame]));
+            Assert.True(index.TryStage(initial.Sequence, 6, 41, 42, 3, 5, out var second, frames));
+
+            var changes = new List<WalFrameMapEntry>();
+            Assert.True(index.TryReadStagedFrameMap(second, publishedFrame, changes));
+            Assert.Equal(frames[(int)publishedFrame..], changes.Select(change => (change.FrameNo, change.PageNo)));
+        }
+        finally
+        {
+            DbHelper.DeleteDirectoryRecursive(directory);
+        }
+    }
 }
