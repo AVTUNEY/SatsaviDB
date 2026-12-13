@@ -7,7 +7,6 @@ namespace SatsaviDB;
 
 public sealed partial class SatsaviConnection
 {
-    private const int MaxSnapshotSynchronizationAttempts = 100;
     private bool _loadingSchema;
 
     internal void ObserveOwnSchemaCookie()
@@ -44,13 +43,60 @@ public sealed partial class SatsaviConnection
         _loadingSchema = true;
         try
         {
-            LoadSchema();
-            LoadPersistedStatistics();
+            ReadInOneSnapshot(_btree!, keepSnapshot: false, () =>
+            {
+                ObserveOwnSchemaCookie();
+                LoadSchema();
+                LoadPersistedStatistics();
+            });
         }
         finally
         {
             _loadingSchema = false;
         }
+    }
+
+    private void ReadInOneSnapshot(BTree btree, bool keepSnapshot, Action read)
+    {
+        if (InExplicitTransaction || btree.TxnState() != (int)TransactionStatePublic.None)
+        {
+            read();
+            return;
+        }
+
+        bool mainWasIdle = _btree!.TxnState() == (int)TransactionStatePublic.None;
+        var rc = btree.BeginTrans(0, out _);
+        if (rc != ResultCode.OK)
+            throw new SatsaviException($"Cannot read the database schema: {rc}.", rc);
+        InExplicitTransaction = true;
+        bool completed = false;
+        try
+        {
+            read();
+            completed = true;
+        }
+        finally
+        {
+            InExplicitTransaction = false;
+            if (completed && keepSnapshot)
+            {
+                btree.EndReadKeepingSnapshot();
+                mainWasIdle &= !ReferenceEquals(btree, _btree);
+            }
+            else
+            {
+                EndSchemaRead(btree);
+            }
+            if (mainWasIdle)
+                EndSchemaRead(_btree);
+        }
+    }
+
+    private static void EndSchemaRead(BTree btree)
+    {
+        if (btree.TxnState() == (int)TransactionStatePublic.Read)
+            btree.Commit();
+        btree.ReleaseIdleReadSnapshot();
     }
 
     private ResultCode SynchronizeWithStorageSnapshot(out bool schemaChanged)
@@ -61,59 +107,42 @@ public sealed partial class SatsaviConnection
     private ResultCode SynchronizeWithWalSnapshot(out bool schemaChanged)
     {
         schemaChanged = false;
-        for (int attempt = 0; ; attempt++)
-        {
-            long version = _btree!.WalSnapshotVersion;
-            ulong sequence = _btree.WalSnapshotSequence;
-            if (version == _observedWalVersion && sequence == _observedWalSequence)
-                return ResultCode.OK;
-            if (attempt == MaxSnapshotSynchronizationAttempts)
-                return ResultCode.Busy;
-            _observedWalVersion = version;
-            _observedWalSequence = sequence;
-
-            var rc = ReloadSchemaIfCookieChanged(out bool reloaded);
-            if (rc != ResultCode.OK) return rc;
-            if (reloaded)
-                schemaChanged = true;
-            else
-                RebaseLogicalStorageState();
-            if (InExplicitTransaction)
-                return ResultCode.OK;
-
-            rc = _btree.AcquireStatementSnapshot();
-            if (rc != ResultCode.OK) return rc;
-        }
+        long version = _btree!.WalSnapshotVersion;
+        ulong sequence = _btree.WalSnapshotSequence;
+        if (version == _observedWalVersion && sequence == _observedWalSequence)
+            return ResultCode.OK;
+        _observedWalVersion = version;
+        _observedWalSequence = sequence;
+        return AdoptStatementSnapshot(out schemaChanged);
     }
 
     private ResultCode SynchronizeWithRollbackSnapshot(out bool schemaChanged)
     {
         schemaChanged = false;
-        for (int attempt = 0; ; attempt++)
+        long changeCount = _btree!.ExternalChangeCount;
+        if (changeCount == _observedExternalChangeCount)
+            return ResultCode.OK;
+        _observedExternalChangeCount = changeCount;
+        var rc = AdoptStatementSnapshot(out schemaChanged);
+        if (rc != ResultCode.OK || !_btree.UsesWal)
+            return rc;
+        rc = SynchronizeWithWalSnapshot(out bool walSchemaChanged);
+        schemaChanged |= walSchemaChanged;
+        return rc;
+    }
+
+    private ResultCode AdoptStatementSnapshot(out bool schemaChanged)
+    {
+        ResultCode result = ResultCode.OK;
+        bool reloaded = false;
+        ReadInOneSnapshot(_btree!, keepSnapshot: true, () =>
         {
-            long changeCount = _btree!.ExternalChangeCount;
-            if (changeCount == _observedExternalChangeCount)
-                return ResultCode.OK;
-            if (attempt == MaxSnapshotSynchronizationAttempts)
-                return ResultCode.Busy;
-            _observedExternalChangeCount = changeCount;
-
-            var rc = ReloadSchemaIfCookieChanged(out bool reloaded);
-            if (rc != ResultCode.OK) return rc;
-            if (reloaded)
-                schemaChanged = true;
-            else
+            result = ReloadSchemaIfCookieChanged(out reloaded);
+            if (result == ResultCode.OK && !reloaded)
                 RebaseLogicalStorageState();
-
-            rc = _btree.AcquireStatementSnapshot();
-            if (rc != ResultCode.OK) return rc;
-            if (_btree.UsesWal)
-            {
-                rc = SynchronizeWithWalSnapshot(out bool walSchemaChanged);
-                schemaChanged |= walSchemaChanged;
-                return rc;
-            }
-        }
+        });
+        schemaChanged = reloaded;
+        return result;
     }
 
     private ResultCode ReloadSchemaForWriter(out bool schemaChanged)
@@ -151,6 +180,7 @@ public sealed partial class SatsaviConnection
     private void ReloadMainSchema()
     {
         StorageGeneration++;
+        _nextRowidCache.Clear();
         if (StorageOnly)
             return;
         Schema.ResetMainSchema();

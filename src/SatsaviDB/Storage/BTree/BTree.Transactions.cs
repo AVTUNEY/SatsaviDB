@@ -216,6 +216,17 @@ internal sealed partial class BTree
         return rc;
     }
 
+    internal void EndReadKeepingSnapshot()
+    {
+        if (InTrans != TransactionState.Read)
+            return;
+        var bt = Bt!;
+        InTrans = TransactionState.None;
+        bt.InTransaction = TransactionState.None;
+        bt.NTransaction--;
+        _statementSnapshotReady = true;
+    }
+
     private void ReleaseIdleWalReader()
     {
         var bt = Bt!;

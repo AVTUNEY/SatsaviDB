@@ -13,8 +13,9 @@ each command execution and in `SatsaviCommand.Prepare`, except inside an explici
 connection, and its own DDL updates its schema synchronously). It acquires a
 statement snapshot (SHARED and, in WAL mode, the reader slot; the statement
 runs under it), then `SynchronizeWithStorageSnapshot`: WAL compares snapshot
-version/sequence, rollback modes compare `Pager.ExternalChangeCount`; both loop
-until the re-acquired snapshot is unchanged (see rollback-mode change
+version/sequence, rollback modes compare `Pager.ExternalChangeCount`; on a change
+`AdoptStatementSnapshot` reloads inside the statement's own snapshot and keeps it
+([ADR-0033](../../adr/0033-load-the-schema-from-one-snapshot.md); see rollback-mode change
 detection in [concurrency-and-locking.md](concurrency-and-locking.md)). On a change it invalidates `QueryResultCache` and calls
 `ReloadSchemaIfCookieChanged`: when the cookie differs from
 `_observedSchemaCookie`, `Schema.ResetMainSchema`, `ClearQueryPlanCache`,
