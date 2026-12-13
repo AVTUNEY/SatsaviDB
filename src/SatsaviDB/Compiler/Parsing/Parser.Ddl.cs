@@ -599,7 +599,7 @@ internal sealed partial class Parser
         t.Type == TokenType.Unique || t.Type == TokenType.Check ||
         t.Type == TokenType.Default || t.Type == TokenType.Collate ||
         t.Type == TokenType.Constraint || t.Type == TokenType.References ||
-        t.Type == TokenType.Autoincrement;
+        t.Type == TokenType.Autoincrement || t.Type == TokenType.Null;
 
     private void ParseInlineConstraint(ColumnDef col)
     {
@@ -628,12 +628,17 @@ internal sealed partial class Parser
             _tok.Next();
             _tok.Expect(TokenType.Null);
             col.NotNull = true;
-            TryConflictClause();
+            col.NotNullConflict = TryConflictClause();
         }
         else if (pk.Type == TokenType.Unique)
         {
             _tok.Next();
             col.Unique = true;
+            col.UniqueConflict = TryConflictClause();
+        }
+        else if (pk.Type == TokenType.Null)
+        {
+            _tok.Next();
             TryConflictClause();
         }
         else if (pk.Type == TokenType.Check)
@@ -780,6 +785,7 @@ internal sealed partial class Parser
             while (_tok.TryConsume(TokenType.Comma));
             CheckColumnCount(tc.Columns.Count);
             _tok.Expect(TokenType.RParen);
+            tc.Conflict = TryConflictClause();
         }
         else if (pk.Type == TokenType.Unique)
         {
@@ -790,6 +796,7 @@ internal sealed partial class Parser
             while (_tok.TryConsume(TokenType.Comma));
             CheckColumnCount(tc.Columns.Count);
             _tok.Expect(TokenType.RParen);
+            tc.Conflict = TryConflictClause();
         }
         else if (pk.Type == TokenType.Check)
         {
@@ -802,6 +809,7 @@ internal sealed partial class Parser
             if (constraintName != null)
                 tc.CheckExpr.Alias = constraintName;
             _tok.Expect(TokenType.RParen);
+            TryConflictClause();
         }
         else if (pk.Type == TokenType.Foreign)
         {

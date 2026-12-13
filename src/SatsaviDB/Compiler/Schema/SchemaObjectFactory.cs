@@ -61,6 +61,7 @@ internal static class SchemaObjectFactory
                 TypeName = definition.TypeName,
                 Index = table.Columns.Count,
                 NotNull = definition.NotNull,
+                NotNullConflict = definition.NotNullConflict,
                 PrimaryKey = definition.PrimaryKey,
                 Autoincrement = definition.Autoincrement,
                 Collation = definition.Collation,
@@ -81,6 +82,7 @@ internal static class SchemaObjectFactory
         int alias = RowidAliasColumn(ct, rowidRule);
         if (alias >= 0 && alias < table.Columns.Count)
             table.Columns[alias].IsRowidAlias = true;
+        table.RowidConflict = alias >= 0 ? PrimaryKeyConflict(ct) : ConflictClause.None;
         table.Autoincrement = table.Columns.Exists(column => column.Autoincrement);
         AddCheckConstraints(table, ct);
         AddForeignKeys(table, ct);
@@ -91,19 +93,27 @@ internal static class SchemaObjectFactory
         CreateTableStmt ct, TableInfo table, bool requireColumns, IndexKeyOrder keyOrder)
     {
         var indexes = new List<IndexInfo>();
-        if (NeedsPrimaryKeyIndex(table) && PrimaryKeyColumnNames(ct) is { Count: > 0 } primaryKey)
-            AddAutoIndex(indexes, ct.Table, table, primaryKey, requireColumns, isPrimaryKey: true, keyOrder);
+        List<string>? primaryKey = NeedsPrimaryKeyIndex(table) ? PrimaryKeyColumnNames(ct) : null;
+        bool declaredByColumn = ct.Columns.Exists(static column => column.PrimaryKey);
 
         foreach (var definition in ct.Columns)
         {
+            if (definition.PrimaryKey && primaryKey is { Count: > 0 })
+                AddAutoIndex(indexes, ct.Table, table, primaryKey, requireColumns, isPrimaryKey: true, keyOrder,
+                    PrimaryKeyConflict(ct));
             if (definition.Unique && !definition.PrimaryKey)
-                AddAutoIndex(indexes, ct.Table, table, new[] { definition.Name }, requireColumns, isPrimaryKey: false, keyOrder);
+                AddAutoIndex(indexes, ct.Table, table, new[] { definition.Name }, requireColumns, isPrimaryKey: false, keyOrder,
+                    definition.UniqueConflict);
         }
 
         foreach (var constraint in ct.Constraints)
         {
+            if (constraint.Type == TableConstraint.Kind.PrimaryKey && !declaredByColumn && primaryKey is { Count: > 0 })
+                AddAutoIndex(indexes, ct.Table, table, primaryKey, requireColumns, isPrimaryKey: true, keyOrder,
+                    PrimaryKeyConflict(ct));
             if (constraint.Type == TableConstraint.Kind.Unique && constraint.Columns.Count > 0)
-                AddAutoIndex(indexes, ct.Table, table, constraint.Columns, requireColumns, isPrimaryKey: false, keyOrder);
+                AddAutoIndex(indexes, ct.Table, table, constraint.Columns, requireColumns, isPrimaryKey: false, keyOrder,
+                    constraint.Conflict);
         }
 
         return indexes;
@@ -209,7 +219,8 @@ internal static class SchemaObjectFactory
         IReadOnlyList<string> columns,
         bool requireColumns,
         bool isPrimaryKey,
-        IndexKeyOrder keyOrder)
+        IndexKeyOrder keyOrder,
+        ConflictClause conflict)
     {
         foreach (string column in columns)
         {
@@ -222,8 +233,35 @@ internal static class SchemaObjectFactory
 
         var index = CreateAutoIndex(tableName, table, columns, keyOrder);
         index.IsPrimaryKey = isPrimaryKey;
-        if (!indexes.Exists(existing => SqlIdentifier.Equals(existing.Name, index.Name)))
+        index.Conflict = conflict;
+        IndexInfo? declared = indexes.Find(existing => SqlIdentifier.Equals(existing.Name, index.Name));
+        if (declared == null)
+        {
             indexes.Add(index);
+            return;
+        }
+
+        if (declared.Conflict == ConflictClause.None)
+            declared.Conflict = conflict;
+        else if (conflict != ConflictClause.None && conflict != declared.Conflict)
+            throw new SatsaviException("conflicting ON CONFLICT clauses specified", ResultCode.Error);
+    }
+
+    private static ConflictClause PrimaryKeyConflict(CreateTableStmt ct)
+    {
+        foreach (var definition in ct.Columns)
+        {
+            if (definition.PrimaryKey)
+                return definition.PkConflict;
+        }
+
+        foreach (var constraint in ct.Constraints)
+        {
+            if (constraint.Type == TableConstraint.Kind.PrimaryKey)
+                return constraint.Conflict;
+        }
+
+        return ConflictClause.None;
     }
 
     internal static TriggerInfo CreateTrigger(CreateTriggerStmt ct, string? sql, string schema = "main",

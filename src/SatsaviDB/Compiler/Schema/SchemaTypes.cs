@@ -9,6 +9,7 @@ internal class ColumnInfo
     public string? TypeName;
     public int Index;
     public bool NotNull;
+    public ConflictClause NotNullConflict;
     public bool PrimaryKey;
     public bool IsRowidAlias;
     public string? Collation;
@@ -51,6 +52,7 @@ internal class TableInfo
     public bool WithoutRowid;
     public bool IsStrict;
     public int PkColumnIndex = -1;
+    public ConflictClause RowidConflict;
     public List<int> PrimaryKeyColumns = new();
     public RowidAliasRule RowidRule;
     public bool Autoincrement;

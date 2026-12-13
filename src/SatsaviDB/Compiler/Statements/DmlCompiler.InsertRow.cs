@@ -45,7 +45,7 @@ internal static partial class DmlCompiler
             _recordReg = Context.AllocTemp();
             _explicitRowidReg = Context.AllocTemp();
             _existingRowidReg = Context.AllocTemp();
-            if (ins.OnConflict == ConflictClause.Replace)
+            if (ReplacesOnConflict(ins.OnConflict, table, Indexes))
             {
                 _replacedRows = new ReplacedRowEmitter(table, ins.Table, b, Context, schema, InsertTableCursor,
                     (rowBase, rowidReg) => EmitIndexWrites(Opcode.IdxDelete, rowBase, rowidReg));
@@ -66,6 +66,13 @@ internal static partial class DmlCompiler
         internal IReadOnlyList<IndexInfo> Indexes { get; }
 
         private ConflictClause Mode => _ins.OnConflict;
+
+        private ConflictClause RowidConflict => EffectiveConflict(Mode, _table.RowidConflict);
+
+        private bool ChecksRowidLast
+            => ChecksRowidAfterIndexes(Mode, _table) && RowidComesFromValue && !UpsertCoversRowid(RowidKeyName);
+
+        private string RowidKeyName => _rowidAlias >= 0 ? _table.Columns[_rowidAlias].Name : "rowid";
 
         private bool HasUpsertUpdate => _ins.UpsertSetClauses is { Count: > 0 };
 
@@ -170,8 +177,11 @@ internal static partial class DmlCompiler
             bool targetsIndex = HasUpsert && HasUpsertTarget(_ins) && Indexes.Any(index => index.Unique && UpsertCovers(index));
             if (targetsIndex)
                 EmitUniqueConflicts(rowDone, upsertLabel, coveredByUpsert: true);
-            EmitPrimaryKeyConflict(rowDone, upsertLabel);
+            if (!ChecksRowidLast)
+                EmitPrimaryKeyConflict(rowDone, upsertLabel);
             EmitUniqueConflicts(rowDone, upsertLabel, coveredByUpsert: targetsIndex ? false : null);
+            if (ChecksRowidLast)
+                EmitPrimaryKeyConflict(rowDone, upsertLabel);
 
             EmitStoredRecord(_table, _baseReg, _columnCount, _recordReg, Context);
             int insertAddr = _b.AddOp3(Opcode.Insert, InsertTableCursor, _recordReg, _rowidReg);
@@ -277,7 +287,8 @@ internal static partial class DmlCompiler
             int source = _explicitRowidPosition >= 0 ? _explicitRowidReg : _baseReg + _rowidAlias;
             int newRowid = _b.MakeLabel();
             int done = _b.MakeLabel();
-            _b.AddOp2(Opcode.IsNull, source, newRowid);
+            int missingKey = _b.MakeLabel();
+            _b.AddOp2(Opcode.IsNull, source, _table.WithoutRowid ? missingKey : newRowid);
             _b.AddOp2(Opcode.SCopy, source, _rowidReg);
             EmitIntegerCheck(_rowidReg);
             _b.AddOp2(Opcode.Goto, 0, done);
@@ -286,43 +297,14 @@ internal static partial class DmlCompiler
             _b.ResolveLabel(done);
             if (_rowidAlias >= 0)
                 _b.AddOp2(Opcode.SCopy, _rowidReg, _baseReg + _rowidAlias);
+            _b.ResolveLabel(missingKey);
         }
 
         private void EmitNotNullAndCheckConstraints(int rowDone)
         {
-            if (Mode == ConflictClause.Ignore)
-            {
-                EmitCheckConstraints(_table, _baseReg, _ins.Table, Context, _b, _schema,
-                    ConstraintAction.Abort, rowDone);
-                return;
-            }
-
-            if (Mode == ConflictClause.Replace)
-                EmitNotNullDefaults();
-            EmitCheckConstraints(_table, _baseReg, _ins.Table, Context, _b, _schema, HaltAction());
+            EmitNotNullDefaults(_table, _baseReg, Mode, RowContext(_baseReg), _b);
+            EmitCheckConstraints(_table, _baseReg, _ins.Table, Context, _b, _schema, Mode, rowDone);
         }
-
-        private void EmitNotNullDefaults()
-        {
-            var rowCtx = RowContext(_baseReg);
-            for (int i = 0; i < _table.Columns.Count; i++)
-            {
-                var column = _table.Columns[i];
-                if (!column.NotNull || column.IsGenerated || column.DefaultExpr == null)
-                    continue;
-                int present = _b.MakeLabel();
-                _b.AddOp2(Opcode.NotNull, _baseReg + i, present);
-                ExprCompiler.Compile(column.DefaultExpr, _baseReg + i, rowCtx);
-                _b.ResolveLabel(present);
-            }
-        }
-
-        private int HaltAction() => Mode switch
-        {
-            ConflictClause.Fail => ConstraintAction.Fail,
-            ConflictClause.Rollback => ConstraintAction.Rollback,
-            _ => ConstraintAction.Abort,
-        };
 
         private bool UpsertCoversRowid(string keyName)
             => HasUpsert && (!HasUpsertTarget(_ins) || UpsertTargetIsRowid(_ins, keyName));
@@ -335,7 +317,7 @@ internal static partial class DmlCompiler
             if (!RowidComesFromValue)
                 return;
 
-            string keyName = _rowidAlias >= 0 ? _table.Columns[_rowidAlias].Name : "rowid";
+            string keyName = RowidKeyName;
             int noConflict = _b.MakeLabel();
             var replacedRow = _replacedRows?.BeginSite();
             _b.AddOp3(Opcode.NotFound, InsertTableCursor, noConflict, _rowidReg);
@@ -351,17 +333,17 @@ internal static partial class DmlCompiler
                     _b.AddOp2(Opcode.Goto, 0, upsertLabel);
                 }
             }
-            else if (Mode == ConflictClause.Ignore)
+            else if (RowidConflict == ConflictClause.Ignore)
             {
                 _b.AddOp2(Opcode.Goto, 0, rowDone);
             }
-            else if (Mode == ConflictClause.Replace)
+            else if (RowidConflict == ConflictClause.Replace)
             {
                 _replacedRows!.EmitDelete(replacedRow!.Value, _rowidReg);
             }
             else
             {
-                _b.AddOp4Str(Opcode.Halt, RowidConflictCode(_table), HaltAction(), 0,
+                _b.AddOp4Str(Opcode.Halt, RowidConflictCode(_table), HaltAction(RowidConflict), 0,
                     _table.IsFts5 ? "constraint failed" : $"UNIQUE constraint failed: {_table.Name}.{keyName}");
             }
             _b.ResolveLabel(noConflict);
@@ -369,7 +351,8 @@ internal static partial class DmlCompiler
 
         private void EmitUniqueConflicts(int rowDone, int upsertLabel, bool? coveredByUpsert)
         {
-            for (int i = 0; i < Indexes.Count; i++)
+            bool probesEveryIndex = ChecksRowidLast || (Mode == ConflictClause.None && DeclaresConflicts(_table, Indexes));
+            foreach (int i in ConstraintCheckOrder(Indexes))
             {
                 var index = Indexes[i];
                 if (!index.Unique)
@@ -377,7 +360,8 @@ internal static partial class DmlCompiler
                 bool covered = UpsertCovers(index);
                 if (coveredByUpsert != null && covered != coveredByUpsert)
                     continue;
-                if (!covered && Mode is not (ConflictClause.Ignore or ConflictClause.Replace or ConflictClause.Fail or ConflictClause.Rollback))
+                ConflictClause action = EffectiveConflict(Mode, index.Conflict);
+                if (!covered && !probesEveryIndex && action is (ConflictClause.None or ConflictClause.Abort))
                     continue;
 
                 int keyCount = index.Columns.Count;
@@ -399,18 +383,18 @@ internal static partial class DmlCompiler
                     _b.AddOp2(Opcode.SCopy, keyReg + keyCount, _existingRowidReg);
                     _b.AddOp2(Opcode.Goto, 0, upsertLabel);
                 }
-                else if (Mode == ConflictClause.Ignore)
+                else if (action == ConflictClause.Ignore)
                 {
                     _b.AddOp2(Opcode.Goto, 0, rowDone);
                 }
-                else if (Mode == ConflictClause.Replace)
+                else if (action == ConflictClause.Replace)
                 {
                     _b.AddOp3(Opcode.NotExists, InsertTableCursor, next, keyReg + keyCount);
                     _replacedRows!.EmitDelete(replacedRow!.Value, keyReg + keyCount);
                 }
                 else
                 {
-                    _b.AddOp4Str(Opcode.Halt, VdbeExecutor.UniqueConstraintCode(index), HaltAction(), 0,
+                    _b.AddOp4Str(Opcode.Halt, VdbeExecutor.UniqueConstraintCode(index), HaltAction(action), 0,
                         VdbeExecutor.UniqueConstraintMessage(index));
                 }
                 _b.ResolveLabel(next);
@@ -421,7 +405,7 @@ internal static partial class DmlCompiler
 
         private void EmitIndexWrites(Opcode opcode, int baseReg, int rowidReg)
         {
-            for (int i = 0; i < Indexes.Count; i++)
+            foreach (int i in ConstraintCheckOrder(Indexes))
                 EmitIndexEntryWrite(opcode, InsertIndexCursorBase + i, Indexes[i], baseReg, _columnCount, rowidReg, Context, _table, _ins.Table);
         }
 
@@ -441,6 +425,7 @@ internal static partial class DmlCompiler
             {
                 Table = _ins.Table,
                 Schema = _ins.Schema,
+                OnConflict = ConflictClause.Abort,
                 Sets = _ins.UpsertSetClauses!,
                 Returning = _ins.Returning,
             };

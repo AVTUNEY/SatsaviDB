@@ -161,7 +161,7 @@ internal static partial class DmlCompiler
         }
 
         int rowidAlias = RowidAliasColumn(table);
-        if (!table.WithoutRowid &&
+        if ((!table.WithoutRowid || rowidAlias >= 0) &&
             UpsertTargetIsRowid(ins, rowidAlias >= 0 ? table.Columns[rowidAlias].Name : "rowid"))
             return;
         foreach (var index in schema.IndexesForTable(table))
@@ -270,7 +270,7 @@ internal static partial class DmlCompiler
             return false;
         bool singleRow = ins.DefaultValues || ins.Values is { Count: 1 };
         if (!singleRow || ins.SelectSource != null || ins.Returning is { Count: > 0 } ||
-            ins.OnConflict == ConflictClause.Replace || ins.UpsertSetClauses is { Count: > 0 } ||
+            ReplacesOnConflict(ins.OnConflict, table, indexes) || ins.UpsertSetClauses is { Count: > 0 } ||
             schema.HasTriggerForTable(table, TriggerEvent.Insert) ||
             (schema.ForeignKeysEnabled && table.ForeignKeys.Count > 0))
             return false;
