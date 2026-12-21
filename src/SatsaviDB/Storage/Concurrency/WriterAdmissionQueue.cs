@@ -85,8 +85,14 @@ internal sealed class WriterAdmissionQueue
                 Monitor.Wait(_gate, pollMilliseconds);
             }
             _waitingWriters--;
-            _admissions++;
             _waitTicks += ElapsedTicks(waitStarted);
+            if (satisfied(state))
+            {
+                Abandon(ticket);
+                ticket = -1;
+                return false;
+            }
+            _admissions++;
             return true;
         }
     }
