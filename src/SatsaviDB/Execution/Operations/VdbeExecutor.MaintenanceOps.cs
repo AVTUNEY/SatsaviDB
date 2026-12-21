@@ -4,17 +4,15 @@ namespace SatsaviDB.Execution;
 
 internal sealed partial class VdbeExecutor
 {
-    private void ExecuteAnalyze()
+    private void ExecuteAnalyze(in VdbeOp op)
     {
         if (_v.Db is not SatsaviConnection connection)
             return;
 
-        connection.RefreshIndexStatistics();
-        connection.RefreshTableStatistics();
         long changes = connection.Changes;
         long totalChanges = connection.TotalChanges;
         long lastInsertRowid = connection.LastInsertRowid;
-        connection.PersistStatistics();
+        connection.AnalyzeSchema(op.P4.Z ?? "main");
         connection.Changes = changes;
         connection.TotalChanges = totalChanges;
         connection.LastInsertRowid = lastInsertRowid;

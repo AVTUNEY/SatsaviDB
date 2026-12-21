@@ -22,7 +22,11 @@ public sealed partial class SatsaviConnection
             _loadingSchema = true;
             try
             {
-                ReadInOneSnapshot(database.Btree, keepSnapshot: false, () => LoadSchema(database.Name));
+                ReadInOneSnapshot(database.Btree, keepSnapshot: false, () =>
+                {
+                    LoadSchema(database.Name);
+                    LoadPersistedStatistics(database.Name);
+                });
             }
             finally
             {

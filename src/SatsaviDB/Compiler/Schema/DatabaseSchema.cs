@@ -314,10 +314,12 @@ internal class DatabaseSchema
             ? list
             : Array.Empty<IndexInfo>();
 
-    public void RefreshStatistics()
+    public void RefreshStatistics(string schemaName)
     {
         foreach (var idx in _indexes.Values)
         {
+            if (!SqlIdentifier.Equals(idx.Schema, schemaName))
+                continue;
             idx.AllowExactKeyCacheRebuild();
             RefreshIndexStatistics(idx);
         }

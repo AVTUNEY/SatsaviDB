@@ -82,6 +82,7 @@ internal sealed partial class VdbeExecutor
             case Opcode.SetCookie:
             case Opcode.Destroy:
             case Opcode.Clear:
+            case Opcode.Analyze:
                 write = op.Opcode != Opcode.ReadCookie;
                 database = op.P4.Z == null ? null : connection.FindAttachedDatabase(op.P4.Z);
                 break;

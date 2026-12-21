@@ -7,10 +7,44 @@ internal static class MetadataCompiler
 {
     internal static void Compile(AnalyzeStmt ana, VdbeBuilder b, DatabaseSchema schema)
     {
+        List<string> databases = AnalyzedDatabases(ana, schema);
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
-        b.AddOp4Str(Opcode.Analyze, 0, 0, 0, ana.Schema ?? "main");
+        foreach (string database in databases)
+            b.AddOp4Str(Opcode.Analyze, 0, 0, 0, database);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
+    }
+
+    private static List<string> AnalyzedDatabases(AnalyzeStmt ana, DatabaseSchema schema)
+    {
+        if (ana.Target == null)
+        {
+            var databases = new List<string> { "main" };
+            foreach (string name in schema.AttachedSchemaNames)
+            {
+                if (!DdlCompiler.IsTempSchema(name))
+                    databases.Add(name);
+            }
+            return databases;
+        }
+
+        if (ana.Schema == null)
+        {
+            if (DdlCompiler.IsTempSchema(ana.Target))
+                return new List<string> { schema.EnsureTempSchema() };
+            if (schema.HasSchema(ana.Target))
+                return new List<string> { schema.CanonicalSchema(ana.Target) };
+            string found = schema.SearchSchemaOfIndex(ana.Target) ?? schema.SearchSchemaOf(ana.Target)
+                ?? throw new SatsaviException($"no such table: {ana.Target}", ResultCode.Error);
+            return new List<string> { found };
+        }
+
+        string database = DdlCompiler.IsTempSchema(ana.Schema)
+            ? schema.EnsureTempSchema()
+            : schema.CanonicalSchema(ana.Schema);
+        if (schema.FindIndex(ana.Target, database) == null && schema.FindTable(ana.Target, database) == null)
+            throw new SatsaviException($"no such table: {ana.Schema}.{ana.Target}", ResultCode.Error);
+        return new List<string> { database };
     }
 
     internal static void Compile(CreateVirtualTableStmt cvt, VdbeBuilder b, DatabaseSchema schema)
