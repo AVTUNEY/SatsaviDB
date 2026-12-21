@@ -65,8 +65,9 @@ Called by `SqlStatementCompiler.Compile`.
   (DROP, ALTER). Catalog rows, cookies, new B-trees and destroyed pages go to that database
   (`CatalogWriter` and `SchemaRouting`, [../api/attached-databases.md](../api/attached-databases.md)).
   Temp triggers may target any database (`CreateTriggerStmt.TableSchema`, search order when unqualified);
-  other triggers must be in the database of their table. Temp virtual tables are rejected
-  ("temporary virtual tables are not supported"; SQLite allows them). Tests: `Sql/TempSchemaTests.cs`.
+  other triggers must be in the database of their table. `CREATE VIRTUAL TABLE temp.x` and `aux.x` put the
+  definition and content table in that database (`TEMP VIRTUAL` is a syntax error, as in SQLite). Tests:
+  `Sql/TempSchemaTests.cs`, `Sql/AttachedVirtualTableDifferentialTests.cs`.
 - Failed or rolled-back DDL: `SqlStatementCompiler.Compile` sets
   `Vdbe.ChangesSchema` for CREATE/DROP/ALTER of tables, views, indexes,
   triggers and virtual tables. When such a program ends in an error or throws,
@@ -132,9 +133,9 @@ Called by `SqlStatementCompiler.Compile`.
 - The single-column UPDATE patch (`PatchRecord`) pads a record written before `ALTER TABLE ADD COLUMN`
   with NULLs up to the patched column; the compiler uses the patch only when no earlier column has a
   DEFAULT (`CanUseSingleColumnRecordPatch`), since padding would otherwise store NULL over a default.
-- `satsavi_sequence` is created by the first CREATE TABLE with AUTOINCREMENT (main database only), kept in
-  step by DROP TABLE and ALTER TABLE RENAME, and cannot be dropped or altered (`AutoincrementSequence`,
-  ADR-0019).
+- `satsavi_sequence` is created in the table's own database (main, temp or attached) by the first CREATE
+  TABLE with AUTOINCREMENT there, kept in step by DROP TABLE and ALTER TABLE RENAME, and cannot be dropped or
+  altered (`AutoincrementSequence.Find(schema, schemaName)`, ADR-0019).
 - Index entries are written only through `DmlCompiler.EmitIndexEntryWrite`
   (`DmlCompiler.IndexMaintenance.cs`): the key is the table column or the
   `IndexInfo.ColumnExprs` expression evaluated on the row registers, and a
@@ -276,7 +277,10 @@ All "observed" items were reproduced with the built library.
   anything else is off).
 - PRAGMA gaps: `temp_store`, `incremental_vacuum`, `data_store_directory` and the
   `analysis_limit`... `wal_hook` group are no-ops.
-- `ANALYZE` ignores its target (`MetadataCompiler.Compile(AnalyzeStmt)`
-  passes only the schema name). `ATTACH` with a non-literal file name
+- `ANALYZE` (`MetadataCompiler.AnalyzedDatabases`) emits one `Analyze` per database: none given covers
+  main and every attached database but not temp; a database name, or the database of the index or table
+  found in search order (`schema.x` looks only there), selects one. Errors: "no such table: [schema.]x",
+  "unknown database X". A table or index target refreshes the statistics of its whole database (SQLite
+  only that table's rows; `satsavi_stat1` content differs anyway, C1). `ATTACH` with a non-literal file name
   attaches `""` (`SqlStatementCompiler.CompileAttach`). `VACUUM`
   (`MetadataCompiler.CompileVacuum`) repacks one database and does nothing for `temp` (ADR-0032).

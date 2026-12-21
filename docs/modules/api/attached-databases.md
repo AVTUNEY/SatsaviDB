@@ -21,7 +21,10 @@ connection's own (keyed by path, shared with every other connection to that file
 `LoadAttachedSchema` loads the file's catalog into the owning connection's `DatabaseSchema` under the
 schema name (`LoadSchema(schemaName)`, same row passes as main: tables, indexes, autoindexes, views,
 triggers; `ReadCatalogRows` reads `"aux".satsavi_master`). The cookie is read before and after the load
-and the load repeats until they agree. Virtual tables in attached files are rejected ("not supported").
+and the load repeats until they agree. The same snapshot reads the database's `satsavi_stat1`
+(`LoadPersistedStatistics(schemaName)`). FTS5, fts5vocab and R-tree tables load like in main; their
+caches are marked stale when another connection's commit is observed (`RebaseAttachedLogicalState`,
+`DatabaseSchema.MarkVirtualTablesStale(schema)`).
 
 - **Statement start.** `RefreshReadSnapshot` refreshes main, then `RefreshAttachedSnapshots`: for each
   attached file database without a transaction, the storage connection takes the statement snapshot
@@ -36,8 +39,10 @@ and the load repeats until they agree. Virtual tables in attached files are reje
   `CreateBtree P3=1` from `IndexInfo.Schema` (the P4 is the index key), `ReadCookie`, `SetCookie`,
   `Destroy` and `Clear` from a schema-name P4 (`SchemaRouting.EmitDatabaseOp`), persistent index loads
   from `BtreeForSchema(index.Schema)` or the cursor's B-tree. The next-rowid cache is keyed by root page
-  and used only for main cursors.
-- Integrity check, ANALYZE statistics and `satsavi_stat1` cover the main database only.
+  and used only for main cursors. Virtual-table cursors carry `schema.name` too, and their content rows
+  go to the content table's B-tree (`SatsaviConnection.VirtualTableContent`).
+- Per database, as in SQLite: `satsavi_sequence` (AUTOINCREMENT), `satsavi_stat1` (ANALYZE) and the content
+  tables of FTS5/R-tree tables live in the database of the table they serve. Integrity check covers main only.
 
 Name lookup: unqualified names search main, then attached databases in attach order; views and
 triggers are fixed to their own schema ([../compiler/schema.md](../compiler/schema.md)).
@@ -118,10 +123,12 @@ schemas, reattach, DDL by another connection), `Concurrency/AttachedDatabaseTran
 (differential scripts against SQLite with reopen,
 second-connection visibility, concurrent writers through two main databases, super-journal use,
 DETACH), `Durability/MultiDatabaseCommitRecoveryTests.cs`, `Sql/AttachedSchemaNameResolutionTests.cs`,
-`Execution/ExecutionStateReuseTests.ReexecutedAttachedRead_*`.
+`Execution/ExecutionStateReuseTests.ReexecutedAttachedRead_*`, `Sql/AttachedAutoincrementDifferentialTests.cs`,
+`Sql/AttachedVirtualTableDifferentialTests.cs`, `Sql/AttachedAnalyzeDifferentialTests.cs` (AUTOINCREMENT, FTS5,
+R-tree and ANALYZE in attached and temp databases, against SQLite, with re-attach and direct reopen).
 
 ## Known issues and risks
 
 - `SAVEPOINT` outside a transaction does not start one (main database too; not specific to ATTACH).
-- Not supported in attached databases: virtual tables (FTS5, R-tree), AUTOINCREMENT, ANALYZE statistics,
-  `PRAGMA aux.integrity_check` (the plain check covers main only; SQLite checks every database).
+- Not supported in attached databases: `PRAGMA aux.integrity_check` (the plain check covers main only;
+  SQLite checks every database).

@@ -53,15 +53,24 @@ public sealed class TempSchemaTests : IDisposable
     }
 
     [Fact]
-    public void TempVirtualTable_IsRejectedAndNeverPersisted()
+    public void TempVirtualTable_LivesInTempAndIsNeverPersisted()
     {
-        using var connection = DbHelper.OpenFile(_runner.PathFor("t", "main"));
-        DbHelper.Exec(connection, "CREATE TABLE t(a)");
-        var error = Assert.Throws<SatsaviException>(() =>
-            DbHelper.Exec(connection, "CREATE VIRTUAL TABLE temp.tv USING fts5(a)"));
-        Assert.Equal(ResultCode.Error, error.ResultCode);
-        Assert.Contains("temp", error.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal("t", DbHelper.Scalar(connection, "SELECT group_concat(name) FROM satsavi_master"));
+        string path = _runner.PathFor("t", "main");
+        using (var connection = DbHelper.OpenFile(path))
+        {
+            DbHelper.Exec(connection, "CREATE TABLE t(a)");
+            DbHelper.Exec(connection, "CREATE VIRTUAL TABLE temp.tv USING fts5(a)");
+            DbHelper.Exec(connection, "INSERT INTO tv VALUES('temporary')");
+            Assert.Equal("1", DbHelper.Scalar(connection, "SELECT rowid FROM tv WHERE tv MATCH 'temporary'"));
+            Assert.Equal("t", DbHelper.Scalar(connection, "SELECT group_concat(name) FROM satsavi_master"));
+            Assert.Equal("tv,tv_content", DbHelper.Scalar(connection,
+                "SELECT group_concat(name) FROM (SELECT name FROM satsavi_temp_master ORDER BY name)"));
+        }
+
+        using var reopened = DbHelper.OpenFile(path);
+        Assert.Equal("t", DbHelper.Scalar(reopened, "SELECT group_concat(name) FROM satsavi_master"));
+        var error = Assert.Throws<SatsaviException>(() => DbHelper.Scalar(reopened, "SELECT * FROM tv"));
+        Assert.Equal("no such table: tv", error.Message);
     }
 
     [Theory]

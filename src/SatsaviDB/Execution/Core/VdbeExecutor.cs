@@ -1459,7 +1459,7 @@ internal sealed partial class VdbeExecutor
                     }
 
                 case Opcode.Analyze:
-                    ExecuteAnalyze();
+                    ExecuteAnalyze(in op);
                     break;
 
                 case Opcode.SeekScan:

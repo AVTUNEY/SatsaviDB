@@ -38,7 +38,7 @@ internal static partial class PhysicalPlanCompiler
             {
                 int queryReg = ctx.AllocTemp();
                 ExprCompiler.Compile(ftsQuery!, queryReg, ctx);
-                Builder.AddOp4Str(Opcode.FtsScan, cursor, queryReg, 0, table.Name);
+                Builder.AddOp4Str(Opcode.FtsScan, cursor, queryReg, 0, SchemaRouting.TableTag(table));
                 where = residual;
             }
             Builder.AddOp2(Opcode.Rewind, cursor, endLabel);

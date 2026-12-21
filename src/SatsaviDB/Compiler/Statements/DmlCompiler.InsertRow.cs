@@ -53,7 +53,7 @@ internal static partial class DmlCompiler
 
             if (table.Autoincrement && _rowidAlias >= 0)
             {
-                _sequence = AutoincrementSequence.Find(schema);
+                _sequence = AutoincrementSequence.Find(schema, table.Schema);
                 _sequenceNameReg = Context.AllocTemp(2);
                 _sequenceRowidReg = Context.AllocTemp();
             }
@@ -80,7 +80,7 @@ internal static partial class DmlCompiler
             bool attached = !string.IsNullOrEmpty(_table.Schema) &&
                             !SqlIdentifier.Equals(_table.Schema, "main");
             if (_table.IsFts5 || _table.IsRTree)
-                _b.AddOp4Str(Opcode.OpenWrite, InsertTableCursor, 0, 0, _ins.Table);
+                _b.AddOp4Str(Opcode.OpenWrite, InsertTableCursor, 0, 0, SchemaRouting.TableTag(_table));
             else if (attached)
                 _b.AddOp4Str(Opcode.OpenWrite, InsertTableCursor, _table.RootPage, 0, $"{_table.Schema}.{_ins.Table}");
             else

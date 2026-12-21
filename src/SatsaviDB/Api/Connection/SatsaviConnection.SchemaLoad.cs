@@ -127,10 +127,7 @@ public sealed partial class SatsaviConnection
 
         if (CatalogRecord.IsVirtualTable(row.Sql))
         {
-            if (!DatabaseSchema.IsMainSchema(schemaName))
-                throw new SatsaviException(
-                    $"virtual table '{row.Name}' in attached database {schemaName} is not supported", ResultCode.Error);
-            var virtualTable = ParseCreateVirtualTable(row.Sql, row.Name)
+            var virtualTable = ParseCreateVirtualTable(row.Sql, schemaName)
                 ?? throw new SatsaviException($"Malformed schema row for table '{row.Name}'.", ResultCode.Corrupt);
             AddLoadedTable(virtualTable, row.Name);
             return;
@@ -234,12 +231,13 @@ public sealed partial class SatsaviConnection
         Schema.AddTrigger(trigger);
     }
 
-    private TableInfo? ParseCreateVirtualTable(string sql, string name)
+    private TableInfo? ParseCreateVirtualTable(string sql, string schemaName)
     {
         try
         {
             if (new Parser(sql, _stringPool, ResourceLimits).ParseOne() is not CreateVirtualTableStmt definition)
                 return null;
+            definition.Schema = schemaName;
             var table = SchemaObjectFactory.CreateVirtualTable(definition, sql);
             if (table?.ContentTable != null)
                 table.ContentCacheStale = true;
@@ -306,9 +304,9 @@ public sealed partial class SatsaviConnection
         }
     }
 
-    internal TableInfo? FindFtsTable(string name)
+    internal TableInfo? FindFtsTable(string tableKey)
     {
-        var table = Schema.FindTable(name);
+        var table = Schema.FindTableByKey(tableKey);
         if (table != null)
             EnsureVirtualTableCurrent(table);
         return table;
@@ -319,29 +317,32 @@ public sealed partial class SatsaviConnection
         if (!table.ContentCacheStale || table.ContentTable == null || _btree == null)
             return;
 
-        uint contentRoot = VirtualTableContentRoot(table.ContentTable);
         if (table.IsRTree)
         {
+            string contentKey = table.RTreeIndex!.ContentTable!;
+            (BTree btree, uint contentRoot) = VirtualTableContent(contentKey);
             var index = new RTreeIndex
             {
-                IdColumn = table.RTreeIndex!.IdColumn,
+                IdColumn = table.RTreeIndex.IdColumn,
                 CoordColumns = table.RTreeIndex.CoordColumns,
-                ContentTable = table.ContentTable,
+                ContentTable = contentKey,
             };
-            ReadVirtualTableContent(contentRoot, table.Name,
+            ReadVirtualTableContent(btree, contentRoot, table.Name,
                 (rowid, record) => index.StoreRecord(rowid, VdbeExecutor.DecodeRecordDoubles(record)));
             table.RTreeIndex = index;
         }
         else
         {
+            string contentKey = table.FtsIndex!.ContentTable!;
+            (BTree btree, uint contentRoot) = VirtualTableContent(contentKey);
             var index = new FtsIndex
             {
-                ContentColumns = table.FtsIndex!.ContentColumns,
+                ContentColumns = table.FtsIndex.ContentColumns,
                 UnindexedColumns = table.FtsIndex.UnindexedColumns,
                 Tokenizer = table.FtsIndex.Tokenizer,
-                ContentTable = table.ContentTable,
+                ContentTable = contentKey,
             };
-            ReadVirtualTableContent(contentRoot, table.Name,
+            ReadVirtualTableContent(btree, contentRoot, table.Name,
                 (rowid, record) => index.Index(rowid, VdbeExecutor.DecodeRecordStrings(record), record.ToArray()));
             table.FtsIndex = index;
             InvalidateFtsCaches();
@@ -350,15 +351,17 @@ public sealed partial class SatsaviConnection
         table.ContentCacheStale = false;
     }
 
-    internal uint VirtualTableContentRoot(string contentTable)
-        => Schema.FindTable(contentTable) is { RootPage: > 0 } content
-            ? (uint)content.RootPage
-            : throw new SatsaviException(
-                $"Virtual table content '{contentTable}' is missing.", ResultCode.Corrupt);
-
-    private void ReadVirtualTableContent(uint rootPage, string tableName, Action<long, byte[]> addRow)
+    internal (BTree Btree, uint RootPage) VirtualTableContent(string contentKey)
     {
-        var rc = _btree!.OpenCursor(out var cursor, rootPage, wrFlag: false, keyInfo: null);
+        if (Schema.FindTableByKey(contentKey) is { RootPage: > 0 } content &&
+            BtreeForSchema(content.Schema) is { } btree)
+            return (btree, (uint)content.RootPage);
+        throw new SatsaviException($"Virtual table content '{contentKey}' is missing.", ResultCode.Corrupt);
+    }
+
+    private static void ReadVirtualTableContent(BTree btree, uint rootPage, string tableName, Action<long, byte[]> addRow)
+    {
+        var rc = btree.OpenCursor(out var cursor, rootPage, wrFlag: false, keyInfo: null);
         if (rc != ResultCode.OK || cursor == null)
             throw UnreadableVirtualTableContent(tableName, rc);
         try

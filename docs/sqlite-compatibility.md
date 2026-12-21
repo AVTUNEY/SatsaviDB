@@ -20,5 +20,5 @@ Populated from the module docs' "Known issues and risks" sections; triage into `
 |---|---|---|---|
 | G23 | Outer joins whose columns cannot be traced (ambiguous names); window specs that cannot be split (`SplitWindowSpecs`) | Rejected with an explicit error | PLAN W1d.7, W1d.8 |
 | G24 | Large-number and collated index order in format 4–6 files | Old (double/BINARY) order until the file is upgraded to format 7 | ADR-0023 |
-| G26 | AUTOINCREMENT, virtual tables, ANALYZE on attached/temp databases | Rejected or unsupported | ADR-0019, PLAN W5.55 |
 | G28 | WAL, in-memory and journal-off attached files | Atomic per file only (as SQLite) | ADR-0020 |
+| G29 | `SELECT` from a missing `schema.t`; `CREATE TABLE satsavi_sequence` after it exists; outer reference to a derived-table column named `rowid` | `no such table: t`; `table ... already exists`; `no such column: rowid` | PLAN W6.18 |

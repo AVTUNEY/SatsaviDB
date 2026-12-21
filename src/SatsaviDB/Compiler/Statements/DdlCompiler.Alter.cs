@@ -71,7 +71,7 @@ internal static partial class DdlCompiler
 
         foreach (var (type, name, newName, newTableName, sql) in plan.CatalogUpdates)
             CatalogWriter.UpdateRow(b, 0, type, name, newName, newTableName, sql, table.Schema);
-        if (alt.Action == AlterAction.Rename && table.Autoincrement && AutoincrementSequence.Find(schema) is { } sequence)
+        if (alt.Action == AlterAction.Rename && table.Autoincrement && AutoincrementSequence.Find(schema, table.Schema) is { } sequence)
             AutoincrementSequence.EmitDeleteOrRename(b, sequence, 3, CatalogWriter.NameOf(table), alt.NewTableName!);
         CatalogWriter.EmitSchemaCookieIncrement(b, table.Schema);
         b.AddOp0(Opcode.Halt);

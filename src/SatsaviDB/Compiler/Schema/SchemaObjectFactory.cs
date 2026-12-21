@@ -310,9 +310,21 @@ internal static class SchemaObjectFactory
         {
             table.Schema = cvt.Schema ?? "main";
             table.Sql = sql;
+            UseQualifiedContentTable(table);
         }
 
         return table;
+    }
+
+    private static void UseQualifiedContentTable(TableInfo table)
+    {
+        if (table.ContentTable == null)
+            return;
+        string contentKey = DatabaseSchema.QualifiedKey(table.Schema, table.ContentTable);
+        if (table.FtsIndex != null)
+            table.FtsIndex.ContentTable = contentKey;
+        if (table.RTreeIndex != null)
+            table.RTreeIndex.ContentTable = contentKey;
     }
 
     internal static string ContentTableSql(string contentTable, int contentColumnCount)

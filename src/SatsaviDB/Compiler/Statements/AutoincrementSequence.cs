@@ -14,8 +14,8 @@ internal static class AutoincrementSequence
     internal static bool IsSequenceTable(string name)
         => SqlIdentifier.Equals(name, TableName);
 
-    internal static TableInfo? Find(DatabaseSchema schema)
-        => schema.FindTableInSchema(TableName, "main");
+    internal static TableInfo? Find(DatabaseSchema schema, string schemaName)
+        => schema.FindTableInSchema(TableName, schemaName);
 
     internal static void ValidateDefinition(TableInfo table)
     {
@@ -32,15 +32,16 @@ internal static class AutoincrementSequence
         }
     }
 
-    internal static TableInfo? EmitCreateIfMissing(VdbeBuilder b, DatabaseSchema schema)
+    internal static TableInfo? EmitCreateIfMissing(VdbeBuilder b, DatabaseSchema schema, string schemaName)
     {
-        if (Find(schema) != null)
+        if (Find(schema, schemaName) != null)
             return null;
         var definition = (CreateTableStmt)new Parser(CreateSql).ParseOne();
+        definition.Schema = schemaName;
         var table = SchemaObjectFactory.CreateTable(definition, schema, CreateSql);
         int rootReg = b.AllocReg(1);
-        b.AddOp4Str(Opcode.CreateBtree, 1, rootReg, 0, TableName);
-        CatalogWriter.InsertRow(b, 0, "table", TableName, TableName, rootReg, CreateSql);
+        b.AddOp4Str(Opcode.CreateBtree, 1, rootReg, 0, SchemaRouting.TableTag(table));
+        CatalogWriter.InsertRow(b, 0, "table", TableName, TableName, rootReg, CreateSql, schemaName);
         return table;
     }
 
@@ -50,7 +51,7 @@ internal static class AutoincrementSequence
         int valueReg = b.AllocReg(2);
         int candidateReg = valueReg + 1;
         b.AllocCursor(cursor + 1);
-        b.AddOp3(Opcode.OpenWrite, cursor, sequence.RootPage, 0);
+        SchemaRouting.EmitOpenTable(b, Opcode.OpenWrite, cursor, sequence.RootPage, sequence);
         b.AddOp4Str(Opcode.String8, 0, nameReg, 0, tableName);
         b.AddOp2(Opcode.Integer, 0, seqReg);
         b.AddOp2(Opcode.Null, 0, rowidReg);

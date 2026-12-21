@@ -56,51 +56,35 @@ internal sealed partial class VdbeExecutor
             cur.ReadCacheBtree = sourceBtree;
             cur.IsTable = isTable;
 
-            if (ReferenceEquals(sourceBtree, _v.Btree) && _v.Db is SatsaviConnection vtOpenConn)
+            if (op.P4.Z is { } tableKey && _v.Db is SatsaviConnection vtOpenConn &&
+                vtOpenConn.Schema.FindTableByKey(tableKey) is { } vtTbl)
             {
-                var tblName = op.P4.Z;
-                if (tblName != null)
+                if (vtTbl.IsFts5)
                 {
-                    var vtTbl = vtOpenConn.Schema.FindTable(tblName);
-                    if (vtTbl?.IsFts5 == true)
-                    {
-                        vtOpenConn.EnsureVirtualTableCurrent(vtTbl);
-                        cur.FtsTable = vtTbl.FtsIndex;
-                        break;
-                    }
-
-                    if (vtTbl?.IsRTree == true)
-                    {
-                        vtOpenConn.EnsureVirtualTableCurrent(vtTbl);
-                        cur.RTreeTable = vtTbl.RTreeIndex;
-                        break;
-                    }
-
-                    if (vtTbl?.IsFts5Vocab == true)
-                    {
-                        var srcFts = vtOpenConn.FindFtsTable(vtTbl.Fts5VocabSource ?? "");
-                        if (srcFts?.FtsIndex != null)
-                        {
-                            cur.Fts5VocabRows = srcFts.FtsIndex.GetSortedVocab();
-                        }
-                        else
-                        {
-                            cur.Fts5VocabRows = new();
-                        }
-
-                        cur.Fts5VocabIdx = 0;
-                        break;
-                    }
-
-                    if (cur.PgnoRoot == 0 && vtTbl != null && vtTbl.RootPage > 0)
-                        cur.PgnoRoot = (uint)vtTbl.RootPage;
+                    vtOpenConn.EnsureVirtualTableCurrent(vtTbl);
+                    cur.FtsTable = vtTbl.FtsIndex;
+                    break;
                 }
-            }
 
-            if (cur.PgnoRoot == 0 && op.P4.Z != null && !ReferenceEquals(sourceBtree, _v.Btree) &&
-                _v.Db is SatsaviConnection attachedConnection &&
-                attachedConnection.Schema.FindTableByKey(op.P4.Z) is { RootPage: > 0 } attachedTable)
-                cur.PgnoRoot = (uint)attachedTable.RootPage;
+                if (vtTbl.IsRTree)
+                {
+                    vtOpenConn.EnsureVirtualTableCurrent(vtTbl);
+                    cur.RTreeTable = vtTbl.RTreeIndex;
+                    break;
+                }
+
+                if (vtTbl.IsFts5Vocab)
+                {
+                    string sourceKey = SatsaviDB.Compiler.DatabaseSchema.QualifiedKey(vtTbl.Schema, vtTbl.Fts5VocabSource ?? "");
+                    var srcFts = vtOpenConn.FindFtsTable(sourceKey);
+                    cur.Fts5VocabRows = srcFts?.FtsIndex != null ? srcFts.FtsIndex.GetSortedVocab() : new();
+                    cur.Fts5VocabIdx = 0;
+                    break;
+                }
+
+                if (cur.PgnoRoot == 0 && vtTbl.RootPage > 0)
+                    cur.PgnoRoot = (uint)vtTbl.RootPage;
+            }
 
             if (sourceBtree != null)
             {

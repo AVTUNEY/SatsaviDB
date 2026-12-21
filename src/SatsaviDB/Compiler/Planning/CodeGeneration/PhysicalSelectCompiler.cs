@@ -392,7 +392,7 @@ internal static partial class PhysicalSelectCompiler
                 {
                     int ftsQueryReg = ctx.AllocTemp();
                     ExprCompiler.Compile(ftsScanQuery, ftsQueryReg, ctx);
-                    b.AddOp4Str(Opcode.FtsScan, cursorMap[0].cursor, ftsQueryReg, 0, ftsTable.Name);
+                    b.AddOp4Str(Opcode.FtsScan, cursorMap[0].cursor, ftsQueryReg, 0, SchemaRouting.TableTag(ftsTable));
                 }
                 EmitPhysicalOuterAccessStart(outerAccess, cursorMap, ctx, b);
                 outerInValueAdvanceLabel = outerAccess.InValueAdvanceLabel;

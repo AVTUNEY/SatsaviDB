@@ -38,7 +38,7 @@ transactional. This ADR records how the remaining items were solved and how TEMP
   savepoints, reopen, second connection).
 - A write to a temp table still runs under the main writer gate and a (possibly empty) main write
   transaction; SQLite takes no main lock for it. Concurrency only, no semantic difference.
-- Not supported in temp or attached databases: virtual tables, AUTOINCREMENT, ANALYZE statistics,
-  integrity check (main only). `PRAGMA schema.x` for settings such as `journal_mode` applies to main.
+- Not supported in temp or attached databases: integrity check (main only). Virtual tables,
+  AUTOINCREMENT and ANALYZE statistics were added by PLAN W6.10. `PRAGMA schema.x` for settings such as `journal_mode` applies to main.
 - A subquery whose FROM item shadows an outer alias still resolves `alias.col` to the outer table
   (planner scoping, independent of schemas).

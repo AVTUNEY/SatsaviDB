@@ -380,9 +380,13 @@ internal sealed partial class Parser
         else
         {
             string firstName = ExpectName();
+            if (_tok.TryConsume(TokenType.Dot))
+            {
+                item.SchemaName = firstName;
+                firstName = ExpectName();
+            }
             if (_tok.TryConsume(TokenType.LParen))
             {
-
                 item.FuncName = firstName;
                 item.FuncArgs = new List<Expr>(4);
                 if (!_tok.Check(TokenType.RParen))
@@ -395,13 +399,7 @@ internal sealed partial class Parser
             }
             else
             {
-
                 item.TableName = firstName;
-                if (_tok.TryConsume(TokenType.Dot))
-                {
-                    item.SchemaName = item.TableName;
-                    item.TableName = ExpectName();
-                }
             }
         }
 

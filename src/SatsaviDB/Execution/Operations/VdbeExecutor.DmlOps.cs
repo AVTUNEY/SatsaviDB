@@ -407,8 +407,8 @@ internal sealed partial class VdbeExecutor
     {
         if (contentTable == null || _v.Btree == null || _v.Db is not SatsaviConnection connection)
             return true;
-        uint rootPage = connection.VirtualTableContentRoot(contentTable);
-        var rc = _v.Btree.OpenCursor(out BtCursor? cursor, rootPage, wrFlag: true, keyInfo: null);
+        (BTree btree, uint rootPage) = connection.VirtualTableContent(contentTable);
+        var rc = btree.OpenCursor(out BtCursor? cursor, rootPage, wrFlag: true, keyInfo: null);
         if (rc != ResultCode.OK || cursor == null)
             return FailVirtualTableContentWrite(rc);
         bool written = false;

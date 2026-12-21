@@ -194,6 +194,19 @@ internal class DatabaseSchema
         }
     }
 
+    internal bool MarkVirtualTablesStale(string schemaName)
+    {
+        bool marked = false;
+        foreach (var table in _tables.Values)
+        {
+            if (table.ContentTable == null || !SqlIdentifier.Equals(table.Schema, schemaName))
+                continue;
+            table.ContentCacheStale = true;
+            marked = true;
+        }
+        return marked;
+    }
+
     internal void MarkStorageRebased()
     {
         foreach (var table in _tables.Values)
@@ -301,10 +314,12 @@ internal class DatabaseSchema
             ? list
             : Array.Empty<IndexInfo>();
 
-    public void RefreshStatistics()
+    public void RefreshStatistics(string schemaName)
     {
         foreach (var idx in _indexes.Values)
         {
+            if (!SqlIdentifier.Equals(idx.Schema, schemaName))
+                continue;
             idx.AllowExactKeyCacheRebuild();
             RefreshIndexStatistics(idx);
         }

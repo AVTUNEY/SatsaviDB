@@ -22,7 +22,11 @@ public sealed partial class SatsaviConnection
             _loadingSchema = true;
             try
             {
-                ReadInOneSnapshot(database.Btree, keepSnapshot: false, () => LoadSchema(database.Name));
+                ReadInOneSnapshot(database.Btree, keepSnapshot: false, () =>
+                {
+                    LoadSchema(database.Name);
+                    LoadPersistedStatistics(database.Name);
+                });
             }
             finally
             {
@@ -144,6 +148,8 @@ public sealed partial class SatsaviConnection
 
     private void RebaseAttachedLogicalState(AttachedDatabase database)
     {
+        if (Schema.MarkVirtualTablesStale(database.Name))
+            InvalidateFtsCaches();
         foreach (IndexInfo index in Schema.IndexesInSchema(database.Name).ToArray())
         {
             if (index.RootPage > 0)

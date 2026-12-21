@@ -149,54 +149,6 @@ public sealed partial class SatsaviConnection : IDisposable
     private byte[]? _lastFtsMatchTableUtf8;
     private byte[]? _lastFtsQueryUtf8;
 
-    internal void RefreshTableStatistics()
-    {
-        if (_btree == null) return;
-
-        foreach (var table in Schema.Tables)
-        {
-            if (!DatabaseSchema.IsMainSchema(table.Schema) ||
-                table.RootPage <= 0 || table.IsView || table.IsFts5 || table.IsRTree ||
-                table.IsFts5Vocab ||
-                SqlIdentifier.Equals(table.Name, SchemaTableNames.Master) ||
-                SqlIdentifier.Equals(table.Name, SchemaTableNames.StatTable1))
-                continue;
-
-            var openRc = _btree.OpenCursor(
-                out var cur, (uint)table.RootPage, wrFlag: false, keyInfo: null);
-            if (openRc != ResultCode.OK || cur == null)
-                throw new SatsaviException(
-                    $"Cannot analyze table '{table.Name}'.", openRc);
-
-            long rowCount = 0;
-            try
-            {
-                var rc = cur.First(out int empty);
-                if (rc != ResultCode.OK)
-                    throw new SatsaviException(
-                        $"Cannot position table '{table.Name}' for ANALYZE.", rc);
-                while (empty == 0 && !cur.Eof())
-                {
-                    rowCount++;
-                    rc = cur.Next(0);
-                    if (rc != ResultCode.OK)
-                        throw new SatsaviException(
-                            $"Cannot scan table '{table.Name}' for ANALYZE.", rc);
-                }
-            }
-            finally
-            {
-                cur.Close();
-            }
-
-            var statistics = new TableStatistics(table.Name)
-            {
-                RowCount = rowCount
-            };
-            table.Statistics = statistics;
-        }
-    }
-
     private void RebuildSimpleIndexEntries(IndexInfo idx)
     {
         var entries = BuildSimpleIndexEntries(idx);

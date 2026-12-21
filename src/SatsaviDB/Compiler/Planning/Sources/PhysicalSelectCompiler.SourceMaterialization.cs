@@ -40,7 +40,7 @@ internal static partial class PhysicalSelectCompiler
             b.AllocCursor(cursor + 1);
             if (ti.IsFts5 || ti.IsRTree || ti.IsFts5Vocab)
             {
-                b.AddOp4Str(Opcode.OpenRead, cursor, 0, 0, ti.Name);
+                b.AddOp4Str(Opcode.OpenRead, cursor, 0, 0, SchemaRouting.TableTag(ti));
             }
             else if (rootPage >= 0)
             {

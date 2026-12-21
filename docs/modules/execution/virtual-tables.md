@@ -17,9 +17,9 @@
 
 `Count` (`ReadCount`) answers FTS5 cursors from `FtsMatchRows` or `FtsIndex.Docs`, fts5vocab cursors from `Fts5VocabRows` and unfiltered R-tree cursors from `RTreeTable.Entries`.
 
-`Insert` and `Delete` on an FTS5 or R-tree cursor (`DmlOps`) first write the content table (`WriteVirtualTableContent`), then the in-memory index. `NotFound`, `NotExists` and `NewRowid` answer R-tree cursors from `RTreeIndex` (`SeekRTreeRow`, `TryGetUnusedRowid`); `SeekGE`, `SeekGT` and `SeekRowid` do not support them, so the planner must not emit those.
+`Insert` and `Delete` on an FTS5 or R-tree cursor (`DmlOps`) first write the content table (`WriteVirtualTableContent`, into the B-tree of the content table's database), then the in-memory index. `NotFound`, `NotExists` and `NewRowid` answer R-tree cursors from `RTreeIndex` (`SeekRTreeRow`, `TryGetUnusedRowid`); `SeekGE`, `SeekGT` and `SeekRowid` do not support them, so the planner must not emit those.
 
-Cursors over FTS5, fts5vocab and R-tree tables are opened by `OpenRead` (`ExecuteBtreeCursorOpen`), which looks the table up by name in `connection.Schema` and sets `FtsTable`, `Fts5VocabRows` (`FtsIndex.GetSortedVocab()`) or `RTreeTable` instead of opening a B-tree cursor. `Rewind` / `Next` / `Column` then iterate `FtsMatchRows` or `FtsTable.Docs`, `Fts5VocabRows`, `RTreeMatchRowids` or `RTreeIndex.EnumerateRowids` (`Rewind` starts a new enumeration, so inner join loops rescan) (see `CursorScanOps`, `ColumnOps`).
+Cursors over FTS5, fts5vocab and R-tree tables are opened by `OpenRead` (`ExecuteBtreeCursorOpen`), which looks the table up by its key (`name` or `schema.name`, `DatabaseSchema.FindTableByKey`) in `connection.Schema` after joining that database's transaction (`ResolveCursorBtree`), and sets `FtsTable`, `Fts5VocabRows` (`FtsIndex.GetSortedVocab()`) or `RTreeTable` instead of opening a B-tree cursor. `Rewind` / `Next` / `Column` then iterate `FtsMatchRows` or `FtsTable.Docs`, `Fts5VocabRows`, `RTreeMatchRowids` or `RTreeIndex.EnumerateRowids` (`Rewind` starts a new enumeration, so inner join loops rescan) (see `CursorScanOps`, `ColumnOps`).
 
 ## JSON cursors
 `JsonTableCursorState` (stored in `VdbeCursor.PVCur`, `IDisposable`) is owned by the statement cursor. Its current `JsonElement` is valid only while the `JsonDocument` it owns stays open:

@@ -67,7 +67,7 @@ internal static partial class DmlCompiler
             throw new SatsaviException($"table {del.Table} may not be modified");
 
         if (table.IsFts5 || table.IsRTree)
-            b.AddOp4Str(Opcode.OpenWrite, cursor, 0, 0, del.Table);
+            b.AddOp4Str(Opcode.OpenWrite, cursor, 0, 0, SchemaRouting.TableTag(table));
         else
         {
             bool delIsAttached = table != null &&

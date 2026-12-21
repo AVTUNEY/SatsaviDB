@@ -11,14 +11,15 @@ ever used per table in an ordinary table, `sqlite_sequence(name, seq)`, created 
 
 ## Decision
 
-- `CREATE TABLE` with an `AUTOINCREMENT` column creates `satsavi_sequence(name,seq)` in the main database when it
+- `CREATE TABLE` with an `AUTOINCREMENT` column creates `satsavi_sequence(name,seq)` in the table's database
+  (main, temp or attached, as SQLite's `sqlite_sequence`; attached and temp since PLAN W6.10) when it
   does not exist yet, in the same program: a b-tree plus a normal `table` catalog row with SQL
   `CREATE TABLE satsavi_sequence(name,seq)` (`AutoincrementSequence.EmitCreateIfMissing`). It is an ordinary
   table: readable and writable by SQL, copied by VACUUM, listed in the catalog. No page, header or catalog format
   changes; files without it open as before and older builds read it as a user table.
 - AUTOINCREMENT is accepted only on a rowid table's single-column INTEGER PRIMARY KEY (SQLite's messages:
   "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY", "AUTOINCREMENT not allowed on WITHOUT ROWID
-  tables"; a bare `AUTOINCREMENT` is a syntax error). Attached databases reject it.
+  tables"; a bare `AUTOINCREMENT` is a syntax error).
 - INSERT into such a table reads the table's `seq` once at statement start, allocates each new rowid as
   `max(NewRowid, seq + 1)`, raises `seq` to every rowid it stores (explicit values included) and writes the row
   back before `Halt`, so the update commits or rolls back with the statement.
