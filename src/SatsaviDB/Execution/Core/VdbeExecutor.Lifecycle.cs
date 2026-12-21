@@ -27,6 +27,8 @@ internal sealed partial class VdbeExecutor
     internal void CleanupForReuse()
     {
         CompleteStatementScope();
+        ReleaseRetainedHashTables(keepComplete: false);
+        _frame.RetainsBuildStructures = false;
         ReleaseExecutionState();
         foreach (var statement in _frame.PreparedStatements.Values)
             statement.Dispose();
@@ -37,18 +39,32 @@ internal sealed partial class VdbeExecutor
         _frame.BeginExecution();
     }
 
-    internal void ResetExecution()
+    internal void ResetExecution() => ResetExecution(keepRetainedBuilds: false);
+
+    internal void ResetForNextEvaluation() => ResetExecution(keepRetainedBuilds: true);
+
+    internal void RetainBuildStructures() => _frame.RetainsBuildStructures = true;
+
+    private void ResetExecution(bool keepRetainedBuilds)
     {
         CompleteStatementScope();
+        ReleaseRetainedHashTables(keepComplete: keepRetainedBuilds);
         ReleaseExecutionState();
         foreach (var statement in _frame.PreparedStatements.Values)
-            statement.ResetNestedExecution();
+        {
+            if (keepRetainedBuilds)
+                statement.ResetNestedEvaluation();
+            else
+                statement.ResetNestedExecution();
+        }
         _frame.ResetProgram();
     }
 
     private void ReleaseExecutionState()
     {
         _insertedRowSetLastRowid = false;
+        if (_frame.PendingRetainedBuilds != 0)
+            ReleaseRetainedHashTables(keepComplete: true);
         if (_aggSlots != null || _aggSlotIndex != null)
             ClearAggState();
         if (_frame.HashTables.Count != 0)
@@ -101,6 +117,8 @@ internal sealed partial class VdbeExecutor
         try
         {
             StepResult result = ExecuteLoop();
+            if (_frame.PendingRetainedBuilds != 0 && result is StepResult.Row or StepResult.Done)
+                CompleteRetainedHashBuilds();
             if (result == StepResult.Done)
             {
                 CompleteStatementScope();

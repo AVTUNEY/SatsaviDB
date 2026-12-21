@@ -4,17 +4,113 @@ namespace SatsaviDB.Execution;
 
 internal sealed partial class VdbeExecutor
 {
-    private void ExecuteBuildHashTable(in VdbeOp op)
+    internal const ushort HashBuildReusable = 0x01;
+
+    private void ExecuteBuildHashTable(in VdbeOp op, Mem[] registers)
     {
+        bool reusable = (op.P5 & HashBuildReusable) != 0;
+        if (reusable)
+            registers[op.P3].SetInt64(0);
         if (op.P4.P is not HashJoinSpec specification ||
             _frame.HashTables.ContainsKey(specification.HashTableId))
         {
             return;
         }
 
+        Pager? sourcePager = reusable && _frame.RetainsBuildStructures
+            ? RetainableHashSource(specification.InnerCursor)
+            : null;
+        if (sourcePager != null && TryReuseHashTable(specification, sourcePager))
+        {
+            registers[op.P3].SetInt64(1);
+            return;
+        }
+
         var hashTable = HashTablePool.Rent(specification.EstimatedRows);
         hashTable.AttachMemoryBudget(ExecutionMemory);
         _frame.HashTables[specification.HashTableId] = hashTable;
+        if (sourcePager != null)
+            RetainHashTable(specification, hashTable, sourcePager);
+    }
+
+    private Pager? RetainableHashSource(int innerCursor)
+    {
+        var cursor = _v.Cursor(innerCursor);
+        if (cursor is not
+            {
+                ECurType: CursorType.BTree, IsTable: true, IsEphemeral: false, FtsTable: null, RTreeTable: null,
+                PVCur: null, CompoundRows: null, PBtCursor.Bt.Pager: { } pager,
+            })
+        {
+            return null;
+        }
+
+        return pager;
+    }
+
+    private bool TryReuseHashTable(HashJoinSpec specification, Pager sourcePager)
+    {
+        if (!_frame.RetainedHashTables.TryGetValue(specification.HashTableId, out var retained))
+            return false;
+        uint rootPage = _v.Cursor(specification.InnerCursor)!.PgnoRoot;
+        if (retained.Matches(sourcePager, rootPage))
+        {
+            _frame.HashTables[specification.HashTableId] = retained.Table;
+            return true;
+        }
+
+        _frame.RetainedHashTables.Remove(specification.HashTableId);
+        HashTablePool.Return(retained.Table);
+        return false;
+    }
+
+    private void RetainHashTable(HashJoinSpec specification, HashJoinTable hashTable, Pager sourcePager)
+    {
+        uint rootPage = _v.Cursor(specification.InnerCursor)!.PgnoRoot;
+        _frame.RetainedHashTables[specification.HashTableId] =
+            new RetainedHashTable(hashTable, sourcePager, rootPage, sourcePager.ContentVersion);
+        _frame.PendingRetainedBuilds++;
+    }
+
+    private bool IsRetainedHashTable(HashJoinTable hashTable)
+    {
+        foreach (var retained in _frame.RetainedHashTables.Values)
+        {
+            if (ReferenceEquals(retained.Table, hashTable))
+                return true;
+        }
+
+        return false;
+    }
+
+    private void CompleteRetainedHashBuilds()
+    {
+        foreach (var retained in _frame.RetainedHashTables.Values)
+            retained.Complete = true;
+        _frame.PendingRetainedBuilds = 0;
+    }
+
+    private void ReleaseRetainedHashTables(bool keepComplete)
+    {
+        if (_frame.RetainedHashTables.Count == 0)
+            return;
+        List<int>? released = null;
+        foreach (var (id, retained) in _frame.RetainedHashTables)
+        {
+            if (keepComplete && retained.Complete)
+                continue;
+            (released ??= new List<int>()).Add(id);
+            _frame.HashTables.Remove(id);
+            HashTablePool.Return(retained.Table);
+        }
+
+        if (released != null)
+        {
+            foreach (int id in released)
+                _frame.RetainedHashTables.Remove(id);
+        }
+
+        _frame.PendingRetainedBuilds = 0;
     }
 
     private void ExecuteProbeHashTable(in VdbeOp op, Mem[] registers)

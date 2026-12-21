@@ -77,6 +77,17 @@ internal sealed class SatsaviStatement : IDisposable
 
     internal void ResetNestedExecution() => _exec.ResetExecution();
 
+    internal void ResetForNextEvaluation()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        EndReadTransactionIfNeeded();
+        _exec.ResetForNextEvaluation();
+    }
+
+    internal void ResetNestedEvaluation() => _exec.ResetForNextEvaluation();
+
+    internal void RetainBuildStructures() => _exec.RetainBuildStructures();
+
     public void FinalizeStatement() => Dispose();
 
     public void Dispose()

@@ -13,6 +13,9 @@ internal sealed class ExecutionFrame
     internal readonly Mem[]?[] FunctionArgumentsBySize = new Mem[]?[16];
     internal Dictionary<int, Mem[]>? OversizedFunctionArguments;
     internal readonly Dictionary<int, HashJoinTable> HashTables = new();
+    internal readonly Dictionary<int, RetainedHashTable> RetainedHashTables = new();
+    internal int PendingRetainedBuilds;
+    internal bool RetainsBuildStructures;
     internal readonly Dictionary<string, Mem?> ScalarSubqueryCache = new();
     internal readonly Dictionary<string, SatsaviStatement> PreparedStatements = new();
     internal readonly Dictionary<string, TriggerCommandSet> TriggerCommands = new();

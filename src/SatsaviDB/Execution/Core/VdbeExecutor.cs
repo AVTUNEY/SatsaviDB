@@ -1917,7 +1917,7 @@ internal sealed partial class VdbeExecutor
                     break;
 
                 case Opcode.BuildHashTable:
-                    ExecuteBuildHashTable(in op);
+                    ExecuteBuildHashTable(in op, aMem);
                     break;
 
                 case Opcode.ProbeHashTable:
@@ -1965,11 +1965,12 @@ internal sealed partial class VdbeExecutor
     {
         if (_frame.PreparedStatements.TryGetValue(key, out var stmt))
         {
-            stmt.Reset();
+            stmt.ResetForNextEvaluation();
             BindOuterParameters(stmt);
             return stmt;
         }
         stmt = conn.GetOrPrepareSubquery(sql);
+        stmt.RetainBuildStructures();
         _frame.PreparedStatements[key] = stmt;
         BindOuterParameters(stmt);
         return stmt;
