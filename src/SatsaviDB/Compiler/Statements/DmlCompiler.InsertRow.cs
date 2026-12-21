@@ -53,7 +53,7 @@ internal static partial class DmlCompiler
 
             if (table.Autoincrement && _rowidAlias >= 0)
             {
-                _sequence = AutoincrementSequence.Find(schema);
+                _sequence = AutoincrementSequence.Find(schema, table.Schema);
                 _sequenceNameReg = Context.AllocTemp(2);
                 _sequenceRowidReg = Context.AllocTemp();
             }
