@@ -136,7 +136,9 @@ runs after `Wal.StageCommit` in FULL/EXTRA:
   `DatabaseEnvironment.FreezeWritersUnlessPromoted` (only after the window, so
   queued writers can stage and join the batch first): it queues for the writer
   role (FIFO) but stops waiting once the published head covers its frame
-  (`Wal.PublishedCovers`, polled every 1 ms). It closes the batch and runs
+  (`Wal.PublishedCovers`, polled every 1 ms and checked again when its turn
+  comes, so it never takes the role for a frame another batch already made
+  durable; `WriterAdmissionQueue.TryAcquireUnless`). It closes the batch and runs
   `SynchronizeAndPromoteBatch`: with the role, `Wal.SynchronizeAndPromoteLatest`
   (one fsync, promote newest staged state, verify it covers the leader's
   frame); without it, it promotes nothing itself and only re-queues if an
