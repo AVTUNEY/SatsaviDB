@@ -37,6 +37,11 @@ namespace `SatsaviDB.Storage`.
   `PRAGMA page_count` and `integrity_check` (no `Transaction` opcode, so
   `LockBtree` never corrected it) used the old size
   (`WalCrossConnectionRefreshTests`).
+- **Only `ShrinkImage` makes the database smaller** (`VACUUM`, ADR-0032).
+  `AdoptCommittedSize` takes the size of each new WAL snapshot, larger or
+  smaller, unless the running transaction already changed pages. A commit
+  without `ShrinkImage` writes at least the committed size
+  (`WritePagesThroughWal`), because a checkpoint truncates the file to it.
 - **Recovered pages are not pinned.** `ApplyJournalRecords` releases each page
   it loads; pinned pages would keep the cache over its limit for good.
 - **Page 1 carries the committed size.** Both commit paths stamp `_dbSize`

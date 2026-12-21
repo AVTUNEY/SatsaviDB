@@ -15,7 +15,7 @@ public sealed class DatabaseCopyTests : IDisposable
     [InlineData("wal", true)]
     [InlineData("delete", false)]
     [InlineData("delete", true)]
-    public void Copy_IsRefusedDuringAReadTransactionAndCompleteAfterIt(string journalMode, bool vacuumInto)
+    public void Copy_IsCompleteAndOnlyABackupWaitsForReadTransactions(string journalMode, bool vacuumInto)
     {
         string source = Path.Combine(_directory, "source.satsavi");
         string target = Path.Combine(_directory, "target.satsavi");
@@ -30,18 +30,19 @@ public sealed class DatabaseCopyTests : IDisposable
         if (journalMode == "wal")
             DbHelper.Exec(writer, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 500) INSERT INTO t(b) SELECT 'row ' || x FROM c");
 
-        void Copy()
+        if (vacuumInto)
         {
-            if (vacuumInto)
-                DbHelper.Exec(writer, $"VACUUM INTO '{target}'");
-            else
-                writer.BackupDatabase(target);
+            DbHelper.Exec(writer, $"VACUUM INTO '{target}'");
+            DbHelper.Exec(reader, "COMMIT");
         }
-
-        Assert.Equal((int)ResultCode.Busy, Assert.Throws<SatsaviException>(Copy).SatsaviErrorCode);
-        Assert.Empty(Directory.GetFiles(_directory, "*target*"));
-        DbHelper.Exec(reader, "COMMIT");
-        Copy();
+        else
+        {
+            Assert.Equal((int)ResultCode.Busy,
+                Assert.Throws<SatsaviException>(() => writer.BackupDatabase(target)).SatsaviErrorCode);
+            Assert.Empty(Directory.GetFiles(_directory, "*target*"));
+            DbHelper.Exec(reader, "COMMIT");
+            writer.BackupDatabase(target);
+        }
 
         string expected = DbHelper.Scalar(writer, "SELECT count(*) || ' ' || sum(length(b)) FROM t")!;
         using var copy = DbHelper.OpenFile(target);

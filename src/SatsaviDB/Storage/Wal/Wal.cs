@@ -836,6 +836,7 @@ internal sealed class Wal
                 }
                 foreach (var (pgno, frameNo) in _checkpointPages)
                 {
+                    if (pgno > checkpointDbSize) break;
                     long walOffset = FrameOffset(frameNo) + FrameHeaderSize;
                     var rc = _fd!.Read(buf, _pageSize, walOffset);
                     if (rc != ResultCode.OK) return rc;
@@ -869,7 +870,7 @@ internal sealed class Wal
                 if (mode == (int)SatsaviCheckpointMode.Full)
                     return ResultCode.OK;
 
-                var resetRc = ResetPublishedLog(out bool readerArrived);
+                var resetRc = ResetPublishedLog(dbFile, checkpointDbSize, out bool readerArrived);
                 if (resetRc != ResultCode.OK) return resetRc;
                 if (readerArrived)
                     return mode == (int)SatsaviCheckpointMode.Passive
@@ -901,19 +902,35 @@ internal sealed class Wal
     }
 
 
-    private ResultCode ResetPublishedLog(out bool readerArrived)
+    private ResultCode TruncateDatabase(IVirtualFile dbFile, uint pages)
+    {
+        if (pages == 0) return ResultCode.OK;
+        long size = (long)pages * _pageSize;
+        var rc = dbFile.FileSize(out long fileSize);
+        if (rc != ResultCode.OK || fileSize <= size) return rc;
+        rc = dbFile.Truncate(size);
+        if (rc == ResultCode.OK)
+            rc = dbFile.Sync(SyncFlags.Full);
+        if (rc == ResultCode.OK)
+            PagerCrashInjection.MaybeCrash(PagerCrashPoint.AfterWalCheckpointTruncate);
+        return rc;
+    }
+
+    private ResultCode ResetPublishedLog(IVirtualFile dbFile, uint committedPages, out bool readerArrived)
     {
         _sharedIndex!.BeginReset();
         try
         {
             readerArrived = TryGetOldestReaderFrame(out _);
             if (readerArrived) return ResultCode.OK;
+            var rc = TruncateDatabase(dbFile, committedPages);
+            if (rc != ResultCode.OK) return rc;
 
             _index.Clear();
             _frames.Clear();
             _nFrames = 0;
             _dbSize = 0;
-            var rc = WriteWalHeader();
+            rc = WriteWalHeader();
             if (rc != ResultCode.OK) return rc;
             _generation++;
             _snapshotSequence = _sharedIndex.Publish(_generation, _salt1, _salt2, 0, 0).Sequence;

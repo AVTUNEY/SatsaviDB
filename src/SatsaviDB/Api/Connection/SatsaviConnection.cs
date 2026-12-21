@@ -863,21 +863,6 @@ public sealed partial class SatsaviConnection : IDisposable
         }
     }
 
-    internal void VacuumInto(string schemaName, string destinationPath)
-    {
-        SatsaviConnection source = DatabaseSchema.IsMainSchema(schemaName)
-            ? this
-            : FindAttachedDatabase(schemaName)?.Storage ??
-              throw new SatsaviException($"unknown database {schemaName}", ResultCode.Error);
-        string fullPath = Path.GetFullPath(destinationPath);
-        if (File.Exists(fullPath) && new FileInfo(fullPath).Length > 0)
-            throw new SatsaviException("output file already exists", ResultCode.Error);
-        if (!Directory.Exists(Path.GetDirectoryName(fullPath)))
-            throw new SatsaviException($"unable to open database: {destinationPath}", ResultCode.CantOpen);
-        source.YieldWriterOwnership();
-        source.WriteBackup(fullPath, null, CancellationToken.None);
-    }
-
     private void WriteBackup(
         string fullPath, IProgress<SatsaviBackupProgress>? progress, CancellationToken cancellationToken)
     {
@@ -1171,15 +1156,6 @@ public sealed partial class SatsaviConnection : IDisposable
                 (int)ResultCode.Abort, ExtendedResultCode.AbortRollback,
                 _poisonCause, "connection-state", _openedDataSource,
                 _openedVfs?.GetLastError() ?? 0);
-    }
-
-    internal void PerformVacuum()
-    {
-        if (_btree == null) return;
-        var pager = _btree.Bt?.Pager;
-        if (pager == null || pager.IsMemdb) return;
-        pager.CommitPhaseOne(null, false);
-        pager.CommitPhaseTwo();
     }
 
     internal void AttachDatabase(string filename, string schemaName)

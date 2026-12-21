@@ -278,5 +278,5 @@ All "observed" items were reproduced with the built library.
   `analysis_limit`... `wal_hook` group are no-ops.
 - `ANALYZE` ignores its target (`MetadataCompiler.Compile(AnalyzeStmt)`
   passes only the schema name). `ATTACH` with a non-literal file name
-  attaches `""` (`SqlStatementCompiler.CompileAttach`). `VACUUM` ignores
-  its schema and keeps free pages; `VACUUM INTO` copies the pages of one database (`SatsaviConnection.VacuumInto`).
+  attaches `""` (`SqlStatementCompiler.CompileAttach`). `VACUUM`
+  (`MetadataCompiler.CompileVacuum`) repacks one database and does nothing for `temp` (ADR-0032).

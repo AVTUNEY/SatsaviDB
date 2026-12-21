@@ -105,8 +105,8 @@ internal static class SqlStatementCompiler
             case VacuumStmt { IntoFile: { } target } vacuum:
                 CompileVacuumInto(vacuum.Schema, target, b, schema);
                 break;
-            case VacuumStmt:
-                MetadataCompiler.CompileVacuum(b, schema);
+            case VacuumStmt plainVacuum:
+                MetadataCompiler.CompileVacuum(plainVacuum.Schema ?? "main", b, schema);
                 break;
             case AnalyzeStmt ana:
                 MetadataCompiler.Compile(ana, b, schema);
@@ -154,7 +154,7 @@ internal static class SqlStatementCompiler
     {
         if (schemaName != null && !schema.HasSchema(schemaName))
             throw new SatsaviException($"unknown database {schemaName}");
-        b.AddOp4Str(Opcode.Vacuum, 0, EmitFileName(target, b, schema), 0, schemaName ?? "main");
+        b.AddOp4Str(Opcode.Vacuum, VacuumOperation.CopyToFile, EmitFileName(target, b, schema), 0, schemaName ?? "main");
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
     }
