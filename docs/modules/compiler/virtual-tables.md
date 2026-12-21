@@ -30,7 +30,16 @@ helpers via `Match`, `ParseQueryTerms`, `Docs`).
   rtree_i32 (ADR-0030). `VdbeExecutor.WriteVirtualTableContent` writes the
   inserted record (or deletes the row) in that b-tree inside the same statement
   before the in-memory index changes. A missing content table fails with
-  `Corrupt` on read and write (`SatsaviConnection.VirtualTableContentRoot`).
+  `Corrupt` on read and write (`SatsaviConnection.VirtualTableContent`).
+- A virtual table and its content table live in the same database (main, temp
+  or attached). `FtsIndex.ContentTable` and `RTreeIndex.ContentTable` hold the
+  content table's key (`DatabaseSchema.QualifiedKey`: `name` in main,
+  `schema.name` elsewhere; `SchemaObjectFactory.UseQualifiedContentTable`);
+  `VirtualTableContent` resolves it to that database's B-tree and root page.
+  Cursor opens, `FtsScan` and the first argument of `fts_match` and the
+  auxiliary functions carry the table key (`SchemaRouting.TableTag`), which
+  `FindTableByKey`/`FindFtsTable` resolve; fts5vocab reads the FTS table of
+  its own database.
 - `TableInfo.ContentCacheStale` marks the cache out of date. It is set when a
   content write fails, on schema load, `RebaseLogicalStorageState` (another connection committed), every
   rollback (`RollbackIndexChanges`, savepoint rollback, `Halt` with an error)
@@ -102,6 +111,8 @@ parentheses when no table or CTE has it. An unknown name fails with `no such tab
 `CREATE VIRTUAL TABLE docs USING fts5(title, body)` ->
 `Parser.ParseCreateVirtualTable` (module name lower-cased, each argument
 rebuilt from token text) -> `MetadataCompiler.Compile(CreateVirtualTableStmt)`
+picks the database (`DdlCompiler.CreationSchema`: `temp.` and attached names
+as for tables),
 builds the `TableInfo` with `SchemaObjectFactory.CreateVirtualTable` and emits
 the catalog rows: `('table', docs, docs, 0, 'CREATE VIRTUAL TABLE ...')` and,
 for fts5 and rtree, a `CreateBtree` plus the content table's row. fts5vocab gets
@@ -117,9 +128,11 @@ for `FtsScan`). `FtsMatchTarget` decides what the left operand means: the table
 name or alias (also `d.d`) searches every column; a user column (`title`,
 `d.title`) searches that column by rewriting the query to
 `'{title} : (' || q || ')'`; `d = 'q'` on the table name is a MATCH as in FTS5.
-`FROM d('q')` is rewritten by `FtsMatchTarget.RewriteTableFunctionCalls` (called
-from `NameResolver.ResolveSimpleSelect`) to `FROM d` plus `d MATCH 'q'` in WHERE
-(in ON for a LEFT JOIN).
+`FROM d('q')` and `FROM aux.d('q')` are rewritten by
+`FtsMatchTarget.RewriteTableFunctionCalls` (called from
+`NameResolver.ResolveSimpleSelect`; unqualified names use the search order) to
+`FROM d` plus `d MATCH 'q'` in WHERE (in ON for a LEFT JOIN). Built-in table
+functions accept and ignore a schema prefix, as SQLite's eponymous tables.
 `FtsAuxiliaryFunctions.Bind` (called from `NameResolver.ResolveSimpleSelect`)
 rewrites `highlight`, `snippet`, `bm25` and the `rank` column of an FTS table to
 `FTS_HIGHLIGHT(d, query, ...)` and so on, where `query` is the MATCH of that table
@@ -140,7 +153,8 @@ Unverified: safe only because a connection runs one operation at a time.
 `tests/SatsaviDB.Tests/Sql/FtsIndexTests.cs` (unit tests on `FtsIndex`),
 `tests/SatsaviDB.Tests/Sql/VirtualTableTests.cs` (SQL surface), `Sql/FtsColumnFilterDifferentialTests.cs`,
 `Sql/RTreeDmlDifferentialTests.cs`, `Durability/RTreePersistenceTests.cs` (reopen, rollback, second
-connection), `Durability/RTreeCrashRecoveryTests.cs` (crash points and I/O faults, in the durability gate).
+connection), `Durability/RTreeCrashRecoveryTests.cs` (crash points and I/O faults, in the durability gate),
+`Sql/AttachedVirtualTableDifferentialTests.cs` (attached and temp databases).
 
 ## How to change it
 

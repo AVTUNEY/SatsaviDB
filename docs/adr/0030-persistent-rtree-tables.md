@@ -69,5 +69,5 @@ With rows in the file, wrong DML is permanent data loss, so these were aligned w
   connection's own commit also moves its snapshot, so write-then-query cycles pay this once per cycle; FTS5
   tables behave the same. In rollback mode own commits keep the cache.
 - Writes now cost a b-tree write and a commit. `rtree_range` is unchanged.
-- A file with an R-tree table cannot be attached (`virtual table ... in attached database ... is not
-  supported`), as for FTS5.
+- A file with an R-tree table could not be attached, as for FTS5. Since PLAN W6.10 both work in attached
+  and temp databases; the content table lives beside the virtual table.

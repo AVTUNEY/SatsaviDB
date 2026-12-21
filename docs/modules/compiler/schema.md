@@ -155,9 +155,9 @@ cross-connection refresh), `PersistentIndexStore` and the executor
 - Cross-connection change: `SatsaviConnection.SchemaCoordination` calls
   `ResetMainSchema` (drops main tables, their indexes and triggers), clears
   the plan cache, then `LoadSchema` and `LoadPersistedStatistics`.
-- ANALYZE / statistics: `SatsaviConnection.RefreshIndexStatistics` loads
-  every persistent index, then `DatabaseSchema.RefreshStatistics` recomputes
-  `IndexStatistics` from `Entries` and bumps `StatisticsVersion`.
+- ANALYZE / statistics: `SatsaviConnection.RefreshIndexStatistics(schema)` loads
+  every persistent index of that database, then `DatabaseSchema.RefreshStatistics(schema)` recomputes
+  its `IndexStatistics` from `Entries` and bumps `StatisticsVersion`.
 - Triggers: `VdbeExecutor.SubqueryOps` sets `TriggerTableInfo`,
   `TriggerNewRow`, `TriggerOldRow` while compiling and running a trigger
   body, then clears them; `ExprCompiler` reads them to inline `NEW.x` /
