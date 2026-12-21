@@ -141,7 +141,8 @@ internal sealed partial class VdbeExecutor
             {
                 if (!SatsaviDB.Functions.Json5Text.TryConvert(jsonValue.Z.AsSpan(0, jsonValue.N), out byte[] converted))
                     throw new SatsaviException("malformed JSON", ResultCode.Error);
-                opened = state.TryOpen(converted, converted.Length, basePath, isTree);
+                opened = state.TryOpen(converted, converted.Length,
+                    jsonValue.Z.AsSpan(0, jsonValue.N), basePath, isTree);
             }
         }
         else

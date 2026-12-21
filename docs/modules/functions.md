@@ -277,8 +277,10 @@ Per-connection (not static): the last parsed `JsonDocument`
 - `json_each`/`json_tree`: a scalar root (or a path to a scalar) gives one row (key NULL, fullkey and path the
   root path); `json_tree` always starts with the root row, whose key/path follow SQLite's
   `jsonEachPathLength` (the last path step only when the root is the first child of its parent, otherwise
-  everything after `$`). `id` numbers rows in visit order (SQLite uses JSONB byte offsets) and container
-  values keep the input's whitespace.
+  everything after `$`). `id` and `parent` are byte offsets in SQLite's JSONB form of the input
+  (`JsonbLayout`; an object member's id is the offset of its key). `fullkey`/`path` quote a key unless it is an
+  ASCII letter followed by letters and digits, keeping the key's escapes. Path keys are compared after decoding
+  escapes (`JsonPathKey`), and the first of duplicate keys wins.
 - Window SUM/TOTAL/AVG use `SumAccumulator` like the plain aggregates
   (planning/windows.md); the streaming window fast paths still add naively.
 - `round` clamps digits to 0..30 (as SQLite does).

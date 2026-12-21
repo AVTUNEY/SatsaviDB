@@ -314,10 +314,10 @@ internal static class JsonFunctions
                 string key;
                 if (i < path.Length && path[i] == '"')
                 {
-                    int close = path.IndexOf('"', i + 1);
+                    int close = JsonPathKey.FindClosingQuote(path, i);
                     if (close < 0)
                         return null;
-                    key = path[(i + 1)..close];
+                    key = JsonPathKey.Decode(path[(i + 1)..close]);
                     i = close + 1;
                 }
                 else
@@ -326,7 +326,7 @@ internal static class JsonFunctions
                     while (i < path.Length && path[i] != '.' && path[i] != '[') i++;
                     if (i == start)
                         return null;
-                    key = path[start..i];
+                    key = JsonPathKey.Decode(path[start..i]);
                 }
                 parts.Add((false, key, 0));
             }

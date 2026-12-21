@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace SatsaviDB.Execution;
@@ -8,7 +11,8 @@ internal sealed class JsonTableCursorState : IDisposable
     {
         internal bool IsArray;
         internal int NextArrayIndex;
-        internal int ParentId;
+        internal bool HasParent;
+        internal JsonElement Container;
         internal string Path;
         internal JsonElement.ArrayEnumerator Array;
         internal JsonElement.ObjectEnumerator Object;
@@ -41,6 +45,13 @@ internal sealed class JsonTableCursorState : IDisposable
     private string? _streamPathCache;
     private string? _streamPropertyNameCache;
     private bool _rootPending;
+    private byte[]? _parsedText;
+    private int _parsedLength;
+    private byte[]? _rentedText;
+    private byte[]? _layoutText;
+    private int _layoutLength;
+    private JsonElement _currentParent;
+    private readonly JsonbLayout _layout = new();
     private int _rootKeyStart;
 
     internal bool HasCurrent { get; private set; }
@@ -48,8 +59,9 @@ internal sealed class JsonTableCursorState : IDisposable
     internal bool CurrentIsArrayIndex { get; private set; }
     internal int CurrentArrayIndex { get; private set; }
     internal JsonElement CurrentValue { get; private set; }
-    internal int CurrentId { get; private set; }
-    internal int CurrentParentId { get; private set; }
+    internal bool CurrentHasParent { get; private set; }
+    internal long CurrentId => _streamingArray ? LayoutId(_streamRawOffset) : IdOf(CurrentValue);
+    internal long CurrentParentId => IdOf(_currentParent);
     internal string CurrentPath { get; private set; } = "$";
     internal JsonValueKind CurrentValueKind =>
         _streamingArray ? _streamKind : CurrentValue.ValueKind;
@@ -61,7 +73,7 @@ internal sealed class JsonTableCursorState : IDisposable
             ? _basePath
             : CurrentIsArrayIndex
             ? $"{CurrentPath}[{CurrentArrayIndex}]"
-            : $"{CurrentPath}.{CurrentName}";
+            : $"{CurrentPath}.{PathKey()}";
 
     internal string GetCurrentStringValue()
     {
@@ -101,44 +113,36 @@ internal sealed class JsonTableCursorState : IDisposable
             : _streamJson.AsSpan(_streamRawOffset, _streamRawLength);
 
     internal bool TryOpen(byte[] utf8Json, int length, string basePath, bool isTree)
+        => TryOpen(utf8Json, length, ReadOnlySpan<byte>.Empty, basePath, isTree);
+
+    internal bool TryOpen(byte[] utf8Json, int length, ReadOnlySpan<byte> originalText,
+        string basePath, bool isTree)
     {
         CloseDocument();
+        KeepLayoutText(originalText);
         if (!isTree && TryInitializeStreamingArray(utf8Json, length, basePath))
             return true;
-        return TryOpen(utf8Json.AsSpan(0, length), basePath, isTree);
+        ReadOnlySpan<byte> text = utf8Json.AsSpan(0, length);
+        byte[] owned = RentParsedText(length);
+        text.CopyTo(owned);
+        return ParseOwnedText(length, basePath, isTree);
     }
 
     internal bool TryOpen(string json, string basePath, bool isTree)
     {
         CloseDocument();
-        try
-        {
-            return Initialize(JsonDocument.Parse(json), basePath, isTree);
-        }
-        catch (JsonException)
-        {
-            CloseDocument();
-            return false;
-        }
-        catch (ArgumentException)
-        {
-            CloseDocument();
-            return false;
-        }
+        int length = System.Text.Encoding.UTF8.GetByteCount(json);
+        byte[] owned = RentParsedText(length);
+        System.Text.Encoding.UTF8.GetBytes(json, 0, json.Length, owned, 0);
+        return ParseOwnedText(length, basePath, isTree);
     }
 
-    internal bool TryOpen(ReadOnlySpan<byte> utf8Json, string basePath, bool isTree)
+    private bool ParseOwnedText(int length, string basePath, bool isTree)
     {
-        CloseDocument();
         try
         {
-            var reader = new Utf8JsonReader(utf8Json, isFinalBlock: true, state: default);
-            JsonDocument document = JsonDocument.ParseValue(ref reader);
-            if (reader.Read())
-            {
-                document.Dispose();
-                return false;
-            }
+            JsonDocument document = JsonDocument.Parse(
+                new ReadOnlyMemory<byte>(_rentedText, 0, length));
             return Initialize(document, basePath, isTree);
         }
         catch (JsonException)
@@ -211,14 +215,14 @@ internal sealed class JsonTableCursorState : IDisposable
             }
 
             CurrentValue = value;
-            CurrentId = ++_nextId;
-            CurrentParentId = frame.ParentId;
+            CurrentHasParent = frame.HasParent;
+            _currentParent = frame.Container;
             CurrentPath = frame.Path;
             _currentFullKey = null;
             HasCurrent = true;
 
             if (_isTree && value.ValueKind is JsonValueKind.Array or JsonValueKind.Object)
-                Push(value, CurrentId, CurrentFullKey);
+                Push(value, true, CurrentFullKey);
             return true;
         }
 
@@ -240,7 +244,6 @@ internal sealed class JsonTableCursorState : IDisposable
             int savedRawOffset = _streamRawOffset;
             int savedRawLength = _streamRawLength;
             int savedArrayIndex = CurrentArrayIndex;
-            int savedId = CurrentId;
             _streamOffset = _streamStart;
             long count = 0;
             while (MoveNextStreamingArray()) count++;
@@ -255,7 +258,6 @@ internal sealed class JsonTableCursorState : IDisposable
             _streamRawOffset = savedRawOffset;
             _streamRawLength = savedRawLength;
             CurrentArrayIndex = savedArrayIndex;
-            CurrentId = savedId;
             return count;
         }
         if (_document == null)
@@ -285,6 +287,93 @@ internal sealed class JsonTableCursorState : IDisposable
         _streamString = null;
         _streamRawOffset = 0;
         _streamRawLength = 0;
+        _currentParent = default;
+        _parsedText = null;
+        _parsedLength = 0;
+        _layout.Reset();
+        ReturnRented(ref _rentedText);
+        ReturnRented(ref _layoutText);
+        _layoutLength = 0;
+    }
+
+    private byte[] RentParsedText(int length)
+    {
+        _rentedText = ArrayPool<byte>.Shared.Rent(Math.Max(1, length));
+        _parsedText = _rentedText;
+        _parsedLength = length;
+        return _rentedText;
+    }
+
+    private void KeepLayoutText(ReadOnlySpan<byte> originalText)
+    {
+        if (originalText.IsEmpty)
+            return;
+        _layoutText = ArrayPool<byte>.Shared.Rent(originalText.Length);
+        originalText.CopyTo(_layoutText);
+        _layoutLength = originalText.Length;
+    }
+
+    private static void ReturnRented(ref byte[]? buffer)
+    {
+        if (buffer != null)
+            ArrayPool<byte>.Shared.Return(buffer);
+        buffer = null;
+    }
+
+    private long IdOf(JsonElement element) => LayoutId(SourceStart(element));
+
+    private int SourceStart(JsonElement element)
+    {
+        ReadOnlySpan<byte> raw = JsonMarshal.GetRawUtf8Value(element);
+        return (int)Unsafe.ByteOffset(
+            ref MemoryMarshal.GetArrayDataReference(_parsedText!),
+            ref MemoryMarshal.GetReference(raw));
+    }
+
+    private long LayoutId(int start)
+    {
+        EnsureLayout();
+        return _layout.IdAt(start);
+    }
+
+    private void EnsureLayout()
+    {
+        if (_layout.IsBuilt)
+            return;
+        ReadOnlySpan<byte> parsed = _parsedText.AsSpan(0, _parsedLength);
+        _layout.Build(parsed, _layoutText == null
+            ? parsed
+            : _layoutText.AsSpan(0, _layoutLength));
+    }
+
+    private string PathKey()
+    {
+        ReadOnlySpan<byte> raw = RawCurrentName();
+        string text = System.Text.Encoding.UTF8.GetString(raw);
+        return IsPlainPathKey(raw) ? text : "\"" + text + "\"";
+    }
+
+    private ReadOnlySpan<byte> RawCurrentName()
+    {
+        if (_layoutText != null)
+        {
+            EnsureLayout();
+            if (_layout.TryGetLabel(SourceStart(CurrentValue), out int start, out int length))
+                return _layoutText.AsSpan(start, length);
+        }
+        return JsonMarshal.GetRawUtf8PropertyName(_currentProperty);
+    }
+
+    private static bool IsPlainPathKey(ReadOnlySpan<byte> key)
+    {
+        if (key.IsEmpty || !char.IsAsciiLetter((char)key[0]))
+            return false;
+        foreach (byte value in key)
+        {
+            if (!char.IsAsciiLetterOrDigit((char)value))
+                return false;
+        }
+        return true;
     }
 
     public void Dispose()
@@ -344,6 +433,8 @@ internal sealed class JsonTableCursorState : IDisposable
 
                 _streamJson = utf8Json;
                 _streamLength = length;
+                _parsedText = utf8Json;
+                _parsedLength = length;
                 _streamStart = checked((int)reader.BytesConsumed);
                 _streamOffset = _streamStart;
                 _streamingArray = true;
@@ -445,9 +536,8 @@ internal sealed class JsonTableCursorState : IDisposable
         _streamRawLength = checked(_streamOffset + consumed - tokenStart);
         _streamOffset += consumed;
         CurrentIsArrayIndex = true;
-        CurrentArrayIndex = _nextId;
-        CurrentId = ++_nextId;
-        CurrentParentId = -1;
+        CurrentArrayIndex = _nextId++;
+        CurrentHasParent = false;
         CurrentPath = _basePath;
         _currentFullKey = null;
         HasCurrent = true;
@@ -463,15 +553,14 @@ internal sealed class JsonTableCursorState : IDisposable
         bool container = _root.ValueKind is JsonValueKind.Array or JsonValueKind.Object;
         _rootPending = _isTree || !container;
         if (!_rootPending)
-            Push(_root, -1, _basePath);
+            Push(_root, false, _basePath);
     }
 
     private bool MoveToRoot()
     {
         _rootPending = false;
         CurrentValue = _root;
-        CurrentId = 0;
-        CurrentParentId = -1;
+        CurrentHasParent = false;
         CurrentIsRoot = true;
         _currentProperty = default;
         _currentName = null;
@@ -481,7 +570,7 @@ internal sealed class JsonTableCursorState : IDisposable
         CurrentPath = _isTree ? ParentPath(_basePath) : _basePath;
         HasCurrent = true;
         if (_isTree && _root.ValueKind is JsonValueKind.Array or JsonValueKind.Object)
-            Push(_root, 0, _basePath);
+            Push(_root, true, _basePath);
         return true;
     }
 
@@ -540,7 +629,9 @@ internal sealed class JsonTableCursorState : IDisposable
         for (int i = 1; i < path.Length; i++)
         {
             char c = path[i];
-            if (c == '"')
+            if (quoted && c == '\\')
+                i++;
+            else if (c == '"')
                 quoted = !quoted;
             else if (!quoted && c is '.' or '[')
                 last = i;
@@ -550,18 +641,20 @@ internal sealed class JsonTableCursorState : IDisposable
     }
 
     private static string UnquotePathKey(string key)
-        => key.Length >= 2 && key[0] == '"' && key[^1] == '"' ? key[1..^1] : key;
+        => SatsaviDB.Functions.JsonPathKey.Decode(
+            key.Length >= 2 && key[0] == '"' && key[^1] == '"' ? key[1..^1] : key);
 
     private string ParentPath(string path) => path[.._rootKeyStart];
 
 
-    private void Push(JsonElement container, int parentId, string path)
+    private void Push(JsonElement container, bool hasParent, string path)
     {
         if (_depth == _frames.Length)
             Array.Resize(ref _frames, checked(_frames.Length * 2));
 
         ref Frame frame = ref _frames[_depth++];
-        frame.ParentId = parentId;
+        frame.HasParent = hasParent;
+        frame.Container = container;
         frame.Path = path;
         frame.NextArrayIndex = 0;
         frame.IsArray = container.ValueKind == JsonValueKind.Array;
@@ -601,6 +694,21 @@ internal sealed class JsonTableCursorState : IDisposable
         return count;
     }
 
+    private static bool TryGetFirstProperty(JsonElement container, string name,
+        out JsonElement value)
+    {
+        foreach (JsonProperty property in container.EnumerateObject())
+        {
+            if (property.NameEquals(name))
+            {
+                value = property.Value;
+                return true;
+            }
+        }
+        value = default;
+        return false;
+    }
+
     private static JsonElement? NavigateJsonPath(JsonElement root, string path)
     {
         if (string.IsNullOrEmpty(path) || path == "$")
@@ -613,9 +721,10 @@ internal sealed class JsonTableCursorState : IDisposable
             if (path[i] == '.' && i + 1 < path.Length && path[i + 1] == '"')
             {
                 int start = i + 2;
-                int close = path.IndexOf('"', start);
+                int close = SatsaviDB.Functions.JsonPathKey.FindClosingQuote(path, i + 1);
                 if (close < 0 || current.ValueKind != JsonValueKind.Object ||
-                    !current.TryGetProperty(path.AsSpan(start, close - start), out current))
+                    !TryGetFirstProperty(current,
+                        SatsaviDB.Functions.JsonPathKey.Decode(path[start..close]), out current))
                     return null;
                 i = close + 1;
             }
@@ -624,7 +733,8 @@ internal sealed class JsonTableCursorState : IDisposable
                 int start = ++i;
                 while (i < path.Length && path[i] != '.' && path[i] != '[') i++;
                 if (current.ValueKind != JsonValueKind.Object ||
-                    !current.TryGetProperty(path.AsSpan(start, i - start), out current))
+                    !TryGetFirstProperty(current,
+                        SatsaviDB.Functions.JsonPathKey.Decode(path[start..i]), out current))
                     return null;
             }
             else if (path[i] == '[')

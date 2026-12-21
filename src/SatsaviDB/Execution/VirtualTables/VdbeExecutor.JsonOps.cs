@@ -43,7 +43,7 @@ internal sealed partial class VdbeExecutor
                 destination.SetInt64(state.CurrentId);
                 break;
             case 5:
-                if (state.CurrentParentId < 0) destination.SetNull();
+                if (!state.CurrentHasParent) destination.SetNull();
                 else destination.SetInt64(state.CurrentParentId);
                 break;
             case 6:

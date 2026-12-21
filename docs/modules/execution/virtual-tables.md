@@ -25,6 +25,7 @@ Cursors over FTS5, fts5vocab and R-tree tables are opened by `OpenRead` (`Execut
 `JsonTableCursorState` (stored in `VdbeCursor.PVCur`, `IDisposable`) is owned by the statement cursor. Its current `JsonElement` is valid only while the `JsonDocument` it owns stays open:
 - `TryOpen(byte[], length, basePath, isTree)` first tries a streaming fast path (`TryInitializeStreamingArray`) for non-tree calls with a simple `$.name` path pointing at an array; otherwise it parses a `JsonDocument` (`Initialize`, `NavigateJsonPath`).
 - Iteration: `Rewind`, `MoveNext` (depth-first stack of `Frame`s for `json_tree`), `CountRows`.
+- The parsed text is a copy rented from `ArrayPool<byte>.Shared` (`RentParsedText`; returned by `CloseDocument`), so `JsonMarshal.GetRawUtf8Value` gives each value's offset in it. Reading `id` or `parent` builds `JsonbLayout` once per open: it scans the text (or, for JSON5 input, the original text, `KeepLayoutText`) and maps each value's start offset to its JSONB offset. Queries that never read these columns do not build it.
 - Columns (`VdbeExecutor.ReadJsonTableColumn`, `JsonOps.cs`): 0 key (array index or name), 1 value, 2 type (`JsonTypeName`), 3 atom, 4 id, 5 parent (NULL for 0), 6 fullkey, 7 path; anything else NULL. Returns NULL for all columns when `HasCurrent` is false.
 - `CloseDocument` disposes the `JsonDocument` and clears stream state; called from `VdbeCursor.ReleaseEphemeralRows`. `Dispose` also clears a small per-cursor string cache.
 
