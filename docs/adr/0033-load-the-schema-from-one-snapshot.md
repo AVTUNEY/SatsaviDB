@@ -1,6 +1,6 @@
 # ADR-0033. Load the schema from one snapshot
 
-Status: proposed (bug fix, no format or public API change)
+Status: accepted (bug fix, no format or public API change)
 Date: 2026-12-13
 
 ## Context
