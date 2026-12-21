@@ -1597,6 +1597,7 @@ internal sealed partial class Pager : IDisposable
             pageData.CopyTo(pg.Data);
             pg.Flags |= PageFlags.Loaded;
             _pcache.MakeClean(pg);
+            _pcache.Release(pg);
 
             if (_fd != null)
             {

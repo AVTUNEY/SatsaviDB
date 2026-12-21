@@ -92,6 +92,7 @@ internal sealed partial class BTree
 
         cur.PPage = child;
         cur.Ix = 0;
+        cur.HasCachedCellInfo = false;
         cur.EState = child!.NCell > 0 ? CursorState.Valid : CursorState.Invalid;
         return ResultCode.OK;
     }
@@ -103,6 +104,7 @@ internal sealed partial class BTree
         cur.IPage--;
         cur.PPage = cur.ApPage[cur.IPage];
         cur.Ix = cur.AiIdx[cur.IPage];
+        cur.HasCachedCellInfo = false;
         cur.EState = CursorState.Valid;
         return ResultCode.OK;
     }

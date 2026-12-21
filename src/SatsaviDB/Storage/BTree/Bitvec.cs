@@ -77,42 +77,21 @@ internal sealed class Bitvec
 
         if (_aHash[h] == i) return ResultCode.OK;
 
+        _aHash[h] = i;
         _nSet++;
         if (_nSet >= MXHASH)
-        {
-
-            _iDivisor = (uint)((_iSize + NPTR - 1) / NPTR);
-            Array.Clear(_aHash, 0, NINT);
-            _nSet = 0;
-        }
-        else
-        {
-            _aHash[h] = i;
-        }
+            SplitIntoSubranges();
         return ResultCode.OK;
     }
 
-    public void Clear(uint i, Bitvec? scratch)
+    private void SplitIntoSubranges()
     {
-        if (i == 0 || i > _iSize) return;
-
-        if (_iDivisor > 0)
-        {
-            uint sub = (i - 1) / _iDivisor;
-            if (sub < NPTR) _apSub[sub]?.Clear((i - 1) % _iDivisor + 1, scratch);
-            return;
-        }
-
-        if (_iSize <= NBIT)
-        {
-            uint bit = i - 1;
-            _aBitmap[bit / 8] &= (byte)~(1 << (int)(bit % 8));
-            return;
-        }
-
-        if (!Test(i)) return;
-        Array.Clear(_aHash, 0, NINT);
+        var recorded = (uint[])_aHash.Clone();
+        Array.Clear(_aHash);
         _nSet = 0;
+        _iDivisor = (_iSize + NPTR - 1) / NPTR;
+        foreach (uint bit in recorded)
+            Set(bit);
     }
 
     public uint Size => _iSize;

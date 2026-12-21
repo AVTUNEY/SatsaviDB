@@ -204,9 +204,8 @@ under that same lock.
 `SatsaviConnection.SynchronizeWithRollbackSnapshot` compares
 `ExternalChangeCount` with `_observedExternalChangeCount`; on a change it
 reloads the schema when the cookie moved, otherwise rebases logical state.
-Schema reload runs bypassed commands that end the read transaction, so the loop
-re-acquires the snapshot and checks again (at most 100 rounds, then `Busy`);
-the statement compiles against a schema read under the lock it executes in.
+The reload runs in one read transaction (`ReadInOneSnapshot`) whose lock the
+statement keeps, so it compiles against a schema read under the lock it executes in.
 The same check runs at the writer gate (`ReloadSchemaForWriter`) and right
 after `BEGIN` (`SynchronizeExplicitTransactionSnapshot`, also for WAL, where a
 deferred `BEGIN` previously kept a stale schema). A SHARED lock left behind by
