@@ -144,6 +144,8 @@ public sealed partial class SatsaviConnection
 
     private void RebaseAttachedLogicalState(AttachedDatabase database)
     {
+        if (Schema.MarkVirtualTablesStale(database.Name))
+            InvalidateFtsCaches();
         foreach (IndexInfo index in Schema.IndexesInSchema(database.Name).ToArray())
         {
             if (index.RootPage > 0)

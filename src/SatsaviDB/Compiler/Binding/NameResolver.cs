@@ -187,7 +187,9 @@ internal sealed partial class NameResolver
         if (item.TableName == null)
         {
             if (item.FuncName != null && !TableFunctions.IsKnown(item.FuncName))
-                Fail($"no such table: {item.FuncName}");
+                Fail(item.SchemaName == null
+                    ? $"no such table: {item.FuncName}"
+                    : $"no such table: {item.SchemaName}.{item.FuncName}");
             return Source.Open(item.Alias ?? item.FuncName);
         }
 

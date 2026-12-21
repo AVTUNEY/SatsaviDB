@@ -30,7 +30,7 @@ internal static partial class ExprCompiler
 
         var b = ctx.Builder;
         int argsBase = ctx.AllocTemp(3);
-        b.AddOp4Str(Opcode.String8, 0, argsBase, 0, table.Name);
+        b.AddOp4Str(Opcode.String8, 0, argsBase, 0, SchemaRouting.TableTag(table));
         b.AddOp2(Opcode.Rowid, cursor, argsBase + 1);
         Compile(FtsMatchTarget.Query(expr, column), argsBase + 2, ctx);
         b.AddOp4Str(Opcode.Function, 3, argsBase, targetReg, "fts_match");
@@ -59,7 +59,7 @@ internal static partial class ExprCompiler
 
         var b = ctx.Builder;
         int argsBase = ctx.AllocTemp(args.Count + 1);
-        b.AddOp4Str(Opcode.String8, 0, argsBase, 0, table.Name);
+        b.AddOp4Str(Opcode.String8, 0, argsBase, 0, SchemaRouting.TableTag(table));
         b.AddOp2(Opcode.Rowid, cursor, argsBase + 1);
         for (int i = 1; i < args.Count; i++)
             Compile(args[i], argsBase + 1 + i, ctx);

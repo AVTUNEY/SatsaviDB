@@ -15,11 +15,8 @@ internal static class MetadataCompiler
 
     internal static void Compile(CreateVirtualTableStmt cvt, VdbeBuilder b, DatabaseSchema schema)
     {
-        if (DdlCompiler.IsTempSchema(cvt.Schema))
-            throw new SatsaviException("temporary virtual tables are not supported", ResultCode.Error);
-        if (!DatabaseSchema.IsMainSchema(cvt.Schema))
-            throw new SatsaviException("virtual tables in attached databases are not supported", ResultCode.Error);
-        if (schema.FindTable(cvt.Name, cvt.Schema ?? "main") != null)
+        string targetSchema = DdlCompiler.CreationSchema(false, cvt.Schema, "table", schema);
+        if (schema.FindTable(cvt.Name, targetSchema) != null)
         {
             if (!cvt.IfNotExists)
                 throw new SatsaviException($"table {cvt.Name} already exists", ResultCode.Error);
@@ -28,25 +25,27 @@ internal static class MetadataCompiler
             return;
         }
 
-        if (schema.FindIndex(cvt.Name, "main") != null)
+        if (schema.FindIndex(cvt.Name, targetSchema) != null)
             throw new SatsaviException($"there is already an index named {cvt.Name}", ResultCode.Error);
 
         if (cvt.ModuleName == "fts5")
             FtsOptions.Parse(cvt.Name, cvt.ModuleArgs, strict: true);
         string sql = SchemaSqlRewriter.CatalogStatementText(cvt.OriginalSql ?? $"CREATE VIRTUAL TABLE {SchemaSqlRewriter.QuoteIdentifier(cvt.Name)} USING {cvt.ModuleName}({string.Join(", ", cvt.ModuleArgs)})");
+        cvt.Schema = targetSchema;
         var table = SchemaObjectFactory.CreateVirtualTable(cvt, sql)
             ?? throw new SatsaviException($"no such module: {cvt.ModuleName}", ResultCode.Error);
 
         TableInfo? content = null;
         if (table.ContentTable != null)
         {
-            if (schema.FindTable(table.ContentTable) != null || schema.FindIndex(table.ContentTable, "main") != null)
+            if (schema.FindTable(table.ContentTable, targetSchema) != null ||
+                schema.FindIndex(table.ContentTable, targetSchema) != null)
             {
                 string shownName = table.IsRTree ? $"\"{table.ContentTable}\"" : table.ContentTable;
                 throw new SatsaviException($"table {shownName} already exists", ResultCode.Error);
             }
             string contentSql = SchemaObjectFactory.ContentTableSql(table.ContentTable, table.Columns.Count - 1);
-            content = new TableInfo { Name = table.ContentTable, Sql = contentSql, PkColumnIndex = 0 };
+            content = new TableInfo { Name = table.ContentTable, Schema = targetSchema, Sql = contentSql, PkColumnIndex = 0 };
             content.Columns.Add(new ColumnInfo { Name = "id", TypeName = "INTEGER", PrimaryKey = true, IsRowidAlias = true, Index = 0 });
             for (int i = 1; i < table.Columns.Count; i++)
                 content.Columns.Add(new ColumnInfo { Name = "c" + (i - 1), Index = i });
@@ -55,15 +54,15 @@ internal static class MetadataCompiler
         int initAddr = b.AddOp1(Opcode.Init, 0);
         b.JumpHere(initAddr);
         b.AddOp3(Opcode.Transaction, 0, 1, 0);
-        CatalogWriter.InsertRow(b, 0, "table", cvt.Name, cvt.Name, 0, sql);
+        CatalogWriter.InsertRow(b, 0, "table", cvt.Name, cvt.Name, 0, sql, targetSchema);
         if (content != null)
         {
             int rootReg = b.AllocReg(1);
-            b.AddOp4Str(Opcode.CreateBtree, 1, rootReg, 0, content.Name);
-            CatalogWriter.InsertRow(b, 0, "table", content.Name, content.Name, rootReg, content.Sql!);
+            b.AddOp4Str(Opcode.CreateBtree, 1, rootReg, 0, SchemaRouting.TableTag(content));
+            CatalogWriter.InsertRow(b, 0, "table", content.Name, content.Name, rootReg, content.Sql!, targetSchema);
         }
 
-        CatalogWriter.EmitSchemaCookieIncrement(b);
+        CatalogWriter.EmitSchemaCookieIncrement(b, targetSchema);
         b.AddOp0(Opcode.Halt);
         b.SetNumCols(0);
 

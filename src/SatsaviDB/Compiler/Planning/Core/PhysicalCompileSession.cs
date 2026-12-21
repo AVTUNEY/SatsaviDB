@@ -51,7 +51,7 @@ internal sealed class PhysicalCompileSession
         Builder.AllocCursor(cursor + 1);
         if (table.IsFts5 || table.IsRTree || table.IsFts5Vocab)
         {
-            Builder.AddOp4Str(Opcode.OpenRead, cursor, 0, 0, table.Name);
+            Builder.AddOp4Str(Opcode.OpenRead, cursor, 0, 0, SchemaRouting.TableTag(table));
             return;
         }
         bool isAttached = !SqlIdentifier.Equals(table.Schema, "main");

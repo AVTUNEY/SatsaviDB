@@ -462,7 +462,7 @@ internal static partial class DmlCompiler
         }
 
         b.AllocCursor(pendingCursor + 1);
-        b.AddOp4Str(Opcode.OpenWrite, tableCursor, 0, 0, upd.Table);
+        b.AddOp4Str(Opcode.OpenWrite, tableCursor, 0, 0, SchemaRouting.TableTag(table));
         b.AddOp2(Opcode.OpenEphemeral, pendingCursor, columnCount + 1);
         var ctx = new CompileContext { Builder = b, Schema = schema };
         ctx.Tables.Add((upd.Alias ?? upd.Table, table, tableCursor));

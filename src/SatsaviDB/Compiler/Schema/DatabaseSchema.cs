@@ -194,6 +194,19 @@ internal class DatabaseSchema
         }
     }
 
+    internal bool MarkVirtualTablesStale(string schemaName)
+    {
+        bool marked = false;
+        foreach (var table in _tables.Values)
+        {
+            if (table.ContentTable == null || !SqlIdentifier.Equals(table.Schema, schemaName))
+                continue;
+            table.ContentCacheStale = true;
+            marked = true;
+        }
+        return marked;
+    }
+
     internal void MarkStorageRebased()
     {
         foreach (var table in _tables.Values)

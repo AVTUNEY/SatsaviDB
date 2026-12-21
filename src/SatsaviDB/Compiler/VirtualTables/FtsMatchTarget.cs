@@ -58,10 +58,14 @@ internal static class FtsMatchTarget
     {
         foreach (var item in select.From)
         {
-            if (item.FuncName == null || item.FuncArgs is not { Count: 1 } args ||
-                schema.FindTable(item.FuncName, item.SchemaName ?? "main") is not { IsFts5: true } table)
+            if (item.FuncName == null || item.FuncArgs is not { Count: 1 } args)
+                continue;
+            string? tableSchema = item.SchemaName ?? schema.SearchSchemaOf(item.FuncName);
+            if (tableSchema == null || !schema.HasSchema(tableSchema) ||
+                schema.FindTable(item.FuncName, tableSchema) is not { IsFts5: true } table)
                 continue;
 
+            item.SchemaName = tableSchema;
             item.TableName = item.FuncName;
             item.FuncName = null;
             item.FuncArgs = null;
