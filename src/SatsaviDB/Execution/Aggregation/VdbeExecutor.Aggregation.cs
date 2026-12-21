@@ -164,9 +164,11 @@ internal sealed partial class VdbeExecutor
 
     private void CleanupHashTables()
     {
+        bool hasRetained = _frame.RetainedHashTables.Count != 0;
         foreach (var hashTable in _frame.HashTables.Values)
         {
-            HashTablePool.Return(hashTable);
+            if (!hasRetained || !IsRetainedHashTable(hashTable))
+                HashTablePool.Return(hashTable);
         }
 
         _frame.HashTables.Clear();

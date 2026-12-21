@@ -13,6 +13,7 @@ internal static partial class PhysicalSelectCompiler
         public required int TableId { get; init; }
         public required int MatchReg { get; init; }
         public required int BuiltReg { get; init; }
+        public required bool DependsOnlyOnInnerRows { get; init; }
     }
 
     private readonly record struct RowidBound(Expr Value, string Comparison);
@@ -51,15 +52,49 @@ internal static partial class PhysicalSelectCompiler
             return null;
 
         var everyRow = new Expr { Kind = ExprKind.Lit_Int, IntVal = 1 };
+        Expr innerKey = key?.Inner ?? everyRow;
+        Expr? innerFilter = CombineAndConjuncts(filters);
         return new HashJoinPlan
         {
-            InnerKey = key?.Inner ?? everyRow,
+            InnerKey = innerKey,
             OuterKey = key?.Outer ?? everyRow,
-            InnerFilter = CombineAndConjuncts(filters),
+            InnerFilter = innerFilter,
             TableId = tableId,
             MatchReg = ctx.AllocTemp(),
             BuiltReg = ctx.AllocTemp(),
+            DependsOnlyOnInnerRows = (key == null || ExprReferencesOnlyCursor(innerKey, innerCursor, ctx)) &&
+                                     ReadsOnlyStoredValues(innerKey) && ReadsOnlyStoredValues(innerFilter),
         };
+    }
+
+    private static bool ReadsOnlyStoredValues(Expr? expression)
+    {
+        if (expression == null)
+            return true;
+        if (expression.Kind is not (ExprKind.Lit_Int or ExprKind.Lit_Float or ExprKind.Lit_String or ExprKind.Lit_Blob or
+            ExprKind.Lit_Null or ExprKind.Column or ExprKind.Rowid or ExprKind.Unary or ExprKind.Binary or
+            ExprKind.Between or ExprKind.In_List or ExprKind.Like or ExprKind.Glob or ExprKind.Case or ExprKind.Cast or
+            ExprKind.IsNull or ExprKind.IsNotNull or ExprKind.Row))
+        {
+            return false;
+        }
+
+        if (expression.SubSelect != null || expression.Over != null || !ReadsOnlyStoredValues(expression.LeftExpr) ||
+            !ReadsOnlyStoredValues(expression.Filter))
+        {
+            return false;
+        }
+
+        if (expression.Args != null)
+        {
+            foreach (Expr argument in expression.Args)
+            {
+                if (!ReadsOnlyStoredValues(argument))
+                    return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool CallsFunction(Expr? expression)
@@ -101,8 +136,14 @@ internal static partial class PhysicalSelectCompiler
         int ready = b.MakeLabel();
         b.AddOp2(Opcode.If, plan.BuiltReg, ready);
         b.AddOp2(Opcode.Integer, 1, plan.BuiltReg);
-        b.AddOp4(Opcode.BuildHashTable, 0, 0, 0,
+        int reusedReg = plan.DependsOnlyOnInnerRows ? ctx.AllocTemp() : 0;
+        int buildOp = b.AddOp4(Opcode.BuildHashTable, 0, 0, reusedReg,
             new P4Union { P = new HashJoinSpec(innerCursor, 0, 0, plan.TableId) }, P4Type.HashTableSpec);
+        if (plan.DependsOnlyOnInnerRows)
+        {
+            b.Vdbe.AOp[buildOp].P5 = VdbeExecutor.HashBuildReusable;
+            b.AddOp2(Opcode.If, reusedReg, ready);
+        }
         b.AddOp2(Opcode.Rewind, innerCursor, ready);
         int top = b.Vdbe.NOp;
         int skipRow = b.MakeLabel();
